@@ -9,7 +9,7 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                       Browser                                │
-│  index.html + app.js + map.js + pipeline.js + ...            │
+│  index.html + app.js + vendored libs (no build)              │
 │  (vanilla JS, no framework, Bootstrap 5.3 dark theme)        │
 └──────────────────────────┬──────────────────────────────────┘
                            │ HTTP (JSON)
@@ -78,6 +78,10 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 **Single-threaded job execution.** One pipeline runs at a time per job. Steps execute sequentially within a pipeline. This avoids race conditions on photo files.
 
+**Exit codes.** Pipeline scripts exit `0` when every file succeeded, `1` on a fatal or usage error, and `3` when they finished but some files failed. The job runner treats `3` as a warning: it logs it and continues with the next step.
+
+**Cancel and timeouts.** Each step runs in its own process group. Cancel, or `PHOTOSHELL_STEP_IDLE_TIMEOUT` seconds without output (default 1800), stops the whole group; runners stop before the next step or folder.
+
 **In-memory job store with TTL.** Jobs are stored in a Python dict with a threading lock. Completed jobs are cleaned up after 1 hour. No database needed for a local tool.
 
 ## Directory Structure
@@ -109,9 +113,14 @@ photoshell/
 
 ## Security Model
 
+- **Network exposure:** binds to `127.0.0.1` by default; `--host 0.0.0.0` must be chosen explicitly and prints a warning
+- **Host allowlist:** requests whose `Host` is not loopback (or the bind address / `PHOTOSHELL_ALLOWED_HOSTS`) get 403, which blocks DNS-rebinding attacks from web pages
 - **CSRF:** Origin/Referer header validation on all POST/PUT/DELETE requests
-- **Rate limiting:** 120 requests/minute per IP (in-memory, cleaned on idle)
+- **Debugger:** the Werkzeug debugger runs only with `--debug`, and only on loopback
+- **Destructive endpoints:** undo, catalog build/remove and backup require an exact folder path (no prefix matching)
+- **exiftool arguments:** paths with line breaks are rejected (paths are passed one per line via `-@ -`); structured-search fields must be plain tag names
+- **Config files sourced by bash** (`photofolders.config.sh`) are written with shell-quoted values
 - **Path traversal:** All file-serving endpoints validate paths stay within the project directory
-- **XSS:** User-derived content inserted via `textContent`/`createElement`, never `innerHTML`
+- **XSS:** User-derived content goes through `textContent` or `escapeHtml()` before any `innerHTML`
 - **Error sanitization:** Full errors logged server-side, generic messages returned to clients
 - **Subprocess safety:** All commands use list args (`["bash", script, arg]`), never shell strings

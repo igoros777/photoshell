@@ -169,6 +169,8 @@ python3 app.py
 
 Use `--host` and `--port` to customize the bind address (e.g., `python3 app.py --port 8080`).
 
+The server listens on `127.0.0.1` only (from WSL, Windows browsers reach it at `http://localhost:5050`). To use it from another machine, start it with `--host 0.0.0.0`: anyone who can reach the port can read and change your photos, so only do this on a trusted network. Extra host names used to reach the server go in `PHOTOSHELL_ALLOWED_HOSTS` (comma-separated). `--debug` turns on the Werkzeug debugger (localhost only).
+
 ### Features
 
 - **Sidebar + inspector layout** — select workflow steps in the sidebar, configure each step's options in the main panel
@@ -185,11 +187,11 @@ Use `--host` and `--port` to customize the bind address (e.g., `python3 app.py -
 - **Streaming logs** — offset-based log streaming with line numbers, step header highlighting, and scroll-lock indicator
 - **Metadata coverage** — shows GPS, Caption, UserComment, Keywords coverage, camera model breakdown, and date range with option to scan all files
 - **Set GPS location** — geocode a place name via Geocod.io and write GPS coordinates to photos, with optional randomized spread within a radius (miles, km, yards, meters) for natural distribution
-- **GPS map** — interactive Leaflet.js map with clustered markers colored by camera model, click markers for thumbnail + metadata popup (CartoDB dark tiles, vendored for offline use)
+- **GPS map** — interactive Leaflet.js map with clustered markers colored by camera model, click markers for thumbnail + metadata popup (OpenStreetMap tiles, darkened to match the theme; set `PHOTOSHELL_TILE_URL` for another XYZ tile source)
 - **Blur comparison** — before/after slider comparing blurriest vs sharpest photos per scene, with filmstrip navigation and blur score badges
 - **Content view tabs** — toggle between Thumbnails, Map, and Blur Comparison views
 - **Workflow presets** — save, load, and delete named workflow configurations as JSON presets
-- **Undo/revert** — restore metadata from exiftool `_original` backup files with one click
+- **Undo/revert** — temporarily hidden: the metadata scripts no longer leave exiftool `_original` backups, so per-run snapshots are being added before Undo returns
 - **Multi-folder project mode** — auto-detect subfolders with photos, run the full pipeline across all subfolders sequentially, skip failures and continue
 - **Photo catalog** — index EXIF/IPTC metadata from large photo collections into SQLite for instant searching. Build, update, prune, and remove catalogs from the UI. Structured filters (numeric ranges, date ranges, camera model dropdowns, keyword search) plus free-text search across all fields. Parallel exiftool workers with real-time progress bar. Now also indexes ImageDescription and UserComment fields.
 - **AI search** — describe what you're looking for in plain language and Ollama generates search keywords + synonyms, then SQL matches them against your catalog metadata (descriptions, captions, headlines, keywords, locations). Four search modes: General, Mood/Atmosphere, Subject/Activity, and Location/Setting.

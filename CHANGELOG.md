@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.7.1 — 2026-12-21
+
+Safety and correctness release. Nothing new to learn; several steps stop writing wrong data.
+
+### Data safety
+- **Annotate** now sends RAW, HEIC and TIFF files to the model as their embedded JPEG preview. Before, the model only received the file path for anything but JPG/PNG/WebP (and for any path containing a space) and invented a caption. Existing captions are kept unless you tick **Overwrite existing descriptions** (`--overwrite`)
+- **Extract Photo Summary** writes readable values (`1/210 | 49.4 mm | WB: Auto | Metering: Multi-segment | Flash: No Flash`) instead of raw numbers, keeps the camera's capture time instead of shifting it into the computer's time zone, and no longer calls Geocod.io for photos without GPS or without a key
+- **Sync EXIF & Rename** builds the synced file separately and swaps it in only on success, so a failed copy can no longer leave an export with no metadata. Synced exports keep their orientation (it used to be deleted)
+- **IPTC text is written as UTF-8** by every script, so Cyrillic and other non-Latin captions, keywords and names no longer turn into `?`
+- **Set GPS Location** handles names like "Martha's Vineyard", and its XMP fallback keeps the hemisphere (it wrote western and southern coordinates as positive)
+- **Geo Rename / GoPro Rename** leave a file untouched when the Geocod.io request fails, instead of renaming it to `mystery_town`. Photos without GPS still get `mystery_town` or your `--location`
+- **Detect Blurry Photos** scores a reduced-size copy under memory limits and picks its worker count from free memory. With one worker per core it could exhaust RAM on 24–45 MP files; every photo then scored `0000` and the "sharpest" picks were random. Unreadable files are reported instead of scored 0
+- **Catalog** keeps the readable files of a batch when one file is unreadable (an empty file used to drop all 50)
+- **Undo is hidden** until per-run metadata snapshots exist: the scripts no longer leave exiftool backups, and restoring old ones would discard newer edits
+
+### Runs
+- **Cancel** stops the whole run, including multi-folder project runs (it used to move on to the next folder) and every child process
+- A step is stopped after 30 minutes **without output** (`PHOTOSHELL_STEP_IDLE_TIMEOUT`), not after 30 minutes in total, so long annotation runs finish
+- Steps that finish with some failed files now show **"Completed with warnings"** instead of success; scripts exit with code `3` in that case
+
+### Security
+- The web UI listens on `127.0.0.1` by default (`--host 0.0.0.0` to share it on a network, with a warning), rejects requests for unknown host names, and only enables the Werkzeug debugger with `--debug`
+- Undo, catalog and backup actions need the exact folder path; a typo can no longer act on a similarly named folder
+- Blocked argument injection into exiftool through file paths and structured-search field names, and shell injection through the project-folder config editor
+
+### Interface
+- The **map** works again, using OpenStreetMap tiles darkened to fit the theme (CARTO's dark tiles now require an API key). Set `PHOTOSHELL_TILE_URL` to use another tile server
+- All libraries and fonts are bundled, so the UI works offline; pages no longer re-download the app's JS and CSS on every load
+- Thumbnails no longer lose their summaries when a photo has a numeric keyword such as a year
+- The RAW-file advisory explains preview-based annotation instead of warning about hallucinations
+
 ## 1.7.0 — 2026-03-27
 
 ### Batch Metadata Editing

@@ -133,7 +133,7 @@ Presets are stored as JSON files in `.photoshell/presets/`.
 
 ## Undo / Revert
 
-After running metadata-modifying steps, an **Undo** button appears in the sidebar. Click it to restore metadata from exiftool's `_original` backup files.
+The **Undo** button is temporarily hidden. The metadata scripts write in place (no exiftool `_original` backups), so there is nothing recent to restore, and restoring old backups would discard newer edits. Undo will return with per-run metadata snapshots. Until then, use **Backup** before large edits.
 
 ## Search
 
