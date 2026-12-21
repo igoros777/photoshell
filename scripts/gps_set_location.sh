@@ -88,10 +88,12 @@ geocode_location() {
   fi
 
   local encoded
-  encoded="$(python3 -c "import urllib.parse; print(urllib.parse.quote('${location}'))")"
+  # Pass the location as an argument: quoting it into the code broke on
+  # names such as "Martha's Vineyard" (and let them inject Python).
+  encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${location}")"
 
   local response
-  response="$(curl -sf "https://api.geocod.io/v1.7/geocode?q=${encoded}&api_key=${api_key}" 2>/dev/null)" || {
+  response="$(curl -sS --fail --max-time 20 "https://api.geocod.io/v1.7/geocode?q=${encoded}&api_key=${api_key}")" || {
     die "Geocoding API request failed. Check your API key and network connection."
   }
 
@@ -232,11 +234,12 @@ write_gps() {
     "-GPSLatitudeRef=${lat_ref}" \
     "-GPSLongitudeRef=${lng_ref}" \
     "${file}" >/dev/null 2>&1; then
-    # Fallback for multi-segment EXIF: write GPS via XMP
+    # Fallback for multi-segment EXIF: write GPS via XMP. XMP coordinates
+    # carry their own hemisphere, so write the signed values.
     exiftool -m -overwrite_original -n \
-      "-XMP:GPSLatitude=${abs_lat}" \
-      "-XMP:GPSLongitude=${abs_lng}" \
-      "${file}" >/dev/null 2>&1 || echo "WARNING: GPS write failed for ${file}" >&2
+      "-XMP:GPSLatitude=${lat}" \
+      "-XMP:GPSLongitude=${lng}" \
+      "${file}" >/dev/null 2>&1 || return 1
   fi
 }
 
@@ -382,3 +385,6 @@ done < "${tmpfile}"
 
 log ""
 log "Done: ${tagged} tagged, ${skipped} skipped, ${failed} failed"
+if [[ "${failed}" -gt 0 ]]; then
+  exit 3
+fi
