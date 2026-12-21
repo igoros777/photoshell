@@ -191,7 +191,9 @@ blur_score() {
   local -a cmd
   read -r -a cmd <<< "${BLUR_CONVERT_STR:-${CONVERT_CMD[*]}}"
 
-  raw="$("${cmd[@]}" -limit memory 256MiB -limit map 512MiB \
+  # -limit thread 1: parallelism is per file (xargs); ImageMagick's default
+  # one thread per core costs ~880 MB per call on a 30-core machine.
+  raw="$("${cmd[@]}" -limit thread 1 -limit memory 256MiB -limit map 512MiB \
     -define "jpeg:size=${BLUR_MAX_EDGE}x${BLUR_MAX_EDGE}" "${image}[0]" \
     -auto-orient -resize "${BLUR_MAX_EDGE}x${BLUR_MAX_EDGE}>" -colorspace Gray \
     -statistic StandardDeviation "${WINDOW}" -format "%[fx:maxima]" info: 2>/dev/null)" || raw=""
@@ -312,7 +314,7 @@ _pregenerate_thumbs() {
     hash="$(echo -n "${image}" | md5sum | cut -d'"'"' '"'"' -f1)"
     thumb="'"${_THUMB_CACHE_DIR}"'/${hash}.png"
     [ -f "${thumb}" ] && exit 0
-    "${CONVERT_CMD[@]}" -limit memory 256MiB -limit map 512MiB \
+    "${CONVERT_CMD[@]}" -limit thread 1 -limit memory 256MiB -limit map 512MiB \
       -define jpeg:size=1024x1024 "${image}[0]" -auto-orient -colorspace Gray \
       -resize "'"${THUMB_SIZE}"'x'"${THUMB_SIZE}"'!" "${thumb}" >/dev/null 2>&1 || true
   ' _ {}

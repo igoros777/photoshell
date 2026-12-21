@@ -56,3 +56,20 @@ def test_blur_select_mode_skips_unscorable(tmp_path):
     assert proc.returncode == 3, out
     selected = os.listdir(photos / "selected")
     assert selected and not any("bad.jpg" in s for s in selected)
+
+
+def test_blur_scores_fit_the_per_worker_memory_budget(tmp_path):
+    """Each worker must score correctly inside the 768 MB the worker count
+    assumes. ImageMagick's default one-thread-per-core allocation needs far
+    more and, when capped, prints wrong scores instead of failing."""
+    from script_helpers import SCRIPTS
+    scores = {}
+    for label, limit in (("free", ""), ("capped", "ulimit -v 786432; ")):
+        photos = tmp_path / label
+        _make_pair(photos)
+        cmd = '%sexec bash "$0" -i "$1" -m analyze -j 1' % limit
+        proc = subprocess.run(["bash", "-c", cmd, str(SCRIPTS / "detect_blurry_photos.sh"),
+                               str(photos)], cwd=photos, capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        scores[label] = _scored(photos / "analyzed")
+    assert scores["capped"] == scores["free"]
