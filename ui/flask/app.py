@@ -448,6 +448,8 @@ def _build_step(key, data):
             cmd += ["--prompt-id", data["desc_prompt_id"]]
         if data.get("desc_recursive"):
             cmd.append("--recursive")
+        if data.get("desc_overwrite"):
+            cmd.append("--overwrite")
         if data.get("desc_file"):
             cmd += ["--file", data["desc_file"]]
         return {"label": "Annotate (Description)", "cmd": cmd}

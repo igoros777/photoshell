@@ -642,10 +642,10 @@ _AI_ANNOTATE_STEPS = {
 
 
 def check_raw_files_for_ai(photo_dir, enabled_steps, cached_data=None):
-    """Warn when AI annotation steps target a folder containing RAW files.
+    """Tell the user how RAW files are handled when AI annotation is enabled.
 
-    Most vision models (including Ollama's) cannot decode RAW sensor data
-    and tend to hallucinate descriptions when fed these files.
+    Vision models cannot decode RAW sensor data; annotate_photos_with_ollama.sh
+    sends the embedded JPEG preview instead.
     """
     if not _AI_ANNOTATE_STEPS.intersection(enabled_steps):
         return None
@@ -677,14 +677,14 @@ def check_raw_files_for_ai(photo_dir, enabled_steps, cached_data=None):
     ext_list = ", ".join(sorted(raw_exts_found))
     return {
         "key": "raw_ai_warning",
-        "level": "warning",
-        "icon": "bi-exclamation-triangle",
-        "title": "RAW files detected — AI may hallucinate",
+        "level": "info",
+        "icon": "bi-info-circle",
+        "title": "RAW files will be annotated from their previews",
         "detail": (
-            "%d of %d files (%d%%) are RAW format (%s). Most AI vision models "
-            "cannot read RAW sensor data and are likely to produce inaccurate or "
-            "fabricated descriptions. Consider converting to JPEG first, or exclude "
-            "RAW files from the annotation workflow."
+            "%d of %d files (%d%%) are RAW format (%s). Vision models cannot read "
+            "RAW sensor data, so each file is sent to the model as its embedded JPEG "
+            "preview. Files without a usable preview are skipped and reported as "
+            "failures."
         ) % (raw_count, total, pct, ext_list),
     }
 

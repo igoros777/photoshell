@@ -28,6 +28,11 @@ WORKFLOW_EXPLICIT=0
 SELECTED_PROMPT_ID=""
 LIST_PROMPTS_ONLY=0
 PROMPT_FILE_OVERRIDE=""
+OVERWRITE=0
+OK_COUNT=0
+SKIPPED_COUNT=0
+FAILED=0
+STAGE_DIR=""
 
 DESCRIPTION_DEFAULT_PROMPT_TEXT="Provide a concise description about the scene and photographic aspects. Include some details about the photo's location: LOCATION. Do not include any formatting or commentary."
 KEYWORDS_DEFAULT_PROMPT_TEXT="Generate 8 to 15 concise, search-friendly keywords for this photo. Focus on subject, scene type, location, lighting, weather, mood, and photographic technique. Incorporate the location naturally: LOCATION. Return keywords only as a comma-separated list. No numbering, quotes, or commentary."
@@ -73,6 +78,8 @@ Options:
   -r, --recursive            Include subfolders
   -n, --no-recursive         Current folder only (default)
   -f, --file FILE            Process exactly one image file
+      --overwrite            Replace existing values (default: skip files that
+                             already have a caption, keywords or headline)
   -l, --list FILE            Read image paths from a text file (one per line)
   -m, --model NAME           Ollama model (default: ${MODEL})
       --description          Use description workflow (default)
@@ -438,17 +445,70 @@ render_prompt_for_file() {
   printf '%s' "${rendered_prompt}"
 }
 
+# Per-run directory for images handed to the model (removed on exit).
+init_stage_dir() {
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/photoshell-annotate.XXXXXX")" \
+    || die "cannot create a temporary directory"
+  trap 'rm -rf "${STAGE_DIR}"' EXIT
+}
+
+# Print the path of an image the ollama CLI will actually attach.
+# The CLI only attaches paths ending in jpg/jpeg/png/webp and breaks on
+# spaces, so every image is staged under STAGE_DIR with a plain name:
+# supported formats as a symlink, anything else (RAW, HEIC, TIFF...) as the
+# embedded JPEG preview or an ImageMagick conversion. Returns 1 if none works.
+stage_model_image() {
+  local file="$1"
+  local lower ext abs staged tag
+  local -a im=(convert)
+  command -v magick >/dev/null 2>&1 && im=(magick)
+
+  lower="$(printf '%s' "${file}" | tr '[:upper:]' '[:lower:]')"
+  case "${lower}" in
+    *.jpg|*.jpeg|*.png|*.webp)
+      ext="${lower##*.}"
+      abs="$(cd "$(dirname "${file}")" && pwd)/$(basename "${file}")"
+      staged="${STAGE_DIR}/img_${BASHPID}.${ext}"
+      ln -sf "${abs}" "${staged}" || return 1
+      printf '%s' "${staged}"
+      return 0
+      ;;
+  esac
+
+  staged="${STAGE_DIR}/img_${BASHPID}.jpg"
+  for tag in JpgFromRaw PreviewImage OtherImage; do
+    if exiftool -b "-${tag}" "${file}" > "${staged}" 2>/dev/null && [[ -s "${staged}" ]]; then
+      printf '%s' "${staged}"
+      return 0
+    fi
+  done
+  if "${im[@]}" "${file}[0]" -auto-orient -resize '2048x2048>' "${staged}" >/dev/null 2>&1 \
+     && [[ -s "${staged}" ]]; then
+    printf '%s' "${staged}"
+    return 0
+  fi
+  rm -f "${staged}"
+  return 1
+}
+
 generate_model_output() {
   local file="$1"
   # Accept optional pre-read user_comment to avoid redundant exiftool calls
   local cached_comment="${2:-}"
-  local output rendered_prompt
+  local output rendered_prompt staged
 
   rendered_prompt="$(render_prompt_for_file "${file}" "${cached_comment}")"
 
-  if ! output="$(ollama run "${MODEL}" --nowordwrap "${rendered_prompt}" "${file}" 2>/dev/null | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"; then
+  if ! staged="$(stage_model_image "${file}")"; then
+    warn "cannot prepare an image the model can read from ${file}"
     return 1
   fi
+
+  if ! output="$(ollama run "${MODEL}" --nowordwrap "${rendered_prompt}" "${staged}" 2>/dev/null | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g')"; then
+    rm -f "${staged}"
+    return 1
+  fi
+  rm -f "${staged}"
 
   output="$(trim_text "${output}")"
   [[ -n "${output}" ]] || return 1
@@ -461,14 +521,26 @@ append_description_metadata() {
 
   # Write AI description to IPTC only.  EXIF:ImageDescription is reserved
   # for the technical photo summary (written by extract_photo_summary.sh).
-  if ! exiftool -overwrite_original \
+  if ! exiftool -overwrite_original -codedcharacterset=utf8 \
     "-IPTC:Caption-Abstract=${description}" \
     "${file}" >/dev/null 2>&1; then
     # Fallback for multi-segment EXIF
-    exiftool -m -overwrite_original \
+    exiftool -m -overwrite_original -codedcharacterset=utf8 \
       "-IPTC:Caption-Abstract=${description}" \
-      "${file}" >/dev/null 2>&1 || echo "WARNING: metadata write failed for ${file}" >&2
+      "${file}" >/dev/null 2>&1 || return 1
   fi
+}
+
+read_existing_iptc_caption() {
+  local file="$1"
+  local value
+
+  if ! value="$(exiftool -s3 "-IPTC:Caption-Abstract" "${file}" 2>/dev/null)"; then
+    return 1
+  fi
+
+  value="$(trim_text "${value}")"
+  printf '%s' "${value}"
 }
 
 read_existing_iptc_keywords() {
@@ -524,7 +596,7 @@ append_keywords_metadata() {
 
   [[ "${#keywords[@]}" -gt 0 ]] || return 1
 
-  exif_args=(-overwrite_original "-IPTC:Keywords=")
+  exif_args=(-overwrite_original -codedcharacterset=utf8 "-IPTC:Keywords=")
   for keyword in "${keywords[@]}"; do
     exif_args+=("-IPTC:Keywords+=${keyword}")
   done
@@ -538,7 +610,7 @@ append_keywords_metadata() {
 }
 
 process_description_workflow() {
-  local file total idx base description cached_comment
+  local file total idx base description cached_comment existing_caption
   total="${#IMAGE_FILES[@]}"
   idx=0
 
@@ -547,20 +619,36 @@ process_description_workflow() {
     base="$(basename "${file}")"
     log "[${idx}/${total}] ${base}"
 
+    if [[ "${OVERWRITE}" -eq 0 ]]; then
+      if ! existing_caption="$(read_existing_iptc_caption "${file}")"; then
+        warn "skipping ${file}: failed to read IPTC Caption-Abstract"
+        FAILED=$((FAILED + 1))
+        continue
+      fi
+      if [[ -n "${existing_caption}" ]]; then
+        log "  skipped: IPTC Caption-Abstract already populated (use --overwrite to replace)"
+        SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+        continue
+      fi
+    fi
+
     # Cache UserComment once per file to avoid redundant exiftool calls
     cached_comment="$(read_exif_user_comment "${file}" 2>/dev/null)" || cached_comment=""
 
     if ! description="$(generate_model_output "${file}" "${cached_comment}")"; then
       warn "skipping ${file}: failed to get description from ollama"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
     if ! append_description_metadata "${file}" "${description}"; then
       warn "failed to write metadata for ${file}"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
-    log "  replaced IPTC Caption-Abstract"
+    OK_COUNT=$((OK_COUNT + 1))
+    log "  wrote IPTC Caption-Abstract"
   done
 }
 
@@ -576,11 +664,13 @@ process_keywords_workflow() {
 
     if ! existing_keywords="$(read_existing_iptc_keywords "${file}")"; then
       warn "skipping ${file}: failed to read IPTC Keywords"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
-    if [[ -n "${existing_keywords}" ]]; then
-      log "  skipped: IPTC Keywords already populated"
+    if [[ -n "${existing_keywords}" && "${OVERWRITE}" -eq 0 ]]; then
+      log "  skipped: IPTC Keywords already populated (use --overwrite to replace)"
+      SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
       continue
     fi
 
@@ -589,19 +679,23 @@ process_keywords_workflow() {
 
     if ! output="$(generate_model_output "${file}" "${cached_comment}")"; then
       warn "skipping ${file}: failed to get keywords from ollama"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
     if ! split_keywords_from_output "${output}"; then
       warn "skipping ${file}: ollama returned no valid keywords"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
     if ! append_keywords_metadata "${file}" "${GENERATED_KEYWORDS[@]}"; then
       warn "failed to write IPTC Keywords for ${file}"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
+    OK_COUNT=$((OK_COUNT + 1))
     log "  populated IPTC Keywords with ${#GENERATED_KEYWORDS[@]} keyword(s)"
   done
 }
@@ -622,14 +716,14 @@ append_headline_metadata() {
   local file="$1"
   local headline="$2"
 
-  if ! exiftool -overwrite_original \
+  if ! exiftool -overwrite_original -codedcharacterset=utf8 \
     "-IPTC:Headline=${headline}" \
     "${file}" >/dev/null 2>&1; then
     # Fallback for multi-segment EXIF
-    exiftool -m -overwrite_original \
+    exiftool -m -overwrite_original -codedcharacterset=utf8 \
       "-IPTC:Headline=${headline}" \
       "-XMP:Headline=${headline}" \
-      "${file}" >/dev/null 2>&1 || echo "WARNING: headline write failed for ${file}" >&2
+      "${file}" >/dev/null 2>&1 || return 1
   fi
 }
 
@@ -645,11 +739,13 @@ process_headline_workflow() {
 
     if ! existing_headline="$(read_existing_iptc_headline "${file}")"; then
       warn "skipping ${file}: failed to read IPTC Headline"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
-    if [[ -n "${existing_headline}" ]]; then
-      log "  skipped: IPTC Headline already populated"
+    if [[ -n "${existing_headline}" && "${OVERWRITE}" -eq 0 ]]; then
+      log "  skipped: IPTC Headline already populated (use --overwrite to replace)"
+      SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
       continue
     fi
 
@@ -658,14 +754,17 @@ process_headline_workflow() {
 
     if ! headline="$(generate_model_output "${file}" "${cached_comment}")"; then
       warn "skipping ${file}: failed to get headline from ollama"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
     if ! append_headline_metadata "${file}" "${headline}"; then
       warn "failed to write IPTC Headline for ${file}"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
+    OK_COUNT=$((OK_COUNT + 1))
     log "  populated IPTC Headline"
   done
 }
@@ -695,6 +794,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     -n|--no-recursive)
       RECURSIVE=0
+      shift
+      ;;
+    --overwrite)
+      OVERWRITE=1
       shift
       ;;
     -f|--file)
@@ -795,6 +898,10 @@ log "Found ${#IMAGE_FILES[@]} image(s)"
 log "Model: ${MODEL}"
 log "Workflow: ${WORKFLOW_LABEL}"
 
+init_stage_dir
 process_images
 
-log "Done."
+log "Done. ok=${OK_COUNT} skipped=${SKIPPED_COUNT} failed=${FAILED}"
+if [[ "${FAILED}" -gt 0 ]]; then
+  exit 3
+fi
