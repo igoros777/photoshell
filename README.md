@@ -169,7 +169,7 @@ python3 app.py
 
 Use `--host` and `--port` to customize the bind address (e.g., `python3 app.py --port 8080`).
 
-The server listens on `127.0.0.1` only (from WSL, Windows browsers reach it at `http://localhost:5050`). To use it from another machine, start it with `--host 0.0.0.0`: anyone who can reach the port can read and change your photos, so only do this on a trusted network. Extra host names used to reach the server go in `PHOTOSHELL_ALLOWED_HOSTS` (comma-separated). `--debug` turns on the Werkzeug debugger (localhost only).
+The server listens on `127.0.0.1` only. Under WSL, a browser on the same Windows PC normally reaches it at `http://localhost:5050` (WSL forwards localhost); if it doesn't, start the server with `--host 0.0.0.0`. To use it from another machine, start it with `--host 0.0.0.0`: anyone who can reach the port can read and change your photos, so only do this on a trusted network. Extra host names used to reach the server go in `PHOTOSHELL_ALLOWED_HOSTS` (comma-separated). `--debug` turns on the Werkzeug debugger (localhost only).
 
 ### Features
 
