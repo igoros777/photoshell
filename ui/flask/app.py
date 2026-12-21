@@ -18,7 +18,6 @@ import subprocess
 import threading
 import time
 import uuid
-from collections import defaultdict
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -45,27 +44,46 @@ logger = logging.getLogger("photoshell")
 app = Flask(__name__)
 
 # ---------------------------------------------------------------------------
-# Rate limiting (in-memory, per IP)
+# Host allowlist (blocks DNS-rebinding requests from other web pages)
 # ---------------------------------------------------------------------------
 
-_request_times = defaultdict(list)
-_RATE_LIMIT_PER_MINUTE = 120
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+ALLOWED_HOSTS = set(_LOOPBACK_HOSTS)
+
+
+def configure_allowed_hosts(bind_host, extra=""):
+    """Set ALLOWED_HOSTS for the address the server binds to.
+
+    Loopback names are always allowed. A specific bind address is added as
+    is; a wildcard bind (0.0.0.0 / ::) also allows this machine's primary IP
+    and host names. ``extra`` is a comma-separated list (from
+    PHOTOSHELL_ALLOWED_HOSTS) for any other name used to reach the server.
+    """
+    global ALLOWED_HOSTS
+    hosts = set(_LOOPBACK_HOSTS)
+    if bind_host in ("0.0.0.0", "::", ""):
+        hosts.update({get_primary_ip(), socket.gethostname(), socket.getfqdn()})
+    else:
+        hosts.add(bind_host)
+    hosts.update(h.strip() for h in extra.split(",") if h.strip())
+    ALLOWED_HOSTS = {h.lower() for h in hosts}
+    return ALLOWED_HOSTS
+
+
+def _request_hostname(host_header):
+    """Strip the port (and IPv6 brackets) from a Host header value."""
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host
+    if host.count(":") == 1:
+        return host.split(":", 1)[0]
+    return host
 
 
 @app.before_request
-def _rate_limit():
-    now = time.time()
-    ip = request.remote_addr or "unknown"
-    times = _request_times[ip]
-    # Remove entries older than 60 seconds; clean up dead IPs
-    active = [t for t in times if now - t < 60]
-    if not active:
-        _request_times.pop(ip, None)
-        return
-    _request_times[ip] = active
-    if len(active) >= _RATE_LIMIT_PER_MINUTE:
-        return jsonify({"error": "Rate limit exceeded. Try again in a moment."}), 429
-    _request_times[ip].append(now)
+def _host_check():
+    if _request_hostname(request.host or "") not in ALLOWED_HOSTS:
+        return jsonify({"error": "Host not allowed"}), 403
 
 
 # ---------------------------------------------------------------------------
@@ -2308,11 +2326,16 @@ def _parse_photofolders_config(config_path):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            # Parse VAR="value" or VAR=value
-            m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)="?(.*?)"?\s*$', line)
+            # Parse VAR='value', VAR="value" or VAR=value (shell quoting)
+            m = re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', line)
             if not m:
                 continue
-            var, val = m.group(1), m.group(2)
+            var, rhs = m.group(1), m.group(2).strip()
+            try:
+                parts = shlex.split(rhs)
+                val = parts[0] if parts else ""
+            except ValueError:
+                val = rhs.strip('"')
 
             if var == "CFG_CATEGORY_IDS":
                 cat_ids = val
@@ -2357,6 +2380,9 @@ def _parse_photofolders_config(config_path):
     return result
 
 
+_CATEGORY_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
 def _write_photofolders_config(config_path, data):
     """Write structured JSON back to a photofolders.config.sh file."""
     lines = [
@@ -2376,19 +2402,23 @@ def _write_photofolders_config(config_path, data):
     ]
 
     categories = data.get("categories", [])
+    for cat in categories:
+        if not _CATEGORY_ID_RE.match(str(cat.get("id", ""))):
+            raise ValueError("Invalid category id: %r" % cat.get("id"))
+    q = lambda v: shlex.quote(str(v))  # noqa: E731 - values are sourced by bash
     cat_ids = ";".join(c["id"] for c in categories)
-    lines.append('CFG_CATEGORY_IDS="%s"' % cat_ids)
+    lines.append("CFG_CATEGORY_IDS=%s" % q(cat_ids))
     lines.append("")
 
     for i, cat in enumerate(categories):
         lines.append("# %d) %s" % (i + 2, cat["id"]))
-        lines.append('CFG_CATEGORY_PATH_%s="%s"' % (cat["id"], cat.get("path", cat["id"])))
-        lines.append('CFG_CATEGORY_EQUIPMENT_%s="%s"' % (cat["id"], cat.get("equipment", "")))
-        lines.append('CFG_CATEGORY_SUBFOLDERS_%s="%s"' % (cat["id"], cat.get("subfolders", "")))
+        lines.append("CFG_CATEGORY_PATH_%s=%s" % (cat["id"], q(cat.get("path", cat["id"]))))
+        lines.append("CFG_CATEGORY_EQUIPMENT_%s=%s" % (cat["id"], q(cat.get("equipment", ""))))
+        lines.append("CFG_CATEGORY_SUBFOLDERS_%s=%s" % (cat["id"], q(cat.get("subfolders", ""))))
         lines.append("")
 
     lines.append("# Standardized processed output folders")
-    lines.append('CFG_PROCESSED_SUBFOLDERS="%s"' % data.get("processed_subfolders", ""))
+    lines.append("CFG_PROCESSED_SUBFOLDERS=%s" % q(data.get("processed_subfolders", "")))
 
     os.makedirs(os.path.dirname(config_path), exist_ok=True)
     with open(config_path, "w") as f:
@@ -2423,9 +2453,13 @@ def api_photofolders_config_save():
     if not (config_abs.startswith(scripts_abs) or "/.photoshell/" in config_abs
             or "\\.photoshell\\" in config_abs):
         return jsonify({"error": "Config path must be inside scripts/ or .photoshell/"}), 400
+    if not config_abs.endswith(".config.sh"):
+        return jsonify({"error": "Config file name must end with .config.sh"}), 400
 
     try:
         _write_photofolders_config(config_path, body)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     except Exception as exc:
         logger.warning("Failed to write photofolders config: %s", exc)
         return jsonify({"error": "Failed to write config: %s" % str(exc)}), 500
@@ -3735,29 +3769,35 @@ if __name__ == "__main__":
         help="Bind to the server's primary IP (default port becomes 443)")
     parser.add_argument(
         "--host",
-        help="Bind address (default: 0.0.0.0, or primary IP with --primary-ip)")
+        help="Bind address (default: 127.0.0.1, or primary IP with --primary-ip). "
+             "Use 0.0.0.0 to allow other machines on the network.")
     parser.add_argument(
         "--port", type=int,
         help="Port number (default: 5050, or 443 with --primary-ip)")
+    parser.add_argument(
+        "--debug", action="store_true",
+        help="Enable the Werkzeug debugger (localhost only; never on a network interface)")
     args = parser.parse_args()
 
     if args.primary_ip:
         host = args.host or get_primary_ip()
         port = args.port or 443
     else:
-        host = args.host or "0.0.0.0"
+        host = args.host or "127.0.0.1"
         port = args.port or 5050
 
-    # Debug mode only on localhost — exposes Werkzeug interactive debugger
-    # which allows arbitrary code execution from the browser.
-    # On network interfaces: debug off, but auto-reload stays on for dev convenience.
-    is_localhost = host in ("127.0.0.1", "localhost", "::1")
-    use_debug = is_localhost
-    use_reload = True  # auto-restart on file changes (safe on any interface)
+    is_localhost = host in _LOOPBACK_HOSTS
+    # The Werkzeug debugger allows code execution from the browser: opt-in,
+    # and only on loopback.
+    use_debug = args.debug and is_localhost
+    use_reload = True  # auto-restart on file changes
 
-    if use_debug:
-        print("Starting PhotoShell on %s:%d (debug mode)" % (host, port))
-    else:
-        print("Starting PhotoShell on %s:%d (debug off — network interface)" % (host, port))
+    configure_allowed_hosts(host, os.environ.get("PHOTOSHELL_ALLOWED_HOSTS", ""))
+    print("Starting PhotoShell on %s:%d%s" % (host, port, " (debug mode)" if use_debug else ""))
+    if not is_localhost:
+        print("WARNING: listening on %s; anyone who can reach this port can read and "
+              "modify photos" % host)
+        print("Allowed Host names: %s (add more with PHOTOSHELL_ALLOWED_HOSTS)"
+              % ", ".join(sorted(ALLOWED_HOSTS)))
 
     app.run(debug=use_debug, use_reloader=use_reload, host=host, port=port)
