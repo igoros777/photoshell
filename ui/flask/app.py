@@ -128,7 +128,12 @@ _PRESET_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 jobs = {}
 jobs_lock = threading.Lock()
 
-STEP_TIMEOUT_SECONDS = 1800  # 30 minutes
+# Exit code shared with the scripts: the step finished, but some files failed.
+PARTIAL_FAILURE_EXIT = 3
+# Kill a step when it has printed nothing for this long (seconds). Long but
+# progressing runs (e.g. Ollama annotation of thousands of photos) are fine.
+STEP_IDLE_TIMEOUT_SECONDS = int(os.environ.get("PHOTOSHELL_STEP_IDLE_TIMEOUT", "1800"))
+_KILL_GRACE_SECONDS = 2
 _JOB_TTL_SECONDS = 3600  # 1 hour
 
 
@@ -136,7 +141,7 @@ def _cleanup_stale_jobs():
     now = time.time()
     with jobs_lock:
         stale = [jid for jid, job in jobs.items()
-                 if job.get("status") in ("done", "failed")
+                 if job.get("status") in ("done", "failed", "cancelled")
                  and now - job.get("created_at", now) > _JOB_TTL_SECONDS]
         for jid in stale:
             del jobs[jid]
@@ -144,12 +149,31 @@ def _cleanup_stale_jobs():
             logger.info("Cleaned up %d stale jobs", len(stale))
 
 
+def _kill_group(pid, sig):
+    """Signal a step's whole process group (it runs in its own session)."""
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        pass
+
+
+def _cancel_requested(job_id):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        return bool(job and (job.get("cancel_requested") or job.get("status") == "cancelled"))
+
+
 # ---------------------------------------------------------------------------
 # Helper: stream a subprocess and append to the job log
 # ---------------------------------------------------------------------------
 
 def _run_step(job_id, step_index, cmd, cwd):
-    """Run one pipeline step, streaming output into the job log."""
+    """Run one pipeline step, streaming output into the job log.
+
+    A watchdog stops the step's whole process group when the job is
+    cancelled or when the step prints nothing for STEP_IDLE_TIMEOUT_SECONDS
+    (SIGTERM, then SIGKILL after a grace period).
+    """
     with jobs_lock:
         job = jobs[job_id]
         job["current_step"] = step_index
@@ -160,13 +184,10 @@ def _run_step(job_id, step_index, cmd, cwd):
         job["log"] += "$ %s\n\n" % " ".join(cmd)
 
     start_time = time.time()
+    state = {"last_output": start_time, "stopped": None, "stopped_at": 0.0}
     try:
         # Wrap command with stdbuf for line-buffered output on pipes
-        if shutil.which("stdbuf"):
-            run_cmd = ["stdbuf", "-oL"] + cmd
-        else:
-            run_cmd = cmd
-
+        run_cmd = (["stdbuf", "-oL"] + cmd) if shutil.which("stdbuf") else cmd
         proc = subprocess.Popen(
             run_cmd,
             stdout=subprocess.PIPE,
@@ -175,34 +196,54 @@ def _run_step(job_id, step_index, cmd, cwd):
             bufsize=1,
             encoding="utf-8",
             errors="replace",
-            # Put the subprocess in its own process group so cancel can kill
-            # it and every descendant via os.killpg. Without this, cancelling
-            # a parallel backup only kills the bash shim and leaves its tar
-            # workers running.
+            # Own process group, so cancel and timeout stop every descendant
+            # (exiftool, curl, tar workers), not just the bash shim.
             start_new_session=True,
         )
         with jobs_lock:
             jobs[job_id]["pid"] = proc.pid
 
-        kill_timer = threading.Timer(STEP_TIMEOUT_SECONDS, lambda: proc.kill())
-        kill_timer.start()
+        finished = threading.Event()
+
+        def _watchdog():
+            while not finished.wait(0.5):
+                now = time.time()
+                if state["stopped"] is None:
+                    if _cancel_requested(job_id):
+                        state["stopped"] = "cancel"
+                    elif now - state["last_output"] > STEP_IDLE_TIMEOUT_SECONDS:
+                        state["stopped"] = "timeout"
+                    if state["stopped"]:
+                        state["stopped_at"] = now
+                        _kill_group(proc.pid, signal.SIGTERM)
+                elif now - state["stopped_at"] > _KILL_GRACE_SECONDS:
+                    _kill_group(proc.pid, signal.SIGKILL)
+                    return
+
+        watchdog = threading.Thread(target=_watchdog, daemon=True)
+        watchdog.start()
         try:
-            # Use readline() for true line-at-a-time streaming
+            # readline() returns EOF only when every process holding the pipe
+            # has exited, which the group kill guarantees.
             while True:
                 line = proc.stdout.readline()
                 if not line and proc.poll() is not None:
                     break
                 if line:
+                    state["last_output"] = time.time()
                     with jobs_lock:
                         jobs[job_id]["log"] += line
             proc.wait()
             rc = proc.returncode
         finally:
-            kill_timer.cancel()
+            finished.set()
 
-        if rc == -9:  # killed by timer
+        if state["stopped"] == "timeout":
             with jobs_lock:
-                jobs[job_id]["log"] += "\n[TIMEOUT] Step killed after %d seconds\n" % STEP_TIMEOUT_SECONDS
+                jobs[job_id]["log"] += ("\n[TIMEOUT] Step printed nothing for %d seconds and was stopped\n"
+                                        % STEP_IDLE_TIMEOUT_SECONDS)
+            if rc == 0:
+                rc = -signal.SIGTERM
     except Exception as exc:
         rc = -1
         with jobs_lock:
@@ -217,10 +258,38 @@ def _run_step(job_id, step_index, cmd, cwd):
     return rc
 
 
+def _note_partial_failure(job_id, label):
+    with jobs_lock:
+        job = jobs[job_id]
+        job["warnings"] = job.get("warnings", 0) + 1
+        job["log"] += "\n[WARN] %s finished with per-file failures (see above)\n" % label
+
+
+def _finish_job(job_id, ok_message):
+    """Mark a job done unless it was cancelled; mention warnings if any."""
+    with jobs_lock:
+        job = jobs[job_id]
+        if job["status"] == "cancelled":
+            return
+        job["status"] = "done"
+        warnings = job.get("warnings", 0)
+        if warnings:
+            job["log"] += "\n*** Completed with warnings in %d step(s) ***\n" % warnings
+        else:
+            job["log"] += "\n*** %s ***\n" % ok_message
+
+
 def _run_pipeline(job_id, steps, cwd):
-    """Execute a sequence of steps; stop on first failure."""
+    """Execute a sequence of steps; stop on the first hard failure or cancel."""
     for i, step in enumerate(steps):
+        if _cancel_requested(job_id):
+            return
         rc = _run_step(job_id, i, step["cmd"], cwd)
+        if _cancel_requested(job_id):
+            return
+        if rc == PARTIAL_FAILURE_EXIT:
+            _note_partial_failure(job_id, step["label"])
+            continue
         if rc != 0:
             with jobs_lock:
                 jobs[job_id]["status"] = "failed"
@@ -228,21 +297,21 @@ def _run_pipeline(job_id, steps, cwd):
             logger.info("Job %s failed at step %d", job_id, i)
             return
 
-    with jobs_lock:
-        jobs[job_id]["status"] = "done"
-        jobs[job_id]["log"] += "\n*** All steps completed successfully ***\n"
-    logger.info("Job %s completed successfully", job_id)
+    _finish_job(job_id, "All steps completed successfully")
+    logger.info("Job %s completed", job_id)
 
 
 def _run_project_pipeline(job_id, data, folders):
     """Run the full pipeline for each folder in sequence.
 
-    Skips failed folders and continues with the next. Updates
-    job["folders"] with per-folder status.
+    Skips failed folders and continues with the next; stops entirely on
+    cancel. Updates job["folders"] with per-folder status.
     """
     total = len(folders)
     failed_folders = []
     for fi, folder in enumerate(folders):
+        if _cancel_requested(job_id):
+            return
         folder_name = os.path.basename(folder)
         with jobs_lock:
             job = jobs[job_id]
@@ -267,6 +336,13 @@ def _run_project_pipeline(job_id, data, folders):
             with jobs_lock:
                 jobs[job_id]["current_step"] = i
             rc = _run_step(job_id, i, step["cmd"], folder)
+            if _cancel_requested(job_id):
+                with jobs_lock:
+                    jobs[job_id]["folders"][fi]["status"] = "cancelled"
+                return
+            if rc == PARTIAL_FAILURE_EXIT:
+                _note_partial_failure(job_id, "%s (%s)" % (step["label"], folder_name))
+                continue
             if rc != 0:
                 with jobs_lock:
                     jobs[job_id]["log"] += "\n*** Folder %s failed at step %d — skipping ***\n" % (folder_name, i)
@@ -279,14 +355,11 @@ def _run_project_pipeline(job_id, data, folders):
             with jobs_lock:
                 jobs[job_id]["folders"][fi]["status"] = "done"
 
-    with jobs_lock:
-        if failed_folders:
-            jobs[job_id]["status"] = "done"
-            jobs[job_id]["log"] += "\n*** Project completed with %d failed folder(s): %s ***\n" % (
+    if failed_folders:
+        with jobs_lock:
+            jobs[job_id]["log"] += "\n*** Project finished with %d failed folder(s): %s ***\n" % (
                 len(failed_folders), ", ".join(failed_folders))
-        else:
-            jobs[job_id]["status"] = "done"
-            jobs[job_id]["log"] += "\n*** All %d folders completed successfully ***\n" % total
+    _finish_job(job_id, "All %d folders completed successfully" % total)
     logger.info("Project job %s completed (%d folders, %d failed)", job_id, total, len(failed_folders))
 
 
@@ -351,13 +424,20 @@ def _build_step(key, data):
         return {"label": "Set GPS Location", "cmd": cmd}
 
     if key == "enable_extract_summary" and data.get(key):
-        script_path = _script("extract_photo_summary.sh")
-        cmd = ["find", ".", "-maxdepth", "1", "-type", "f",
-               "(", "-iname", "*.jpg", "-o", "-iname", "*.jpeg", ")",
-               "-exec", "bash", script_path]
-        if data.get("location_override"):
-            cmd += ["--location", data["location_override"]]
-        cmd += ["{}", ";"]
+        # The script handles one file per call; run it per JPEG and report
+        # per-file failures as PARTIAL_FAILURE_EXIT (find -exec ... ; would
+        # always exit 0). Script path and location are positional args.
+        loop = (
+            'rc=0; script="$1"; location="$2"\n'
+            'while IFS= read -r -d "" f; do\n'
+            '  if [ -n "$location" ]; then bash "$script" --location "$location" "$f" || rc=%d\n'
+            '  else bash "$script" "$f" || rc=%d; fi\n'
+            "done < <(find . -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' \\) "
+            "-print0 | sort -z)\n"
+            'exit "$rc"\n'
+        ) % (PARTIAL_FAILURE_EXIT, PARTIAL_FAILURE_EXIT)
+        cmd = ["bash", "-c", loop, "photoshell-summary",
+               _script("extract_photo_summary.sh"), data.get("location_override") or ""]
         return {"label": "Extract Photo Summary", "cmd": cmd}
 
     if key == "enable_annotate_desc" and data.get(key):
@@ -2116,12 +2196,17 @@ def api_catalog_build():
         }
 
     def _run_catalog():
-        _run_step(job_id, 0, cmd, target)
+        rc = _run_step(job_id, 0, cmd, target)
         with jobs_lock:
             job = jobs.get(job_id)
             if job and job["status"] == "running":
-                job["status"] = "done"
-                job["log"] += "\n*** Catalog %s completed ***\n" % mode
+                if rc in (0, PARTIAL_FAILURE_EXIT):
+                    job["status"] = "done"
+                    job["log"] += "\n*** Catalog %s completed%s ***\n" % (
+                        mode, " with warnings" if rc else "")
+                else:
+                    job["status"] = "failed"
+                    job["log"] += "\n*** Catalog %s failed (exit %d) ***\n" % (mode, rc)
 
     t = threading.Thread(target=_run_catalog)
     t.daemon = True
@@ -3287,27 +3372,17 @@ def api_cancel(job_id):
             return jsonify({"error": "not found"}), 404
         pid = job.get("pid")
         archive_path = job.get("archive_path")
+        job["cancel_requested"] = True
         job["status"] = "cancelled"
         job["log"] += "\n*** Cancelled by user ***\n"
 
     if pid:
-        try:
-            # SIGTERM the whole process group (backup_folder.sh + all tar
-            # workers). The bash script's signal trap will clean up partial
-            # archives before exiting. SIGKILL as a fallback 1s later if it
-            # doesn't go down gracefully.
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-
-            def _fallback_kill():
-                try:
-                    if os.getpgid(pid):
-                        os.killpg(os.getpgid(pid), signal.SIGKILL)
-                except OSError:
-                    pass
-
-            threading.Timer(1.5, _fallback_kill).start()
-        except OSError:
-            pass
+        # SIGTERM the whole process group now (e.g. backup_folder.sh + its
+        # tar workers, whose trap cleans up partial archives); SIGKILL after
+        # a grace period. Steps run in their own session, so pgid == pid.
+        # The runner's watchdog and loops also honour cancel_requested.
+        _kill_group(pid, signal.SIGTERM)
+        threading.Timer(_KILL_GRACE_SECONDS, _kill_group, args=(pid, signal.SIGKILL)).start()
 
     # Clean up incomplete backup archive if present (single-file jobs).
     # Multi-part/bundled backups are cleaned up by the bash signal trap.
@@ -3374,6 +3449,8 @@ def _run_search(job_id, step, cwd):
     """Execute a single search step."""
     rc = _run_step(job_id, 0, step["cmd"], cwd)
     with jobs_lock:
+        if jobs[job_id]["status"] == "cancelled":
+            return
         if rc == 0:
             jobs[job_id]["status"] = "done"
             jobs[job_id]["log"] += "\n*** Search completed ***\n"
@@ -3741,6 +3818,8 @@ def _run_backup(job_id, step, cwd):
     """Execute the backup step."""
     rc = _run_step(job_id, 0, step["cmd"], cwd)
     with jobs_lock:
+        if jobs[job_id]["status"] == "cancelled":
+            return
         if rc == 0:
             jobs[job_id]["status"] = "done"
             jobs[job_id]["log"] += "\n*** Backup completed ***\n"
