@@ -1,7 +1,5 @@
 /* PhotoShell UI — DaVinci Resolve-inspired dark pro-tool aesthetic */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap');
-
 :root {
     --ps-bg: #141414;
     --ps-surface: #1e1e1e;

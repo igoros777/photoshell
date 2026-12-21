@@ -64,3 +64,10 @@ def test_help_text_no_longer_claims_order_shown():
     help_md = (REPO / "docs" / "web_ui_help.md").read_text()
     assert "Steps run in the order shown" not in help_md
     assert "order you enable them" in help_md
+
+
+def test_app_css_and_js_have_no_cdn_urls():
+    for rel in ("static/css/style.css", "static/js/app.js"):
+        text = (REPO / "ui" / "flask" / rel).read_text()
+        for host in CDN_HOSTS:
+            assert host not in text, (rel, host)
