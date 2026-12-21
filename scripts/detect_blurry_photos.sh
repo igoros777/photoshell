@@ -32,13 +32,14 @@ CLEAN_OUTPUT=0
 USE_VISUAL=1
 VISUAL_THRESHOLD="0.10"
 THUMB_SIZE=256
-PARALLEL_JOBS=0  # 0 = auto-detect nproc
+PARALLEL_JOBS=0  # 0 = auto: min(nproc, available memory / 768 MB)
+SCORE_FAILURES=0  # images that could not be scored (unreadable/corrupt)
+BLUR_MAX_EDGE=2048  # score on a copy no larger than this (bounded memory)
 
 declare -a IMAGES=()
 declare -a SCENE_DIRS=()
 declare -A SCENE_IMAGES=()
 
-IM_STYLE=""
 IDENTIFY_CMD=()
 CONVERT_CMD=()
 COMPARE_CMD=()
@@ -145,7 +146,6 @@ copy_file() {
 
 detect_imagemagick() {
   if command -v magick >/dev/null 2>&1; then
-    IM_STYLE="im7"
     IDENTIFY_CMD=(magick identify)
     CONVERT_CMD=(magick)
     COMPARE_CMD=(magick compare)
@@ -153,7 +153,6 @@ detect_imagemagick() {
   fi
 
   if command -v identify >/dev/null 2>&1 && command -v convert >/dev/null 2>&1; then
-    IM_STYLE="im6"
     IDENTIFY_CMD=(identify)
     CONVERT_CMD=(convert)
     if command -v compare >/dev/null 2>&1; then
@@ -182,16 +181,25 @@ list_images() {
   fi
 }
 
+# Score one image: prints a 4-digit score (higher = sharper) or "ERR".
+# Decodes at reduced size (jpeg:size hint + resize) under ImageMagick
+# memory limits, so many workers on 24-45 MP files cannot exhaust RAM.
+# Uses BLUR_CONVERT_STR because bash cannot export the CONVERT_CMD array.
 blur_score() {
   local image="$1"
   local raw
+  local -a cmd
+  read -r -a cmd <<< "${BLUR_CONVERT_STR:-${CONVERT_CMD[*]}}"
 
-  raw="$("${CONVERT_CMD[@]}" "${image}" -statistic StandardDeviation "${WINDOW}" -format "%[fx:maxima]" info: 2>/dev/null || true)"
+  raw="$("${cmd[@]}" -limit memory 256MiB -limit map 512MiB \
+    -define "jpeg:size=${BLUR_MAX_EDGE}x${BLUR_MAX_EDGE}" "${image}[0]" \
+    -auto-orient -resize "${BLUR_MAX_EDGE}x${BLUR_MAX_EDGE}>" -colorspace Gray \
+    -statistic StandardDeviation "${WINDOW}" -format "%[fx:maxima]" info: 2>/dev/null)" || raw=""
 
   awk -v v="${raw}" '
     BEGIN {
-      if (v == "" || v == "nan" || v == "-nan") {
-        printf "0000\n";
+      if (v !~ /^[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?$/) {
+        print "ERR";
         exit;
       }
       n = int((v * 10000) + 0.5);
@@ -203,7 +211,7 @@ blur_score() {
 }
 
 # Worker function for parallel blur scoring.
-# Outputs "score\tfilepath" per image.
+# Outputs "score\tfilepath" per image ("ERR\tfilepath" if unscorable).
 _blur_score_worker() {
   local image="$1"
   local score
@@ -211,12 +219,39 @@ _blur_score_worker() {
   printf '%s\t%s\n' "${score}" "${image}"
 }
 
+# Score images in parallel; appends "score\tfilepath" lines to $1.
+_score_images_parallel() {
+  local out_file="$1"
+  shift
+  BLUR_CONVERT_STR="${CONVERT_CMD[*]}"
+  export BLUR_CONVERT_STR WINDOW BLUR_MAX_EDGE
+  export -f blur_score _blur_score_worker
+  printf '%s\0' "$@" | xargs -0 -P "$(_get_parallel_jobs)" -I{} \
+    bash -c '_blur_score_worker "$1"' _ {} >> "${out_file}"
+}
+
+# Note an unscorable image (counted for the exit status).
+_score_failed() {
+  SCORE_FAILURES=$((SCORE_FAILURES + 1))
+  log "  FAIL  $(basename "$1") (could not score)"
+}
+
 _get_parallel_jobs() {
   if [[ "${PARALLEL_JOBS}" -gt 0 ]]; then
     echo "${PARALLEL_JOBS}"
-  else
-    nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4
+    return
   fi
+  local cpus mem_kb by_mem
+  cpus="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+  mem_kb="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)"
+  if [[ -n "${mem_kb}" ]]; then
+    by_mem=$(( mem_kb / (768 * 1024) ))
+  else
+    by_mem=4
+  fi
+  (( by_mem < 1 )) && by_mem=1
+  (( by_mem < cpus )) && cpus="${by_mem}"
+  echo "${cpus}"
 }
 
 float_gt() {
@@ -277,7 +312,8 @@ _pregenerate_thumbs() {
     hash="$(echo -n "${image}" | md5sum | cut -d'"'"' '"'"' -f1)"
     thumb="'"${_THUMB_CACHE_DIR}"'/${hash}.png"
     [ -f "${thumb}" ] && exit 0
-    "${CONVERT_CMD[@]}" "${image}" -auto-orient -colorspace Gray \
+    "${CONVERT_CMD[@]}" -limit memory 256MiB -limit map 512MiB \
+      -define jpeg:size=1024x1024 "${image}[0]" -auto-orient -colorspace Gray \
       -resize "'"${THUMB_SIZE}"'x'"${THUMB_SIZE}"'!" "${thumb}" >/dev/null 2>&1 || true
   ' _ {}
 }
@@ -375,34 +411,18 @@ run_analyze() {
   jobs="$(_get_parallel_jobs)"
   log "Scoring ${#IMAGES[@]} image(s) into ${ANALYZED_DIR} (${jobs} workers)"
 
-  # Export functions and variables needed by parallel workers
-  export -f blur_score _blur_score_worker
-  export CONVERT_CMD WINDOW IM_STYLE
-
-  # Build the convert command string for subshell use
-  local convert_str="${CONVERT_CMD[*]}"
-  export convert_str
-
   # Score all images in parallel, collect results
   score_file="$(mktemp)" || die "Failed to create temp file"
-
-  printf '%s\0' "${IMAGES[@]}" | xargs -0 -P "${jobs}" -I{} bash -c '
-    CONVERT_CMD=('"${convert_str}"')
-    image="$1"
-    raw="$("${CONVERT_CMD[@]}" "${image}" -statistic StandardDeviation "'"${WINDOW}"'" -format "%[fx:maxima]" info: 2>/dev/null || true)"
-    score=$(awk -v v="${raw}" "BEGIN {
-      if (v == \"\" || v == \"nan\" || v == \"-nan\") { printf \"0000\n\"; exit; }
-      n = int((v * 10000) + 0.5);
-      if (n < 0) n = 0; if (n > 9999) n = 9999;
-      printf \"%04d\n\", n;
-    }")
-    printf "%s\t%s\n" "${score}" "${image}"
-  ' _ {} >> "${score_file}"
+  _score_images_parallel "${score_file}" "${IMAGES[@]}"
 
   # Process results
   while IFS=$'\t' read -r score image; do
     [[ -z "${image}" ]] && continue
     name="$(basename "${image}")"
+    if [[ "${score}" == "ERR" ]]; then
+      _score_failed "${image}"
+      continue
+    fi
     copy_file "${image}" "${ANALYZED_DIR}/${score}_${name}"
     log "  ${score}  ${name}"
   done < "${score_file}"
@@ -600,24 +620,15 @@ pick_best_per_scene() {
     # Score scene images in parallel
     local scene_score_file
     scene_score_file="$(mktemp)" || die "Failed to create temp file"
-    local convert_str="${CONVERT_CMD[*]}"
-
-    printf '%s\0' "${scene_images[@]}" | xargs -0 -P "$(_get_parallel_jobs)" -I{} bash -c '
-      CONVERT_CMD=('"${convert_str}"')
-      image="$1"
-      raw="$("${CONVERT_CMD[@]}" "${image}" -statistic StandardDeviation "'"${WINDOW}"'" -format "%[fx:maxima]" info: 2>/dev/null || true)"
-      score=$(awk -v v="${raw}" "BEGIN {
-        if (v == \"\" || v == \"nan\" || v == \"-nan\") { printf \"0000\n\"; exit; }
-        n = int((v * 10000) + 0.5);
-        if (n < 0) n = 0; if (n > 9999) n = 9999;
-        printf \"%04d\n\", n;
-      }")
-      printf "%s\t%s\n" "${score}" "${image}"
-    ' _ {} >> "${scene_score_file}"
+    _score_images_parallel "${scene_score_file}" "${scene_images[@]}"
 
     while IFS=$'\t' read -r score image; do
       [[ -z "${image}" ]] && continue
       image_name="$(basename "${image}")"
+      if [[ "${score}" == "ERR" ]]; then
+        _score_failed "${image}"
+        continue
+      fi
 
       if [[ "${count}" -gt 1 ]]; then
         copy_file "${image}" "${scene_analyzed}/${score}_${image_name}"
@@ -629,6 +640,11 @@ pick_best_per_scene() {
       fi
     done < "${scene_score_file}"
     rm -f "${scene_score_file}"
+
+    if [[ -z "${best_image}" ]]; then
+      log "Skipped ${scene_name}: no image could be scored"
+      continue
+    fi
 
     selected_target="${SELECTED_DIR}/$(basename "${best_image}")"
     if [[ -e "${selected_target}" ]]; then
@@ -783,6 +799,10 @@ main() {
   esac
 
   log
+  if (( SCORE_FAILURES > 0 )); then
+    log "Done. ${SCORE_FAILURES} image(s) could not be scored."
+    exit 3
+  fi
   log "Done."
 }
 

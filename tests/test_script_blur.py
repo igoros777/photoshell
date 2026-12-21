@@ -1,0 +1,58 @@
+"""detect_blurry_photos.sh: real scores, bounded memory, unscorable files fail."""
+
+import os
+import subprocess
+
+from script_helpers import needs_tools, run_script
+
+pytestmark = needs_tools("convert", "exiftool")
+
+
+def _scored(analyzed_dir):
+    """Map original file name -> integer score from '<score>_<name>' copies."""
+    scores = {}
+    for name in os.listdir(analyzed_dir):
+        score, _, original = name.partition("_")
+        scores[original] = int(score)
+    return scores
+
+
+def _make_pair(photo_dir):
+    photo_dir.mkdir()
+    sharp = photo_dir / "sharp.jpg"
+    subprocess.run(["convert", "-size", "800x600", "pattern:checkerboard", str(sharp)], check=True)
+    subprocess.run(["convert", str(sharp), "-blur", "0x6", str(photo_dir / "blurry.jpg")], check=True)
+
+
+def test_blur_scores_are_real_and_ordered(tmp_path):
+    photos = tmp_path / "photos"
+    _make_pair(photos)
+    proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "analyze", "-j", "2"], cwd=photos)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    scores = _scored(photos / "analyzed")
+    assert set(scores) == {"sharp.jpg", "blurry.jpg"}
+    assert scores["blurry.jpg"] > 0
+    assert scores["sharp.jpg"] > scores["blurry.jpg"]
+
+
+def test_blur_unreadable_file_is_failure(tmp_path):
+    photos = tmp_path / "photos"
+    _make_pair(photos)
+    (photos / "bad.jpg").write_bytes(os.urandom(4096))
+    proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "analyze", "-j", "2"], cwd=photos)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 3, out
+    assert "FAIL  bad.jpg" in out
+    assert "bad.jpg" not in _scored(photos / "analyzed")
+    assert "sharp.jpg" in _scored(photos / "analyzed")
+
+
+def test_blur_select_mode_skips_unscorable(tmp_path):
+    photos = tmp_path / "photos"
+    _make_pair(photos)
+    (photos / "bad.jpg").write_bytes(os.urandom(4096))
+    proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "select", "-j", "2"], cwd=photos)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 3, out
+    selected = os.listdir(photos / "selected")
+    assert selected and not any("bad.jpg" in s for s in selected)
