@@ -32,6 +32,16 @@ DATE_FIELDS = {
 # Fields that are always text (file-level metadata, not camera tags)
 FILE_FIELDS = {"FileName", "FileType"}
 
+# A tag name, optionally with one group prefix (EXIF:FNumber, XMP-dc:Subject).
+# Field names become exiftool arguments ("-" + name), so anything else
+# (e.g. "Keywords=") could turn a search into a write.
+_FIELD_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(:[A-Za-z][A-Za-z0-9_-]*)?$")
+
+
+def is_valid_field_name(name):
+    """Return True if ``name`` is safe to pass to exiftool as ``-<name>``."""
+    return isinstance(name, str) and bool(_FIELD_NAME_RE.match(name))
+
 # Fields with special filter modes (overrides the default for their type)
 # These are communicated to the frontend via the "filter_mode" property
 FIELD_FILTER_MODES = {
@@ -698,6 +708,8 @@ def structured_search(photo_dir, filters, recursive=False, logic="AND"):
     # Build exiftool tag arguments
     tag_args = []
     for field in sorted(all_fields):
+        if not is_valid_field_name(field):
+            raise ValueError("Invalid field name: %s" % field)
         tag_args.append("-" + field)
 
     # Split files into batches and run exiftool in parallel

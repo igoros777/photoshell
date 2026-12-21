@@ -32,7 +32,7 @@ from functions.constants import (
     TOOL_LABELS,
 )
 from functions.catalog import catalog_exists, catalog_stats, catalog_search, catalog_discover, catalog_remove, catalog_lookup_files, catalog_text_metadata, get_catalog_path
-from functions.structured_search import count_photo_files, discover_fields, structured_search
+from functions.structured_search import count_photo_files, discover_fields, is_valid_field_name, structured_search
 
 logging.basicConfig(
     level=logging.INFO,
@@ -1129,6 +1129,10 @@ def _sanitize_path(path):
         raise ValueError("Empty path")
     if "\x00" in path:
         raise ValueError("Null byte in path")
+    if "\n" in path or "\r" in path:
+        # Paths are fed to exiftool one per line (-@ -); a newline would
+        # smuggle extra arguments such as tag assignments.
+        raise ValueError("Line break in path")
     sanitized = _normalize_browser_path(path)
     # Ensure the result is absolute
     if not os.path.isabs(sanitized):
@@ -1214,14 +1218,15 @@ def _parent_directory(path):
     return parent
 
 
-def _resolve_directory(path, timeout=FS_TIMEOUT_SECONDS):
+def _resolve_directory(path, timeout=FS_TIMEOUT_SECONDS, allow_prefix=True):
     """Normalize a path and confirm it is a directory within a bounded time.
 
-    When the exact path does not exist, the last component is treated as a
-    case-insensitive prefix and matched against sibling directories.  For
-    example ``/mnt/c/zip/ograph`` will resolve to ``/mnt/c/zip/Photography``
-    if that is the only directory whose name starts with ``ograph`` (case-
-    insensitive).
+    When the exact path does not exist and ``allow_prefix`` is true, the last
+    component is treated as a case-insensitive prefix and matched against
+    sibling directories: ``/mnt/c/zip/photo`` resolves to
+    ``/mnt/c/zip/Photography`` if that is the only directory whose name
+    starts with ``photo``.  Endpoints that modify files pass
+    ``allow_prefix=False`` so a typo can never act on a different folder.
     """
     target = _normalize_browser_path(path)
     is_dir, error = _fs_op_with_timeout(lambda: os.path.isdir(target), timeout=timeout)
@@ -1229,6 +1234,9 @@ def _resolve_directory(path, timeout=FS_TIMEOUT_SECONDS):
         return None, error
     if is_dir:
         return target, None
+
+    if not allow_prefix:
+        return None, FileNotFoundError(target)
 
     # Exact path not found — try partial/prefix match on the last component
     parent = os.path.dirname(target)
@@ -1718,7 +1726,7 @@ def api_undo_check():
         path = _sanitize_dir_path(path)
     except ValueError:
         return jsonify({"available": False})
-    target, error = _resolve_directory(path)
+    target, error = _resolve_directory(path, allow_prefix=False)
     if error:
         return jsonify({"available": False})
 
@@ -1749,7 +1757,7 @@ def api_undo():
     except ValueError:
         return jsonify({"error": "Invalid path"}), 400
 
-    target, error = _resolve_directory(path)
+    target, error = _resolve_directory(path, allow_prefix=False)
     if error:
         return jsonify({"error": "Directory not accessible"}), 400
 
@@ -2157,7 +2165,7 @@ def api_catalog_build():
         path = _sanitize_dir_path(path)
     except ValueError:
         return jsonify({"error": "Invalid path"}), 400
-    target, error = _resolve_directory(path)
+    target, error = _resolve_directory(path, allow_prefix=False)
     if error:
         return jsonify({"error": "Directory not accessible"}), 400
 
@@ -2313,7 +2321,7 @@ def api_catalog_remove():
         path = _sanitize_dir_path(path)
     except ValueError:
         return jsonify({"error": "Invalid path"}), 400
-    target, error = _resolve_directory(path)
+    target, error = _resolve_directory(path, allow_prefix=False)
     if error:
         return jsonify({"error": "Directory not accessible"}), 400
 
@@ -2898,7 +2906,7 @@ def _backup_common_validate(body):
         raise ValueError("jobs must be a positive integer or 'auto'")
 
     path = _sanitize_dir_path(path)  # raises ValueError
-    target, error = _resolve_directory(path)
+    target, error = _resolve_directory(path, allow_prefix=False)
     if error:
         raise ValueError("Directory not accessible")
     return target, recursive, compress, jobs_param, force, no_wrap
@@ -3164,7 +3172,10 @@ def api_search_meta():
         caption = rec.get("Caption-Abstract") or ""
         keywords = rec.get("Keywords") or ""
         if isinstance(keywords, list):
-            keywords = ", ".join(keywords)
+            # exiftool returns numeric-looking keywords (e.g. 2017) as numbers
+            keywords = ", ".join(str(k) for k in keywords)
+        elif not isinstance(keywords, str):
+            keywords = str(keywords)
         # Clean binary markers
         if isinstance(comment, str):
             comment = comment.strip()
@@ -3549,6 +3560,10 @@ def api_search_structured():
 
     if not filters:
         return jsonify({"error": "At least one filter is required"}), 400
+    for filt in filters:
+        field = filt.get("field", "") if isinstance(filt, dict) else ""
+        if not is_valid_field_name(field):
+            return jsonify({"error": "Invalid field name: %s" % field}), 400
 
     try:
         target = _sanitize_dir_path(path)
