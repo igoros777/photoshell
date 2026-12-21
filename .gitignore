@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Tool runtime state (gstack browser daemon, superpowers workspaces)
+.gstack/
+.superpowers/
+
+# Personal PhotoShell data (author profiles, presets, undo log)
+.photoshell/authors/
+.photoshell/presets/
+.photoshell/operations.jsonl
+
+# graphify cache (reports stay tracked)
+graphify-out/cache/

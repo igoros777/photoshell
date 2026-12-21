@@ -1,0 +1,29 @@
+"""Guards against committing generated or personal files."""
+
+import shutil
+import subprocess
+
+import pytest
+
+from script_helpers import REPO
+
+FORBIDDEN_PARTS = ("__pycache__/", ".pyc", ".pytest_cache/", ".gstack/", ".photoshell/authors/",
+                   ".photoshell/presets/", ".photoshell/operations.jsonl")
+
+
+def _tracked_files():
+    if shutil.which("git") is None or not (REPO / ".git").exists():
+        pytest.skip("not a git checkout")
+    out = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True)
+    return out.stdout.splitlines()
+
+
+def test_no_generated_or_personal_files_tracked():
+    offenders = [f for f in _tracked_files() if any(p in f for p in FORBIDDEN_PARTS)]
+    assert offenders == []
+
+
+def test_gitignore_covers_runtime_state():
+    ignore = (REPO / ".gitignore").read_text()
+    for entry in ("__pycache__/", ".gstack/", ".photoshell/authors/", ".photoshell/presets/"):
+        assert entry in ignore

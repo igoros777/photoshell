@@ -1,0 +1,2 @@
+-r ui/flask/requirements.txt
+pytest>=7
