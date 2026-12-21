@@ -153,6 +153,9 @@ while IFS= read -r -d '' f; do
 done < <(find "$ORIG_DIR" -type f -print0)
 echo "Indexed ${_orig_count} original file(s) from: $ORIG_DIR"
 
+# Files that could not be synced (exit status 3 when > 0)
+FAILED=0
+
 # Find JPGs only at this level
 while IFS= read -r -d '' jpg; do
   base="$(basename "$jpg")"
@@ -258,6 +261,7 @@ while IFS= read -r -d '' jpg; do
   # Verify the selected source file actually exists
   if [[ ! -f "$pick" ]]; then
     echo "ERROR: Source file does not exist: $pick"
+    FAILED=$((FAILED + 1))
     echo "  (matched stem '$stem_used' but file is missing)"
     continue
   fi
@@ -273,44 +277,59 @@ while IFS= read -r -d '' jpg; do
 
   if [[ $DRY_RUN -eq 0 ]]; then
 
-    # Preserve existing Orientation, wipe other tags
-    orientation=$(exiftool -Orientation -b "$jpg" 2>/dev/null || true)
-    if ! exiftool -q -q -overwrite_original -all= "$jpg" 2>/dev/null; then
-      echo "  ERROR: Failed to clear tags on $base"
+    # Build the synced file next to the export and swap it in only when
+    # exiftool succeeded, so a failed copy never leaves the export stripped.
+    # One pass: drop all tags, keep the export's own Orientation (the pixels
+    # were rotated for it), copy everything else from the original.
+    tmp="${dir}/.ps_sync.$$.${base}"
+    rm -f -- "$tmp"
+    if [[ -z "$(exiftool -q -q -s3 -FileType "$pick" 2>/dev/null)" ]] \
+       || ! exiftool -q -q -o "$tmp" -all= -tagsfromfile @ -Orientation \
+              -tagsfromfile "$pick" -all:all --Orientation -codedcharacterset=utf8 \
+              "$jpg" 2>/dev/null \
+       || [[ ! -s "$tmp" ]]; then
+      rm -f -- "$tmp"
+      echo "  ERROR: Failed to copy tags from $rel_source to $base (export left unchanged)"
+      FAILED=$((FAILED + 1))
       continue
     fi
 
-    # Restore the original JPEG's orientation tag if present
-    if [[ -n "$orientation" ]]; then
-      if ! exiftool -q -q -overwrite_original "-Orientation=$orientation" "$jpg" 2>/dev/null; then
-        echo "  WARN: Failed to restore orientation on $base"
-      fi
-    fi
-
-    # Copy all tags from source except Orientation
-    if ! exiftool -q -q -overwrite_original "-TagsFromFile" "$pick" "-all:all>all:all" "-Orientation=" "$jpg" 2>/dev/null; then
-      echo "  ERROR: Failed to copy tags from $rel_source to $base"
-      continue
-    fi
-
-    if ! touch -r "$pick" "$jpg" 2>/dev/null; then
+    if ! touch -r "$pick" "$tmp" 2>/dev/null; then
       echo "  WARN: Failed to sync timestamp from $rel_source"
+    fi
+    if ! mv -f -- "$tmp" "$jpg"; then
+      rm -f -- "$tmp"
+      echo "  ERROR: Failed to replace $base with the synced copy"
+      FAILED=$((FAILED + 1))
+      continue
     fi
 
     # Rename to match original's basename
     if [[ "$jpg" != "$new_path" ]]; then
-      if [[ -e "$new_path" ]]; then
-        echo "  WARN: $new_name already exists. Appending suffix."
-        i=1
-        while [[ -e "${dir}/${orig_stem}_$i.jpg" ]]; do ((i++)); done
-        new_path="${dir}/${orig_stem}_$i.jpg"
+      if [[ "$jpg" -ef "$new_path" ]]; then
+        # Same file, different letter case (case-insensitive filesystem such
+        # as /mnt/c): rename through a temporary name instead of adding _1.
+        mv -f -- "$jpg" "${jpg}.ps_case.$$"
+        mv -f -- "${jpg}.ps_case.$$" "$new_path"
+      else
+        if [[ -e "$new_path" ]]; then
+          echo "  WARN: $new_name already exists. Appending suffix."
+          i=1
+          while [[ -e "${dir}/${orig_stem}_$i.jpg" ]]; do i=$((i + 1)); done
+          new_path="${dir}/${orig_stem}_$i.jpg"
+        fi
+        mv -f -- "$jpg" "$new_path"
       fi
-      mv -f -- "$jpg" "$new_path"
       jpg="$new_path"
     fi
   fi
 
 done < <(find "$TARGET_DIR" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' \) -print0)
+
+if [[ $FAILED -gt 0 ]]; then
+  echo "Done with ${FAILED} file(s) not synced (see ERROR lines above)."
+  exit 3
+fi
 # ----------------------------------------------------------------------------
 # RUNTIME
 # \(^_^)                                      __|__
