@@ -1,0 +1,13 @@
+Vendored front-end libraries (served locally so the UI works offline).
+Downloaded from cdn.jsdelivr.net on 2026-12-21.
+
+bootstrap        5.3.3    dist/css/bootstrap.min.css, dist/js/bootstrap.bundle.min.js   MIT
+bootstrap-icons  1.11.3   font/bootstrap-icons.min.css, font/fonts/*.woff(2)              MIT
+marked           15.0.12  marked.min.js (last release with a root UMD build; the
+                          unpinned CDN URL used before resolved to this version)         MIT
+mermaid          11.17.2  dist/mermaid.min.js                                            MIT
+@fontsource/inter           5.3.2  latin, latin-ext, cyrillic woff2 (400/600/700)        OFL-1.1
+@fontsource/jetbrains-mono  5.3.1  latin, latin-ext, cyrillic woff2 (400/600)            OFL-1.1
+leaflet / markercluster    (vendored earlier, unchanged)
+
+fonts/fonts.css is generated from the @fontsource CSS (same unicode ranges).

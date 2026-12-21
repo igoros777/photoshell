@@ -23,7 +23,7 @@ Click any step name in the sidebar to see its configuration options in the inspe
 
 ## Workflow Steps
 
-Steps run in the order shown. Enable only the steps you need.
+Steps run in the order you enable them. **Validate** (`V`) flags orders that cause problems and offers the recommended order. Enable only the steps you need.
 
 ```mermaid
 flowchart TD

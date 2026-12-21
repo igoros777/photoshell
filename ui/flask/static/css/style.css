@@ -1956,6 +1956,12 @@ body {
     background: #0f0f0f;
 }
 
+/* OpenStreetMap tiles are light: invert them to fit the dark theme
+   (markers and popups live in other panes and keep their colours). */
+#map-container.ps-darken-tiles .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.9);
+}
+
 .ps-map-popup .leaflet-popup-content-wrapper {
     background: var(--ps-surface);
     color: var(--ps-text);

@@ -1283,15 +1283,11 @@ document.addEventListener("DOMContentLoaded", function() {
 
     var btnUndo = document.getElementById("btn-undo");
 
+    // Undo stays hidden until per-run snapshots land (review 5.1): the
+    // metadata scripts write with -overwrite_original, so there are no fresh
+    // exiftool backups, and restoring stale ones would discard newer edits.
     function checkUndoAvailable(resolvedPath) {
-        fetch("/api/undo/check?path=" + encodeURIComponent(resolvedPath))
-            .then(function(res) { return res.json(); })
-            .then(function(data) {
-                btnUndo.style.display = data.available ? "" : "none";
-            })
-            .catch(function() {
-                btnUndo.style.display = "none";
-            });
+        btnUndo.classList.add("d-none");
     }
 
     btnUndo.addEventListener("click", function() {
@@ -2065,11 +2061,13 @@ document.addEventListener("DOMContentLoaded", function() {
 
     function initMap() {
         var container = document.getElementById("map-container");
+        container.classList.toggle("ps-darken-tiles", !!window.PS_CONFIG.darkenTiles);
         mapInstance = L.map(container).setView([20, 0], 2);
-        L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-            attribution: '\u00a9 <a href="https://www.openstreetmap.org/copyright">OSM</a> \u00a9 <a href="https://carto.com/">CARTO</a>',
-            maxZoom: 19,
-            subdomains: "abcd"
+        // Tile source comes from the server (PHOTOSHELL_TILE_URL); CARTO's
+        // free dark tiles now require an API key.
+        L.tileLayer(window.PS_CONFIG.tileUrl, {
+            attribution: window.PS_CONFIG.tileAttribution,
+            maxZoom: 19
         }).addTo(mapInstance);
         mapMarkers = L.markerClusterGroup();
         mapInstance.addLayer(mapMarkers);

@@ -3,6 +3,7 @@
 
 import argparse
 import glob
+import hashlib
 import json
 import logging
 import os
@@ -915,9 +916,33 @@ def api_env_check():
     return jsonify({"geocodio_api_key": geocodio})
 
 
+def _asset_version():
+    """Short hash of the app's own JS/CSS, so browsers re-fetch them only when they change."""
+    digest = hashlib.sha1()
+    for rel in ("static/js/app.js", "static/css/style.css"):
+        with open(os.path.join(app.root_path, rel), "rb") as fh:
+            digest.update(fh.read())
+    return digest.hexdigest()[:10]
+
+
+ASSET_VERSION = _asset_version()
+
+# Map tiles: OpenStreetMap by default (darkened in CSS); any XYZ template
+# can be set with PHOTOSHELL_TILE_URL / PHOTOSHELL_TILE_ATTRIBUTION.
+PS_CONFIG = {
+    "tileUrl": os.environ.get("PHOTOSHELL_TILE_URL",
+                              "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+    "tileAttribution": os.environ.get(
+        "PHOTOSHELL_TILE_ATTRIBUTION",
+        '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'),
+    # The default OSM tiles are light: darken them in CSS to match the theme.
+    "darkenTiles": "PHOTOSHELL_TILE_URL" not in os.environ,
+}
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", asset_version=ASSET_VERSION, ps_config=PS_CONFIG)
 
 
 @app.route("/api/ollama_models")

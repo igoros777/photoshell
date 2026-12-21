@@ -1,0 +1,66 @@
+"""Frontend: offline assets, stable cache busting, working map tiles, hidden Undo."""
+
+import re
+
+from script_helpers import REPO
+
+CDN_HOSTS = ("cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com", "unpkg.com",
+             "cdnjs.cloudflare.com")
+
+
+def _index(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    return r.get_data(as_text=True)
+
+
+def test_index_has_no_cdn_urls(client):
+    html = _index(client)
+    for host in CDN_HOSTS:
+        assert host not in html, host
+
+
+def test_vendored_assets_served(client):
+    html = _index(client)
+    urls = sorted(set(re.findall(r'(?:src|href)="(/static/vendor/[^"?]+)', html)))
+    assert len(urls) >= 8, urls
+    for url in urls:
+        assert client.get(url).status_code == 200, url
+
+
+def test_vendored_css_font_urls_resolve(client):
+    for css in ("/static/vendor/bootstrap-icons/bootstrap-icons.min.css", "/static/vendor/fonts/fonts.css"):
+        text = client.get(css).get_data(as_text=True)
+        refs = re.findall(r'url\("?([^")?#]+)', text)
+        assert refs, css
+        base = css.rsplit("/", 1)[0]
+        for ref in refs:
+            assert client.get(base + "/" + ref.lstrip("./")).status_code == 200, (css, ref)
+
+
+def test_asset_version_stable(client):
+    pattern = r'js/app\.js\?v=([0-9a-f]+)"'
+    first = re.search(pattern, _index(client)).group(1)
+    second = re.search(pattern, _index(client)).group(1)
+    assert first == second and len(first) == 10
+
+
+def test_map_uses_configured_tiles(client):
+    html = _index(client)
+    assert "window.PS_CONFIG" in html and "tile.openstreetmap.org" in html
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    assert "cartocdn" not in app_js
+    assert "PS_CONFIG.tileUrl" in app_js
+
+
+def test_undo_hidden(client):
+    tag = re.search(r'<button[^>]*id="btn-undo"[^>]*>', _index(client)).group(0)
+    assert "d-none" in tag
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    assert "/api/undo/check" not in app_js
+
+
+def test_help_text_no_longer_claims_order_shown():
+    help_md = (REPO / "docs" / "web_ui_help.md").read_text()
+    assert "Steps run in the order shown" not in help_md
+    assert "order you enable them" in help_md
