@@ -20,7 +20,11 @@ OVERRIDE_LOCATION=""
 while [[ $# -gt 0 ]]; do
   case "${1}" in
     --location)
-      OVERRIDE_LOCATION="${2:-}"
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --location requires a value" >&2
+        exit 1
+      fi
+      OVERRIDE_LOCATION="${2}"
       shift 2
       ;;
     -h|--help)
@@ -51,47 +55,38 @@ configure() {
   # Geocod.io API key
   v='v1.7'
   apibase="https://api.geocod.io/${v}"
-  api_key="${GEOCODIO_API_KEY:-Get your API key from https://www.geocod.io}"
+  api_key="${GEOCODIO_API_KEY:-}"
+  # Ignore the documentation placeholder some setups export
+  if [[ "${api_key}" == *"Get your"* || "${api_key}" == *"geocod.io"* ]]; then
+    api_key=""
+  fi
 }
 
+# Reverse-geocode the photo's GPS position into "location".
+# No GPS or no API key: the --location override, else "Unknown Location".
+# A failed or empty lookup also falls back (it never invents a place).
 convert_function() {
+  local fallback="${OVERRIDE_LOCATION:-Unknown Location}"
   coordinates="$(exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${input_file}" 2>/dev/null)"
 
-  # If GPS is missing and user provided --location, use that directly
-  if [ -z "${coordinates}" ] || [ "${coordinates}" = "," ] ; then
-    if [ -n "${OVERRIDE_LOCATION}" ]; then
-      location="${OVERRIDE_LOCATION}"
-      return
-    fi
-  fi
-
-  # Skip API call if api_key was cleared (placeholder detected)
-  if [ -z "${api_key}" ]; then
-    if [ -n "${OVERRIDE_LOCATION}" ]; then
-      location="${OVERRIDE_LOCATION}"
-    else
-      location="Mystery Town, USA"
-    fi
+  if [ -z "${coordinates}" ] || [ "${coordinates}" = "," ] || [ -z "${api_key}" ]; then
+    location="${fallback}"
     return
   fi
 
-  location="$(curl -s0 -q -k "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
-    jq -r '.results[]|"\(.formatted_address)"' 2>/dev/null)"
+  location="$(curl -sS --fail --max-time 15 "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
+    jq -r '.results[0].formatted_address // empty' 2>/dev/null)"
   if [ -z "${location}" ]
   then
+    # Retry with one less decimal of precision
     lat="$(echo "${coordinates}" | awk -F, '{print $1}' | sed 's/[0-9]$//')"
     lon="$(echo "${coordinates}" | awk -F, '{print $2}' | sed 's/[0-9]$//')"
-    coordinates="${lat},${lon}"
-    location="$(curl -s0 -q -k "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
-    jq -r '.results[]|"\(.formatted_address)"' 2>/dev/null)"
+    location="$(curl -sS --fail --max-time 15 "${apibase}/reverse?q=${lat},${lon}&api_key=${api_key}&limit=1" | \
+      jq -r '.results[0].formatted_address // empty' 2>/dev/null)"
   fi
   if [ -z "${location}" ]
   then
-    if [ -n "${OVERRIDE_LOCATION}" ]; then
-      location="${OVERRIDE_LOCATION}"
-    else
-      location="Mystery Town, USA"
-    fi
+    location="${fallback}"
   fi
 }
 export -f convert_function
@@ -99,7 +94,7 @@ export -f convert_function
 extract_metadata() {
   local file="${input_file}"
   local make model lens iso aperture shutter focal wb meter flash exp_comp
-  local width height resolution file_size color_space orientation dt offset
+  local width height resolution file_size color_space orientation dt
   local gps_lat gps_lon gps_alt gps location_out
   local dt_human
 
@@ -117,9 +112,11 @@ extract_metadata() {
       normalized="$(echo "${normalized}" | sed 's/^\([0-9]\{4\}\):\([0-9]\{2\}\):\([0-9]\{2\}\)/\1-\2-\3/')"
     fi
 
-    date_str="$(date -d "${normalized}" '+%b %e, %Y' 2>/dev/null | sed 's/  / /g')"
-    dow="$(date -d "${normalized}" '+%a' 2>/dev/null)"
-    hour="$(date -d "${normalized}" '+%H' 2>/dev/null)"
+    # Interpret and print in UTC: the camera's wall-clock time, unshifted by
+    # the host's time zone (and immune to its DST gaps).
+    date_str="$(TZ=UTC date -d "${normalized}" '+%b %e, %Y' 2>/dev/null | sed 's/  / /g')"
+    dow="$(TZ=UTC date -d "${normalized}" '+%a' 2>/dev/null)"
+    hour="$(TZ=UTC date -d "${normalized}" '+%H' 2>/dev/null)"
 
     if [ -z "${date_str}" ] || [ -z "${dow}" ] || [ -z "${hour}" ]; then
       echo "${raw}"
@@ -150,7 +147,8 @@ extract_metadata() {
 
   # Batch exiftool: read all needed tags in one call to avoid repeated process spawns
   local _exif_data
-  _exif_data="$(exiftool -T -n \
+  # Formatted values (1/210, 49.4 mm, Auto); numeric only for GPS ("#").
+  _exif_data="$(exiftool -T \
     -Make -Model \
     -LensModel -Lens -LensID \
     -ISO \
@@ -163,7 +161,7 @@ extract_metadata() {
     -ColorSpace -ProfileDescription -ICCProfileName \
     -Orientation \
     -DateTimeOriginal -CreateDate -FileModifyDate -OffsetTimeOriginal \
-    -GPSLatitude -GPSLongitude -GPSAltitude \
+    -GPSLatitude# -GPSLongitude# -GPSAltitude# \
     "${file}" 2>/dev/null)" || true
 
   local _t_make _t_model \
@@ -275,10 +273,9 @@ extract_metadata() {
   dt="$(_clean "${_t_dto}")"
   [ -z "${dt}" ] && dt="$(_clean "${_t_createdate}")"
   [ -z "${dt}" ] && dt="$(_clean "${_t_filemoddate}")"
-  offset="$(_clean "${_t_offsettime}")"
-  if [ -n "${offset}" ] && ! echo "${dt}" | grep -qE "[+-][0-9]{2}:?[0-9]{2}"; then
-    dt="${dt} ${offset}"
-  fi
+  # Keep the local time as shot: drop any zone suffix (FileModifyDate has
+  # one) instead of letting date(1) convert it to the host's zone.
+  dt="$(printf '%s' "${dt}" | sed -E 's/([+-][0-9]{2}:?[0-9]{2}|Z)$//')"
   [ -z "${dt}" ] && dt="N/A"
   dt_human="$(human_time "${dt}")"
 
@@ -344,16 +341,6 @@ export -f write_comment
 #                         *---o0o---*
 # ----------------------------------------------------------------------------
 configure
-
-# Early detection of placeholder API key to avoid confusing API errors
-if [[ "${GEOCODIO_API_KEY:-}" == *"Get your"* ]] || [[ "${GEOCODIO_API_KEY:-}" == *"geocod.io"* ]]; then
-    echo "NOTE: GEOCODIO_API_KEY appears to be the default placeholder."
-    echo "      Reverse geocoding will be skipped."
-    echo "      To enable: export GEOCODIO_API_KEY='your-key-here'"
-    echo "      Get a free key at: https://www.geocod.io/"
-    GEOCODIO_API_KEY=""
-    api_key=""
-fi
 
 extract_metadata
 write_comment
