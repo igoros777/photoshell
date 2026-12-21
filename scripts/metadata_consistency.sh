@@ -125,6 +125,18 @@ run_audit() {
   python3 -c "
 import subprocess, json, sys, os, re
 
+def ensure_iptc_utf8(path):
+    # Recode existing Latin-1 IPTC to UTF-8 before writing with
+    # CodedCharacterSet=UTF8, so older values (e.g. a copyright sign) are not
+    # relabelled as UTF-8 and garbled. No-op when already UTF-8.
+    cs = subprocess.run(['exiftool', '-s3', '-IPTC:CodedCharacterSet', path],
+                        capture_output=True, text=True).stdout.strip()
+    if cs == 'UTF8':
+        return True
+    return subprocess.run(['exiftool', '-q', '-q', '-m', '-overwrite_original', '-tagsfromfile', '@',
+                           '-iptc:all', '-codedcharacterset=utf8', path],
+                          capture_output=True).returncode == 0
+
 file_list_path = sys.argv[1]
 field = sys.argv[2]
 model = sys.argv[3]
@@ -348,6 +360,8 @@ if fix_mode and all_findings:
                 continue
             fname = os.path.basename(path)
             try:
+                if not ensure_iptc_utf8(path):
+                    raise RuntimeError('could not convert existing IPTC to UTF-8')
                 proc = subprocess.run(
                     ['exiftool', '-overwrite_original', '-codedcharacterset=utf8',
                      f'-{field}={suggested}', path],

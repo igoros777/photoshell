@@ -67,3 +67,51 @@ def test_catalog_batch_survives_one_bad_file(tmp_path):
     db = sqlite3.connect(str(photos / ".photoshell" / "catalog.db"))
     names = sorted(r[0] for r in db.execute("SELECT file_name FROM photos"))
     assert names == ["a.jpg", "b.jpg", "c.jpg"]
+
+
+# ---- Existing Latin-1 IPTC (written by 1.7.0 or other tools) must survive ----
+
+LATIN1 = {"IPTC:CopyrightNotice": "© 2025 Zoë Müller", "IPTC:By-line": "Zoë Müller"}
+
+
+def _latin1_jpeg(path, extra=None):
+    from script_helpers import write_tags_latin1
+    jpg = make_jpeg(path)
+    write_tags_latin1(jpg, dict(LATIN1, **(extra or {})))
+    assert read_tag(jpg, "IPTC:CopyrightNotice") == "© 2025 Zoë Müller"
+    return jpg
+
+
+def _assert_latin1_intact(jpg):
+    assert read_tag(jpg, "IPTC:CopyrightNotice") == "© 2025 Zoë Müller"
+    assert read_tag(jpg, "IPTC:By-line") == "Zoë Müller"
+    assert read_tag(jpg, "IPTC:CodedCharacterSet") == "UTF8"
+
+
+def test_copyright_keeps_existing_latin1_text(tmp_path):
+    jpg = _latin1_jpeg(tmp_path / "photos" / "a.jpg")
+    proc = run_script("metadata_copyright.sh", ["--credit", "Полевая съёмка"], cwd=jpg.parent)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _assert_latin1_intact(jpg)
+    assert read_tag(jpg, "IPTC:Credit") == "Полевая съёмка"
+
+
+def test_replace_keeps_existing_latin1_text(tmp_path):
+    jpg = _latin1_jpeg(tmp_path / "photos" / "a.jpg", {"IPTC:Caption-Abstract": "Sunset at the café"})
+    proc = run_script("metadata_replace.sh", ["-s", "Sunset", "-R", "Закат", "-F", "Caption-Abstract"],
+                      cwd=jpg.parent)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _assert_latin1_intact(jpg)
+    assert read_tag(jpg, "Caption-Abstract") == "Закат at the café"
+
+
+def test_replace_keyword_in_latin1_file(tmp_path):
+    jpg = _latin1_jpeg(tmp_path / "photos" / "a.jpg")
+    subprocess_run = __import__("subprocess").run
+    subprocess_run(["exiftool", "-q", "-overwrite_original", "-IPTC:Keywords=café",
+                    "-IPTC:Keywords=sunset", str(jpg)], check=True)
+    proc = run_script("metadata_replace.sh", ["-s", "sunset", "-R", "закат", "-F", "Keywords"],
+                      cwd=jpg.parent)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    _assert_latin1_intact(jpg)
+    assert read_tag(jpg, "Keywords") == "café, закат"

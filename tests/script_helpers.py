@@ -52,7 +52,9 @@ def write_tags(path, tags):
 def read_tag(path, tag, numeric=False):
     """Return a tag's value as printed by ``exiftool -s3`` (``-n`` if numeric)."""
     cmd = ["exiftool", "-s3"] + (["-n"] if numeric else []) + ["-" + tag, str(path)]
-    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+    out = subprocess.run(cmd, check=True, capture_output=True).stdout
+    # Invalid UTF-8 (a mis-flagged charset) shows up as U+FFFD, not a crash
+    return out.decode("utf-8", errors="replace").strip()
 
 
 def write_stub(bin_dir, name, body):
@@ -80,3 +82,11 @@ def run_script(name, args, cwd, stub_dir=None, env=None, timeout=120):
         ["bash", str(script)] + [str(a) for a in args],
         cwd=str(cwd), env=run_env, capture_output=True, text=True, timeout=timeout,
     )
+
+
+def write_tags_latin1(path, tags):
+    """Write IPTC tags the way PhotoShell 1.7.0 and many tools did: Latin-1
+    bytes with no CodedCharacterSet marker."""
+    args = ["exiftool", "-q", "-overwrite_original"]
+    args += ["-%s=%s" % (k, v) for k, v in tags.items()]
+    subprocess.run(args + [str(path)], check=True, capture_output=True)

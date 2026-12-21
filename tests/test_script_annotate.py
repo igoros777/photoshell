@@ -119,3 +119,18 @@ def test_raw_advisory_says_previews_are_used(tmp_path):
     assert adv["level"] == "info"
     assert "embedded JPEG preview" in adv["detail"]
     assert "hallucinate" not in adv["title"]
+
+
+def test_annotate_keeps_existing_latin1_text(tmp_path):
+    from script_helpers import write_tags_latin1
+    photos = tmp_path / "photos"
+    jpg = make_jpeg(photos / "a.jpg")
+    write_tags_latin1(jpg, {"IPTC:CopyrightNotice": "© 2025 Zoë", "IPTC:Keywords": "café"})
+    for args, reply in ((["--description"], "Закат"), (["--keywords", "--overwrite"], "море, закат"),
+                        (["--headline"], "Café au lait")):
+        proc, _ = _run(tmp_path, photos, args, reply=reply)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(jpg, "IPTC:CopyrightNotice") == "© 2025 Zoë"
+    assert read_tag(jpg, "Caption-Abstract") == "Закат"
+    assert read_tag(jpg, "Keywords") == "море, закат"
+    assert read_tag(jpg, "Headline") == "Café au lait"

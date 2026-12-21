@@ -515,9 +515,22 @@ generate_model_output() {
   printf '%s' "${output}"
 }
 
+# Recode a file's existing IPTC to UTF-8 before writing with
+# CodedCharacterSet=UTF8. Without this, Latin-1 values written by older
+# PhotoShell versions or other tools (e.g. "©", "ë") would be relabelled as
+# UTF-8 and turn into mojibake. No-op when the file is already UTF-8.
+ensure_iptc_utf8() {
+  local file="$1"
+  [[ "$(exiftool -s3 -IPTC:CodedCharacterSet "${file}" 2>/dev/null)" == "UTF8" ]] && return 0
+  exiftool -q -q -m -overwrite_original -tagsfromfile @ -iptc:all -codedcharacterset=utf8 \
+    "${file}" >/dev/null 2>&1
+}
+
 append_description_metadata() {
   local file="$1"
   local description="$2"
+
+  ensure_iptc_utf8 "${file}" || return 1
 
   # Write AI description to IPTC only.  EXIF:ImageDescription is reserved
   # for the technical photo summary (written by extract_photo_summary.sh).
@@ -595,10 +608,13 @@ append_keywords_metadata() {
   local keyword
 
   [[ "${#keywords[@]}" -gt 0 ]] || return 1
+  ensure_iptc_utf8 "${file}" || return 1
 
-  exif_args=(-overwrite_original -codedcharacterset=utf8 "-IPTC:Keywords=")
+  # Repeating -IPTC:Keywords=VALUE replaces the list ("=" then "+=" would
+  # append to the existing keywords).
+  exif_args=(-overwrite_original -codedcharacterset=utf8)
   for keyword in "${keywords[@]}"; do
-    exif_args+=("-IPTC:Keywords+=${keyword}")
+    exif_args+=("-IPTC:Keywords=${keyword}")
   done
   exif_args+=("${file}")
 
@@ -715,6 +731,8 @@ read_existing_iptc_headline() {
 append_headline_metadata() {
   local file="$1"
   local headline="$2"
+
+  ensure_iptc_utf8 "${file}" || return 1
 
   if ! exiftool -overwrite_original -codedcharacterset=utf8 \
     "-IPTC:Headline=${headline}" \

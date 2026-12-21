@@ -128,6 +128,17 @@ field_is_empty() {
 # Main processing
 # ---------------------------------------------------------------------------
 
+# Recode a file's existing IPTC to UTF-8 before writing with
+# CodedCharacterSet=UTF8. Without this, Latin-1 values written by older
+# PhotoShell versions or other tools (e.g. "©", "ë") would be relabelled as
+# UTF-8 and turn into mojibake. No-op when the file is already UTF-8.
+ensure_iptc_utf8() {
+  local file="$1"
+  [[ "$(exiftool -s3 -IPTC:CodedCharacterSet "${file}" 2>/dev/null)" == "UTF8" ]] && return 0
+  exiftool -q -q -m -overwrite_original -tagsfromfile @ -iptc:all -codedcharacterset=utf8 \
+    "${file}" >/dev/null 2>&1
+}
+
 process_file() {
   local file="$1"
   local fname
@@ -208,6 +219,11 @@ process_file() {
   fi
 
   exif_args+=("-overwrite_original" "-codedcharacterset=utf8")
+
+  if ! ensure_iptc_utf8 "${file}"; then
+    echo "  FAIL   ${fname}  (could not convert existing IPTC to UTF-8)"
+    return 2
+  fi
 
   if exiftool "${exif_args[@]}" "${file}" >/dev/null 2>&1; then
     echo "  SET    ${fname}  (${fields_written} field(s) written)"

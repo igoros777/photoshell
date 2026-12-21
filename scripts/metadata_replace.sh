@@ -212,10 +212,14 @@ for field in fields:
             old_str = ', '.join(kw_list)
             new_str = ', '.join(new_kw_list)
             changes.append((field, old_str, new_str))
-            # Build exiftool args for keywords
-            exif_args.append('-Keywords=')
-            for kw in new_kw_list:
-                exif_args.append(f'-Keywords+={kw}')
+            # Build exiftool args for keywords. Repeating -Keywords=VALUE
+            # replaces the list; "-Keywords=" followed by "+=" appends to the
+            # old list instead (it duplicated every keyword).
+            if new_kw_list:
+                for kw in new_kw_list:
+                    exif_args.append(f'-Keywords={kw}')
+            else:
+                exif_args.append('-Keywords=')
 
     else:
         # Handle as string
@@ -239,7 +243,22 @@ for field, old, new in changes:
 if dry_run:
     sys.exit(0)
 
+def ensure_iptc_utf8(path):
+    # Recode existing Latin-1 IPTC to UTF-8 before writing with
+    # CodedCharacterSet=UTF8, so older values (e.g. a copyright sign) are not
+    # relabelled as UTF-8 and garbled. No-op when already UTF-8.
+    cs = subprocess.run(['exiftool', '-s3', '-IPTC:CodedCharacterSet', path],
+                        capture_output=True, text=True).stdout.strip()
+    if cs == 'UTF8':
+        return True
+    return subprocess.run(['exiftool', '-q', '-q', '-m', '-overwrite_original', '-tagsfromfile', '@',
+                           '-iptc:all', '-codedcharacterset=utf8', path],
+                          capture_output=True).returncode == 0
+
 # Write changes
+if not ensure_iptc_utf8(file):
+    print(f'  FAIL   {fname}  could not convert existing IPTC to UTF-8', flush=True)
+    sys.exit(2)
 write_cmd = ['exiftool', '-overwrite_original', '-codedcharacterset=utf8'] + exif_args + [file]
 
 try:
