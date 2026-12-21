@@ -3,6 +3,8 @@
 import json
 import os
 
+import pytest
+
 
 class TestIndex:
     def test_index_returns_html(self, client):
@@ -90,7 +92,29 @@ class TestLog:
         assert r.status_code == 404
 
 
+REPO_PRESETS = os.path.join(os.path.dirname(__file__), "..", ".photoshell", "presets")
+
+
+def _list_repo_presets():
+    return sorted(os.listdir(REPO_PRESETS)) if os.path.isdir(REPO_PRESETS) else None
+
+
 class TestPresets:
+    @pytest.fixture(autouse=True)
+    def _isolate_presets(self, monkeypatch, tmp_path):
+        import app as app_module
+        self.presets_dir = tmp_path / "presets"
+        monkeypatch.setattr(app_module, "PRESETS_DIR", str(self.presets_dir))
+
+    def test_save_writes_to_tmp_not_repo(self, client):
+        before = _list_repo_presets()
+        r = client.post("/api/presets",
+                        data=json.dumps({"name": "isolation-check", "config": {}}),
+                        content_type="application/json")
+        assert r.get_json().get("ok") is True
+        assert (self.presets_dir / "isolation-check.json").is_file()
+        assert _list_repo_presets() == before
+
     def test_list_empty(self, client):
         r = client.get("/api/presets")
         data = r.get_json()
