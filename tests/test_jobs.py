@@ -162,3 +162,17 @@ def test_status_and_log_report_warnings(client, tmp_path):
         assert data["status"] == "done", url
         assert data["warnings"] == 1, url
         assert data["warning_steps"] == [0], url
+
+
+def test_step_returns_when_stray_process_holds_pipe(tmp_path):
+    # setsid moves the child out of the step's process group, so the group
+    # kill cannot reach it, and it keeps the output pipe open for 8 s.
+    started = time.time()
+    job_id, t, result = _run_single_step(
+        ["bash", "-c", "setsid sleep 8 & echo started; exit 0"], str(tmp_path))
+    t.join(timeout=10)
+    assert not t.is_alive()
+    assert result["rc"] == 0
+    log = _job(job_id)["log"]
+    assert "started" in log and "[TIMEOUT]" not in log
+    assert time.time() - started < 5

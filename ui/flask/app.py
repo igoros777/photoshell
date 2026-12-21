@@ -135,6 +135,8 @@ PARTIAL_FAILURE_EXIT = 3
 # progressing runs (e.g. Ollama annotation of thousands of photos) are fine.
 STEP_IDLE_TIMEOUT_SECONDS = int(os.environ.get("PHOTOSHELL_STEP_IDLE_TIMEOUT", "1800"))
 _KILL_GRACE_SECONDS = 2
+# After a step's process exits, how long to keep reading output still in the pipe
+_PIPE_DRAIN_SECONDS = 2
 _JOB_TTL_SECONDS = 3600  # 1 hour
 
 
@@ -185,7 +187,7 @@ def _run_step(job_id, step_index, cmd, cwd):
         job["log"] += "$ %s\n\n" % " ".join(cmd)
 
     start_time = time.time()
-    state = {"last_output": start_time, "stopped": None, "stopped_at": 0.0}
+    state = {"last_output": start_time, "stopped": None, "stopped_at": 0.0, "closed": False}
     try:
         # Wrap command with stdbuf for line-buffered output on pipes
         run_cmd = (["stdbuf", "-oL"] + cmd) if shutil.which("stdbuf") else cmd
@@ -221,22 +223,27 @@ def _run_step(job_id, step_index, cmd, cwd):
                     _kill_group(proc.pid, signal.SIGKILL)
                     return
 
-        watchdog = threading.Thread(target=_watchdog, daemon=True)
-        watchdog.start()
-        try:
-            # readline() returns EOF only when every process holding the pipe
-            # has exited, which the group kill guarantees.
-            while True:
-                line = proc.stdout.readline()
-                if not line and proc.poll() is not None:
+        def _reader():
+            # Ends at EOF, i.e. when every process holding the pipe has exited.
+            for line in proc.stdout:
+                if state["closed"]:
                     break
-                if line:
-                    state["last_output"] = time.time()
-                    with jobs_lock:
-                        jobs[job_id]["log"] += line
-            proc.wait()
-            rc = proc.returncode
+                state["last_output"] = time.time()
+                with jobs_lock:
+                    jobs[job_id]["log"] += line
+
+        watchdog = threading.Thread(target=_watchdog, daemon=True)
+        reader = threading.Thread(target=_reader, daemon=True)
+        watchdog.start()
+        reader.start()
+        try:
+            # The step is over when its own process exits (or is killed).
+            # Waiting for pipe EOF instead would hang on any process that
+            # left the group (setsid, daemons) but kept the pipe open.
+            rc = proc.wait()
+            reader.join(timeout=_PIPE_DRAIN_SECONDS)
         finally:
+            state["closed"] = True
             finished.set()
 
         if state["stopped"] == "timeout":
