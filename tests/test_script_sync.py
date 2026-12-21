@@ -41,3 +41,33 @@ def test_sync_failed_copy_keeps_metadata(tmp_path):
     assert read_tag(export, "Artist") == "Editor"
     assert sorted(os.listdir(processed)) == ["DSCF0002-Edit.jpg"]
 
+
+
+def _any_icc():
+    import glob
+    for pattern in ("/usr/share/color/icc/colord/AdobeRGB1998.icc", "/usr/share/color/icc/colord/*.icc",
+                    "/usr/share/color/icc/*.icc", "/usr/share/color/icc/*/*.icc"):
+        found = sorted(glob.glob(pattern))
+        if found:
+            return found[0]
+    return None
+
+
+def test_sync_keeps_export_icc_profile(tmp_path):
+    import subprocess
+    import pytest
+    icc = _any_icc()
+    if not icc:
+        pytest.skip("no ICC profile installed")
+    processed, originals = _layout(tmp_path)
+    export = make_jpeg(processed / "DSCF0004-Edit.jpg")
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-ICC_Profile<=" + icc, str(export)],
+                   check=True)
+    profile = read_tag(export, "ICC_Profile:ProfileDescription")
+    assert profile
+    make_jpeg(originals / "DSCF0004.jpg", {"Model": "X-T3"})
+    proc = run_script("sync_exif_and_rename.sh", [processed, "--orig-dir", originals], cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    synced = processed / "DSCF0004.jpg"
+    assert read_tag(synced, "ICC_Profile:ProfileDescription") == profile
+    assert read_tag(synced, "Model") == "X-T3"

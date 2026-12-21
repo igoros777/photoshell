@@ -279,12 +279,13 @@ while IFS= read -r -d '' jpg; do
 
     # Build the synced file next to the export and swap it in only when
     # exiftool succeeded, so a failed copy never leaves the export stripped.
-    # One pass: drop all tags, keep the export's own Orientation (the pixels
-    # were rotated for it), copy everything else from the original.
+    # One pass: drop all tags except the export's ICC colour profile (its
+    # pixels are in that space), keep its own Orientation (the pixels were
+    # rotated for it), copy everything else from the original.
     tmp="${dir}/.ps_sync.$$.${base}"
     rm -f -- "$tmp"
     if [[ -z "$(exiftool -q -q -s3 -FileType "$pick" 2>/dev/null)" ]] \
-       || ! exiftool -q -q -o "$tmp" -all= -tagsfromfile @ -Orientation \
+       || ! exiftool -q -q -o "$tmp" -all= --icc_profile:all -tagsfromfile @ -Orientation \
               -tagsfromfile "$pick" -all:all --Orientation -codedcharacterset=utf8 \
               "$jpg" 2>/dev/null \
        || [[ ! -s "$tmp" ]]; then
