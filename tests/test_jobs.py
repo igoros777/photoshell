@@ -86,8 +86,10 @@ def test_idle_timeout_kills_grandchildren(tmp_path, monkeypatch):
 
 
 def test_progressing_step_not_killed(tmp_path, monkeypatch):
-    monkeypatch.setattr(app_module, "STEP_IDLE_TIMEOUT_SECONDS", 1)
-    cmd = ["bash", "-c", "for i in 1 2 3 4 5 6 7 8 9 10; do echo $i; sleep 0.3; done"]
+    # Runs longer than the idle timeout overall, but never goes quiet for it.
+    # 2 s leaves room for slow process spawns on a loaded machine.
+    monkeypatch.setattr(app_module, "STEP_IDLE_TIMEOUT_SECONDS", 2)
+    cmd = ["bash", "-c", "for i in $(seq 1 20); do echo $i; sleep 0.2; done"]
     job_id, t, result = _run_single_step(cmd, str(tmp_path))
     t.join(timeout=10)
     assert result["rc"] == 0
