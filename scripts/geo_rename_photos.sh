@@ -166,13 +166,17 @@ sanitize_model() {
     sed -e 's/[- ]//g' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g' -e 's/^_//' -e 's/_$//'
 }
 
+# Print the sanitized address for "lat,lon" (empty if the API has none).
+# Returns 2 when the request itself failed (network, TLS, HTTP error), so
+# callers can tell "no address here" from "could not ask".
 query_location() {
   local coordinates="${1}"
-  local raw_location
-  raw_location="$(
-    curl -s0 -q -k "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
-      jq -r '.results[0].formatted_address // empty' 2>/dev/null
-  )"
+  local response raw_location
+  if ! response="$(curl -sS --fail --max-time 15 \
+      "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1")"; then
+    return 2
+  fi
+  raw_location="$(printf '%s' "${response}" | jq -r '.results[0].formatted_address // empty' 2>/dev/null)" || raw_location=""
   sanitize_location "${raw_location}"
 }
 
@@ -198,8 +202,9 @@ resolve_location() {
     return
   fi
 
-  local location
-  location="$(query_location "${coordinates}")"
+  local location rc=0
+  location="$(query_location "${coordinates}")" || rc=$?
+  [[ ${rc} -eq 2 ]] && return 2
   if [[ -n "${location}" ]]; then
     echo "${location}"
     return
@@ -210,7 +215,8 @@ resolve_location() {
   lon="$(echo "${coordinates}" | awk -F, '{print $2}' | sed 's/[0-9]$//')"
   coordinates="${lat},${lon}"
 
-  location="$(query_location "${coordinates}")"
+  location="$(query_location "${coordinates}")" || rc=$?
+  [[ ${rc} -eq 2 ]] && return 2
   if [[ -n "${location}" ]]; then
     echo "${location}"
   elif [[ -n "${OVERRIDE_LOCATION}" ]]; then
@@ -313,7 +319,14 @@ process_photo() {
   if ! echo "${coordinates}" | grep -qE '^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$'; then
     coordinates=""
   fi
-  location="$(resolve_location "${coordinates}")"
+  local geo_rc=0
+  location="$(resolve_location "${coordinates}")" || geo_rc=$?
+  if [[ ${geo_rc} -eq 2 ]]; then
+    # Do not rename with a made-up place when the lookup could not run.
+    echo "FAIL $(basename "${file}"): geocoding failed (network or API error); not renamed"
+    ((FAILED+=1))
+    return
+  fi
   [[ -z "${location}" ]] && location="mystery_town"
 
   ext="${file##*.}"
@@ -363,6 +376,7 @@ find_photos
 PLANNED=0
 RENAMED=0
 SKIPPED=0
+FAILED=0
 
 if [[ ${DRY_RUN} -eq 1 ]]; then
   echo "[DRY-RUN mode: no files will be changed]"
@@ -374,7 +388,10 @@ done
 
 echo ""
 if [[ ${DRY_RUN} -eq 1 ]]; then
-  echo "Dry run complete: ${PLANNED} planned, ${SKIPPED} skipped."
+  echo "Dry run complete: ${PLANNED} planned, ${SKIPPED} skipped, ${FAILED} failed."
 else
-  echo "Complete: ${RENAMED} renamed/moved, ${SKIPPED} skipped."
+  echo "Complete: ${RENAMED} renamed/moved, ${SKIPPED} skipped, ${FAILED} failed."
+fi
+if [[ ${FAILED} -gt 0 ]]; then
+  exit 3
 fi

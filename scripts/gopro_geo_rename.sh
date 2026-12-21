@@ -34,7 +34,11 @@ OVERRIDE_LOCATION=""
 while [[ $# -gt 0 ]]; do
   case "${1}" in
     --location)
-      OVERRIDE_LOCATION="${2:-}"
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --location requires a value" >&2
+        exit 1
+      fi
+      OVERRIDE_LOCATION="${2}"
       shift 2
       ;;
     -h|--help)
@@ -56,6 +60,20 @@ sanitize_location() {
   echo "${1}" | sed -e 's/\(.*\)/\L\1/' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g' -e 's/^_//' -e 's/_$//'
 }
 
+# Print the sanitized address for "lat,lon" (empty if the API has none).
+# Returns 2 when the request itself failed (network, TLS, HTTP error).
+geo_lookup() {
+  local response
+  if ! response="$(curl -sS --fail --max-time 15 \
+      "${apibase}/reverse?q=${1}&api_key=${api_key}&limit=1")"; then
+    return 2
+  fi
+  printf '%s' "${response}" | jq -r '.results[0].formatted_address // empty' 2>/dev/null | \
+    sed -e 's/\(.*\)/\L\1/' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g'
+}
+
+FAILED=0
+
 convert_function() {
   echo "Renaming ${1}"
   orig_name="$(basename "${1}")"
@@ -70,18 +88,25 @@ convert_function() {
       location="mystery_town"
     fi
   else
-    location="$(curl -s0 -q -k "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
-      jq -r '.results[]|"\(.formatted_address)"' 2>/dev/null | \
-      sed -e 's/\(.*\)/\L\1/' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g')"
+    if [[ -z "${GEOCODIO_API_KEY:-}" || "${api_key}" == *"geocod.io"* ]]; then
+      # No API key: same fallback as clips without GPS
+      location=""
+    elif ! location="$(geo_lookup "${coordinates}")"; then
+      echo "FAIL ${orig_name}: geocoding failed (network or API error); not renamed"
+      FAILED=$((FAILED + 1))
+      return
+    fi
 
-    if [ -z "${location}" ]
+    if [ -z "${location}" ] && [ -n "${GEOCODIO_API_KEY:-}" ]
     then
+      # Retry with one less decimal of precision
       lat="$(echo "${coordinates}" | awk -F, '{print $1}' | sed 's/[0-9]$//')"
       lon="$(echo "${coordinates}" | awk -F, '{print $2}' | sed 's/[0-9]$//')"
-      coordinates="${lat},${lon}"
-      location="$(curl -s0 -q -k "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
-      jq -r '.results[]|"\(.formatted_address)"' 2>/dev/null | \
-      sed -e 's/\(.*\)/\L\1/' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g')"
+      if ! location="$(geo_lookup "${lat},${lon}")"; then
+        echo "FAIL ${orig_name}: geocoding failed (network or API error); not renamed"
+        FAILED=$((FAILED + 1))
+        return
+      fi
     fi
 
     if [ -z "${location}" ]
@@ -105,4 +130,9 @@ convert_function() {
 export -f convert_function
 
 # Use process substitution instead of pipe to avoid subshell variable scoping issues
-while IFS= read -r -d '' i; do convert_function "${i}"; done < <(find . -mindepth 1 -maxdepth 1 -type f -name "*\.MP4" -print0)
+while IFS= read -r -d '' i; do convert_function "${i}"; done < <(find . -mindepth 1 -maxdepth 1 -type f -iname "*.mp4" -print0)
+
+if [ "${FAILED}" -gt 0 ]; then
+  echo "Done with ${FAILED} clip(s) not renamed (geocoding failed)."
+  exit 3
+fi
