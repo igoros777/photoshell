@@ -240,7 +240,7 @@ if dry_run:
     sys.exit(0)
 
 # Write changes
-write_cmd = ['exiftool', '-overwrite_original'] + exif_args + [file]
+write_cmd = ['exiftool', '-overwrite_original', '-codedcharacterset=utf8'] + exif_args + [file]
 
 try:
     proc = subprocess.run(write_cmd, capture_output=True, text=True, timeout=30)
@@ -332,14 +332,23 @@ fi
 
 # Process
 matched=0
+failed=0
 while IFS= read -r file; do
   [[ -z "${file}" ]] && continue
-  output="$(process_file "${file}" 2>&1)" || true
+  rc=0
+  output="$(process_file "${file}" 2>&1)" || rc=$?
   if [[ -n "${output}" ]]; then
     echo "${output}"
     matched=$((matched + 1))
   fi
+  # process_file exits 2 when exiftool could not write the change
+  if [[ "${rc}" -eq 2 ]]; then
+    failed=$((failed + 1))
+  fi
 done < "${tmpfile}"
 
 log ""
-log "Done: ${matched} files with matches, $((total - matched)) without"
+log "Done: ${matched} files with matches, $((total - matched)) without, ${failed} failed"
+if [[ "${failed}" -gt 0 ]]; then
+  exit 3
+fi

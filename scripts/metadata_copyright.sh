@@ -207,7 +207,7 @@ process_file() {
     return 0
   fi
 
-  exif_args+=("-overwrite_original")
+  exif_args+=("-overwrite_original" "-codedcharacterset=utf8")
 
   if exiftool "${exif_args[@]}" "${file}" >/dev/null 2>&1; then
     echo "  SET    ${fname}  (${fields_written} field(s) written)"
@@ -320,3 +320,6 @@ done < "${tmpfile}"
 
 log ""
 log "Done: ${updated} updated, ${skipped} skipped, ${failed} failed"
+if [[ "${failed}" -gt 0 ]]; then
+  exit 3
+fi

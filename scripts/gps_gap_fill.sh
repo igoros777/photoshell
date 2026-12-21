@@ -240,10 +240,14 @@ fill_missing_gps() {
           "-GPSLongitudeRef=${lon_ref}" \
           "${FNAMES[j]}" >/dev/null 2>&1; then
           # Fallback for multi-segment EXIF: write GPS via XMP
-          exiftool -m -overwrite_original -n \
+          if ! exiftool -m -overwrite_original -n \
             "-XMP:GPSLatitude=${donor_lat}" \
             "-XMP:GPSLongitude=${donor_lon}" \
-            "${FNAMES[j]}" >/dev/null 2>&1 || echo "WARNING: GPS write failed for ${FNAMES[j]}" >&2
+            "${FNAMES[j]}" >/dev/null 2>&1; then
+            echo "FAIL $(basename "${FNAMES[j]}"): GPS write failed"
+            GAP_FAILED=$((GAP_FAILED + 1))
+            continue
+          fi
         fi
       fi
 
@@ -254,7 +258,7 @@ fill_missing_gps() {
     fi
   done
 
-  echo -e "\nDone: ${tagged} file(s) tagged, ${skipped} file(s) skipped."
+  echo -e "\nDone: ${tagged} file(s) tagged, ${skipped} file(s) skipped, ${GAP_FAILED} failed."
   if [[ ${DRY_RUN} -eq 1 ]]; then
     echo "(Dry run — re-run without --dry-run to apply changes)"
   fi
@@ -272,5 +276,9 @@ find_photos
 extract_metadata
 print_report
 build_donor_list || exit 0
+GAP_FAILED=0
 fill_missing_gps
+if [[ ${GAP_FAILED} -gt 0 ]]; then
+  exit 3
+fi
 exit 0

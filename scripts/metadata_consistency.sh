@@ -340,6 +340,7 @@ if fix_mode and all_findings:
         print('Run without --dry-run to apply.')
     else:
         applied = 0
+        failed = 0
         for f in all_findings:
             path = f.get('_path')
             suggested = f.get('suggested', '').strip()
@@ -347,15 +348,21 @@ if fix_mode and all_findings:
                 continue
             fname = os.path.basename(path)
             try:
-                subprocess.run(
-                    ['exiftool', '-overwrite_original', f'-{field}={suggested}', path],
+                proc = subprocess.run(
+                    ['exiftool', '-overwrite_original', '-codedcharacterset=utf8',
+                     f'-{field}={suggested}', path],
                     capture_output=True, text=True, timeout=10
                 )
+                if proc.returncode != 0:
+                    raise RuntimeError('exiftool write error')
                 print(f'  FIXED  {fname}')
                 applied += 1
             except Exception as e:
                 print(f'  FAIL   {fname}: {e}')
-        print(f'\\nApplied {applied} fix(es).')
+                failed += 1
+        print(f'\\nApplied {applied} fix(es), {failed} failed.')
+        if failed:
+            sys.exit(3)
 elif not fix_mode:
     print(f'Found {len(all_findings)} inconsistencies in {non_empty} descriptions ({len(all_findings)*100//non_empty}%)')
     print('Use --fix to apply suggested corrections, or --dry-run --fix to preview.')
@@ -454,7 +461,9 @@ fi
 export CUSTOM_PROMPT
 
 log ""
-run_audit "${tmpfile}"
+audit_rc=0
+run_audit "${tmpfile}" || audit_rc=$?
 
 log ""
 log "Done."
+exit "${audit_rc}"

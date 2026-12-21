@@ -249,6 +249,7 @@ EXIFTOOL_TAGS=(
   "-IPTC:Headline" "-IPTC:Caption-Abstract" "-IPTC:Keywords"
   "-IPTC:CopyrightNotice" "-IPTC:Credit" "-IPTC:Source"
   "-IPTC:City" "-IPTC:Province-State" "-IPTC:Country-PrimaryLocationName"
+  -Error
 )
 
 process_batch() {
@@ -260,7 +261,9 @@ process_batch() {
 
   # Run exiftool with numeric GPS, JSON output
   local json_output
-  json_output="$(exiftool -json -n "${EXIFTOOL_TAGS[@]}" "${files[@]}" 2>/dev/null)" || return 0
+  # exiftool exits 1 when any file in the batch has an error (e.g. an empty
+  # file) but still prints JSON for the rest: keep it.
+  json_output="$(exiftool -json -n "${EXIFTOOL_TAGS[@]}" "${files[@]}" 2>/dev/null)" || true
 
   [[ -z "${json_output}" ]] && return 0
 
@@ -273,9 +276,14 @@ db = sys.argv[1]
 conn = sqlite3.connect(db)
 c = conn.cursor()
 
+errors = 0
 for rec in data:
     src = rec.get('SourceFile', '')
     if not src:
+        continue
+    if rec.get('Error'):
+        errors += 1
+        print('WARN  %s: %s' % (os.path.basename(src), rec['Error']), file=sys.stderr)
         continue
     fp = os.path.abspath(src)
     kw = rec.get('Keywords', '')
@@ -338,8 +346,11 @@ for rec in data:
 
 conn.commit()
 conn.close()
-print(len(data))
-" "${db}" <<< "${json_output}"
+if errors and len(sys.argv) > 2 and sys.argv[2]:
+    with open(sys.argv[2], 'a') as fh:
+        fh.write('%d\\n' % errors)
+print(len(data) - errors)
+" "${db}" "${CATALOG_ERRORS_FILE:-}" <<< "${json_output}"
 }
 
 # ---------------------------------------------------------------------------
@@ -612,6 +623,10 @@ command -v exiftool >/dev/null 2>&1 || die "exiftool is required"
 command -v sqlite3 >/dev/null 2>&1 || die "sqlite3 is required"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
+# Per-file errors from all batches are summed here (batches run in subshells)
+CATALOG_ERRORS_FILE="$(mktemp)"
+trap 'rm -f "${CATALOG_ERRORS_FILE}"' EXIT
+
 case "${MODE}" in
   build)   run_build "${DB_FILE}" ;;
   update)  run_update "${DB_FILE}" ;;
@@ -620,5 +635,10 @@ case "${MODE}" in
   *)       die "invalid mode: ${MODE} (use build|update|prune|stats)" ;;
 esac
 
+catalog_errors="$(awk '{s += $1} END {print s + 0}' "${CATALOG_ERRORS_FILE}")"
 log ""
+if [[ "${catalog_errors}" -gt 0 ]]; then
+  log "Done. ${catalog_errors} file(s) could not be read and were not indexed."
+  exit 3
+fi
 log "Done."
