@@ -355,6 +355,11 @@ body {
     color: var(--ps-danger);
 }
 
+.pipeline-node.warning {
+    background: rgba(201, 162, 39, 0.15);
+    color: var(--ps-warning);
+}
+
 .pipeline-connector {
     width: 20px;
     height: 1px;
@@ -624,6 +629,11 @@ body {
 .pipeline-step.failed {
     background: rgba(196, 85, 85, 0.15);
     color: var(--ps-danger);
+}
+
+.pipeline-step.warning {
+    background: rgba(201, 162, 39, 0.15);
+    color: var(--ps-warning);
 }
 
 /* ---- Section description ---- */

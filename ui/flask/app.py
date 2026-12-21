@@ -259,10 +259,13 @@ def _run_step(job_id, step_index, cmd, cwd):
     return rc
 
 
-def _note_partial_failure(job_id, label):
+def _note_partial_failure(job_id, label, step_index):
     with jobs_lock:
         job = jobs[job_id]
         job["warnings"] = job.get("warnings", 0) + 1
+        steps = job.setdefault("warning_steps", [])
+        if step_index not in steps:
+            steps.append(step_index)
         job["log"] += "\n[WARN] %s finished with per-file failures (see above)\n" % label
 
 
@@ -289,7 +292,7 @@ def _run_pipeline(job_id, steps, cwd):
         if _cancel_requested(job_id):
             return
         if rc == PARTIAL_FAILURE_EXIT:
-            _note_partial_failure(job_id, step["label"])
+            _note_partial_failure(job_id, step["label"], i)
             continue
         if rc != 0:
             with jobs_lock:
@@ -342,7 +345,7 @@ def _run_project_pipeline(job_id, data, folders):
                     jobs[job_id]["folders"][fi]["status"] = "cancelled"
                 return
             if rc == PARTIAL_FAILURE_EXIT:
-                _note_partial_failure(job_id, "%s (%s)" % (step["label"], folder_name))
+                _note_partial_failure(job_id, "%s (%s)" % (step["label"], folder_name), i)
                 continue
             if rc != 0:
                 with jobs_lock:
@@ -3371,6 +3374,8 @@ def api_status(job_id):
         "current_step": job["current_step"],
         "steps": job["steps"],
         "log": job["log"],
+        "warnings": job.get("warnings", 0),
+        "warning_steps": job.get("warning_steps", []),
     }
     if "folders" in job:
         result["folders"] = job["folders"]
@@ -3394,6 +3399,8 @@ def api_log(job_id):
         "status": job["status"],
         "current_step": job["current_step"],
         "total_steps": len(job["steps"]),
+        "warnings": job.get("warnings", 0),
+        "warning_steps": job.get("warning_steps", []),
     }
     if "folders" in job:
         result["folders"] = job["folders"]

@@ -150,3 +150,15 @@ def test_catalog_build_failure_marks_failed(client, tmp_path, monkeypatch):
     while time.time() < deadline and _job(job_id)["status"] == "running":
         time.sleep(0.1)
     assert _job(job_id)["status"] == "failed"
+
+
+def test_status_and_log_report_warnings(client, tmp_path):
+    steps = [{"label": "Partial", "cmd": ["bash", "-c", "echo some failed; exit 3"]},
+             {"label": "Fine", "cmd": ["bash", "-c", "echo ok"]}]
+    job_id = _new_job([s["label"] for s in steps])
+    app_module._run_pipeline(job_id, steps, str(tmp_path))
+    for url in ("/api/status/" + job_id, "/api/log/" + job_id):
+        data = client.get(url).get_json()
+        assert data["status"] == "done", url
+        assert data["warnings"] == 1, url
+        assert data["warning_steps"] == [0], url

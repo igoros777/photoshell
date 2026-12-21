@@ -874,7 +874,10 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // ---- Pipeline strip ----
 
-    function updatePipelineStrip(steps, currentStep, status) {
+    // warningSteps: indexes of steps that finished with per-file failures
+    // (script exit code 3); shown in the warning colour instead of green.
+    function updatePipelineStrip(steps, currentStep, status, warningSteps) {
+        warningSteps = warningSteps || [];
         var strip = document.getElementById("pipeline-strip");
         if (!strip) return;
         strip.style.display = "flex";
@@ -887,7 +890,11 @@ document.addEventListener("DOMContentLoaded", function() {
             }
             var node = document.createElement('div');
             node.className = 'pipeline-node';
-            if (status === 'done' || i < currentStep) {
+            if ((status === 'done' || i < currentStep) && warningSteps.indexOf(i) >= 0) {
+                node.classList.add('warning');
+                node.title = 'Finished, but some files failed (see log)';
+                node.innerHTML = '<i class="bi bi-exclamation-triangle-fill"></i> ' + escapeHtml(steps[i]);
+            } else if (status === 'done' || i < currentStep) {
                 node.classList.add('done');
                 node.innerHTML = '<i class="bi bi-check-circle-fill"></i> ' + escapeHtml(steps[i]);
             } else if (i === currentStep && status === 'running') {
@@ -3335,11 +3342,13 @@ document.addEventListener("DOMContentLoaded", function() {
                     updateStepBadges({
                         status: data.status,
                         current_step: data.current_step,
+                        warning_steps: data.warning_steps,
                     });
 
                     // Update pipeline strip
                     if (pipelineStepLabels.length > 0) {
-                        updatePipelineStrip(pipelineStepLabels, data.current_step || 0, data.status);
+                        updatePipelineStrip(pipelineStepLabels, data.current_step || 0, data.status,
+                                            data.warning_steps);
                     }
 
                     if (data.status !== "running") {
@@ -3348,8 +3357,9 @@ document.addEventListener("DOMContentLoaded", function() {
                         btnCancel.style.display = "none";
                         currentJobId = null;
                         // Play completion sound
-                        if (data.status === "done") playSuccessSound();
-                        else if (data.status === "failed" || data.status === "cancelled") playErrorSound();
+                        // Steps with per-file failures get the attention tone, not the chime
+                        if (data.status === "done" && !data.warnings) playSuccessSound();
+                        else playErrorSound();
                         // Re-check blur/undo/compliance availability after pipeline completes
                         if (lastResolvedPath) {
                             checkBlurResultsAvailable(lastResolvedPath);
@@ -3453,9 +3463,12 @@ document.addEventListener("DOMContentLoaded", function() {
 
     function updateStepBadges(data) {
         var badges = stepsContainer.querySelectorAll(".pipeline-step");
+        var warned = data.warning_steps || [];
         badges.forEach(function(badge, i) {
-            badge.classList.remove("running", "done", "failed");
-            if (data.status === "done") {
+            badge.classList.remove("running", "done", "failed", "warning");
+            if (warned.indexOf(i) >= 0 && (data.status !== "running" || i < data.current_step)) {
+                badge.classList.add("warning");
+            } else if (data.status === "done") {
                 badge.classList.add("done");
             } else if (data.status === "failed" || data.status === "cancelled") {
                 if (i < data.current_step)       badge.classList.add("done");
