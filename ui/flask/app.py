@@ -160,6 +160,29 @@ def _kill_group(pid, sig):
         pass
 
 
+_PROGRESS_PREFIX = "@@progress "
+
+
+def _parse_progress(line):
+    """Return {"i", "n", "file"} for a script's '@@progress {json}' line, else None.
+
+    Scripts print these when PHOTOSHELL_PROGRESS=1 (scripts/lib/common.sh).
+    Anything malformed is treated as ordinary log text.
+    """
+    if not line.startswith(_PROGRESS_PREFIX):
+        return None
+    try:
+        data = json.loads(line[len(_PROGRESS_PREFIX):])
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    i, n = data.get("i"), data.get("n")
+    if not isinstance(i, int) or not isinstance(n, int) or isinstance(i, bool) or isinstance(n, bool):
+        return None
+    return {"i": i, "n": n, "file": str(data.get("file", ""))}
+
+
 def _cancel_requested(job_id):
     with jobs_lock:
         job = jobs.get(job_id)
@@ -185,6 +208,7 @@ def _run_step(job_id, step_index, cmd, cwd):
         job["log"] += "[Step %d] %s\n" % (step_index + 1, label)
         job["log"] += "=" * 60 + "\n"
         job["log"] += "$ %s\n\n" % " ".join(cmd)
+        job["progress"] = None
 
     start_time = time.time()
     state = {"last_output": start_time, "stopped": None, "stopped_at": 0.0, "closed": False}
@@ -199,6 +223,8 @@ def _run_step(job_id, step_index, cmd, cwd):
             bufsize=1,
             encoding="utf-8",
             errors="replace",
+            # Scripts report per-file progress as @@progress lines
+            env=dict(os.environ, PHOTOSHELL_PROGRESS="1"),
             # Own process group, so cancel and timeout stop every descendant
             # (exiftool, curl, tar workers), not just the bash shim.
             start_new_session=True,
@@ -229,8 +255,13 @@ def _run_step(job_id, step_index, cmd, cwd):
                 if state["closed"]:
                     break
                 state["last_output"] = time.time()
+                progress = _parse_progress(line)
                 with jobs_lock:
-                    jobs[job_id]["log"] += line
+                    if progress is not None:
+                        progress["step"] = step_index
+                        jobs[job_id]["progress"] = progress
+                    else:
+                        jobs[job_id]["log"] += line
 
         watchdog = threading.Thread(target=_watchdog, daemon=True)
         reader = threading.Thread(target=_reader, daemon=True)
@@ -435,20 +466,12 @@ def _build_step(key, data):
         return {"label": "Set GPS Location", "cmd": cmd}
 
     if key == "enable_extract_summary" and data.get(key):
-        # The script handles one file per call; run it per JPEG and report
-        # per-file failures as PARTIAL_FAILURE_EXIT (find -exec ... ; would
-        # always exit 0). Script path and location are positional args.
-        loop = (
-            'rc=0; script="$1"; location="$2"\n'
-            'while IFS= read -r -d "" f; do\n'
-            '  if [ -n "$location" ]; then bash "$script" --location "$location" "$f" || rc=%d\n'
-            '  else bash "$script" "$f" || rc=%d; fi\n'
-            "done < <(find . -maxdepth 1 -type f \\( -iname '*.jpg' -o -iname '*.jpeg' \\) "
-            "-print0 | sort -z)\n"
-            'exit "$rc"\n'
-        ) % (PARTIAL_FAILURE_EXIT, PARTIAL_FAILURE_EXIT)
-        cmd = ["bash", "-c", loop, "photoshell-summary",
-               _script("extract_photo_summary.sh"), data.get("location_override") or ""]
+        # One call per folder: the script finds the JPEGs, reports progress
+        # and exits 3 when some files failed.
+        cmd = ["bash", _script("extract_photo_summary.sh")]
+        if data.get("location_override"):
+            cmd += ["--location", data["location_override"]]
+        cmd.append(".")
         return {"label": "Extract Photo Summary", "cmd": cmd}
 
     if key == "enable_annotate_desc" and data.get(key):
@@ -3383,6 +3406,7 @@ def api_status(job_id):
         "log": job["log"],
         "warnings": job.get("warnings", 0),
         "warning_steps": job.get("warning_steps", []),
+        "progress": job.get("progress"),
     }
     if "folders" in job:
         result["folders"] = job["folders"]
@@ -3408,6 +3432,7 @@ def api_log(job_id):
         "total_steps": len(job["steps"]),
         "warnings": job.get("warnings", 0),
         "warning_steps": job.get("warning_steps", []),
+        "progress": job.get("progress"),
     }
     if "folders" in job:
         result["folders"] = job["folders"]

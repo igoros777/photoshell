@@ -876,7 +876,8 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // warningSteps: indexes of steps that finished with per-file failures
     // (script exit code 3); shown in the warning colour instead of green.
-    function updatePipelineStrip(steps, currentStep, status, warningSteps) {
+    // progress: {step, i, n, file} from the running script's @@progress lines
+    function updatePipelineStrip(steps, currentStep, status, warningSteps, progress) {
         warningSteps = warningSteps || [];
         var strip = document.getElementById("pipeline-strip");
         if (!strip) return;
@@ -899,7 +900,10 @@ document.addEventListener("DOMContentLoaded", function() {
                 node.innerHTML = '<i class="bi bi-check-circle-fill"></i> ' + escapeHtml(steps[i]);
             } else if (i === currentStep && status === 'running') {
                 node.classList.add('running');
-                node.innerHTML = '<i class="bi bi-arrow-repeat"></i> ' + escapeHtml(steps[i]);
+                var counter = (progress && progress.step === i && progress.n > 0)
+                    ? ' \u00b7 ' + progress.i + '/' + progress.n : '';
+                node.innerHTML = '<i class="bi bi-arrow-repeat"></i> ' + escapeHtml(steps[i] + counter);
+                if (progress && progress.step === i && progress.file) node.title = progress.file;
             } else if ((status === 'failed' || status === 'cancelled') && i === currentStep) {
                 node.classList.add('failed');
                 node.innerHTML = '<i class="bi bi-x-circle-fill"></i> ' + escapeHtml(steps[i]);
@@ -3348,7 +3352,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     // Update pipeline strip
                     if (pipelineStepLabels.length > 0) {
                         updatePipelineStrip(pipelineStepLabels, data.current_step || 0, data.status,
-                                            data.warning_steps);
+                                            data.warning_steps, data.progress);
                     }
 
                     if (data.status !== "running") {

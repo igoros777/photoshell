@@ -108,35 +108,44 @@ def test_partial_exit_continues(tmp_path):
     assert "Completed with warnings in 1 step(s)" in job["log"]
 
 
-def _summary_stub(tmp_path, monkeypatch):
-    stub = write_stub(tmp_path / "bin", "extract_photo_summary.sh",
-                      'echo "ARGS:$*" >> "$PWD/args.log"; [[ "${@: -1}" == *b.jpg ]] && exit 1; exit 0')
+def test_summary_step_single_call(tmp_path, monkeypatch):
+    stub = write_stub(tmp_path / "bin", "extract_photo_summary.sh", 'echo "ARGS:$*"')
     monkeypatch.setattr(app_module, "_script", lambda name: str(stub))
-    for name in ("a.jpg", "b.jpg", "c.png"):
-        (tmp_path / name).write_bytes(b"x")
-
-
-def test_summary_step_reports_failures(tmp_path, monkeypatch):
-    _summary_stub(tmp_path, monkeypatch)
-    step = app_module._build_step("enable_extract_summary",
-                                  {"enable_extract_summary": True, "photo_dir": str(tmp_path)})
+    with_loc = app_module._build_step("enable_extract_summary",
+                                      {"enable_extract_summary": True, "photo_dir": str(tmp_path),
+                                       "location_override": "Lewes, DE"})
+    assert with_loc["cmd"] == ["bash", str(stub), "--location", "Lewes, DE", "."]
+    without = app_module._build_step("enable_extract_summary",
+                                     {"enable_extract_summary": True, "photo_dir": str(tmp_path)})
+    assert without["cmd"] == ["bash", str(stub), "."]
     import subprocess
-    proc = subprocess.run(step["cmd"], cwd=tmp_path, capture_output=True, text=True)
-    assert proc.returncode == 3
-    calls = (tmp_path / "args.log").read_text().splitlines()
-    assert sorted(calls) == ["ARGS:./a.jpg", "ARGS:./b.jpg"]
+    out = subprocess.run(with_loc["cmd"], cwd=tmp_path, capture_output=True, text=True).stdout
+    assert out.strip() == "ARGS:--location Lewes, DE ."
 
 
-def test_summary_step_passes_location(tmp_path, monkeypatch):
-    _summary_stub(tmp_path, monkeypatch)
-    (tmp_path / "b.jpg").unlink()
-    step = app_module._build_step("enable_extract_summary",
-                                  {"enable_extract_summary": True, "photo_dir": str(tmp_path),
-                                   "location_override": "Lewes, DE"})
-    import subprocess
-    proc = subprocess.run(step["cmd"], cwd=tmp_path, capture_output=True, text=True)
-    assert proc.returncode == 0
-    assert (tmp_path / "args.log").read_text().strip() == "ARGS:--location Lewes, DE ./a.jpg"
+def test_progress_lines_hidden_and_reported(client, tmp_path):
+    # The prefix is assembled at run time: the runner echoes the command into the log
+    cmd = ["bash", "-c", "p=@@; printf '%sprogress {\"i\":1,\"n\":2,\"file\":\"a.jpg\"}\\nreal line\\n' \"$p\""]
+    job_id, t, result = _run_single_step(cmd, str(tmp_path))
+    t.join(timeout=10)
+    log = _job(job_id)["log"]
+    assert "real line" in log and "@@progress" not in log
+    data = client.get("/api/log/" + job_id).get_json()
+    assert data["progress"] == {"step": 0, "i": 1, "n": 2, "file": "a.jpg"}
+    assert client.get("/api/status/" + job_id).get_json()["progress"] == data["progress"]
+
+
+def test_progress_malformed_line_kept_in_log(client, tmp_path):
+    job_id, t, _ = _run_single_step(["bash", "-c", "echo '@@progress {oops'"], str(tmp_path))
+    t.join(timeout=10)
+    assert "@@progress {oops" in _job(job_id)["log"]
+    assert client.get("/api/log/" + job_id).get_json()["progress"] is None
+
+
+def test_progress_env_set_for_steps(tmp_path):
+    job_id, t, _ = _run_single_step(["bash", "-c", 'echo "P=$PHOTOSHELL_PROGRESS"'], str(tmp_path))
+    t.join(timeout=10)
+    assert "P=1" in _job(job_id)["log"]
 
 
 def test_catalog_build_failure_marks_failed(client, tmp_path, monkeypatch):
