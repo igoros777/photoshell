@@ -157,7 +157,7 @@ Set the **library folder** once in **Settings** (gear) — the folder that holds
 
 ## Runs and Undo
 
-The **Runs** tab of the bottom panel lists every run for the folder (for a folder with subfolders, also their runs). It survives reloads; a run still working after a reload is picked up again.
+The **Runs** tab of the bottom panel lists every run for the open folder (for a folder with subfolders, also their runs); in Library scope, the library's runs. It survives reloads; a run still working after a reload is picked up again.
 
 - **Log** shows the run's saved log; **Changes** shows photo, field, before and after, and renames.
 - **Undo** puts back every field the run changed and reverses its renames. Anything changed again since (by hand or by another run) is left as it is and listed as skipped. An undo can itself be undone.
@@ -171,7 +171,9 @@ Undo doesn't delete files a run created (contact sheets, Blur's folders, backups
 - **Selected photos in several folders** (subfolders, or shoots in Library results): the steps run folder by folder, each folder getting its own record (undoable on its own) under one project run. The folder holding them all (the open folder, or the library) is locked while it runs.
 - **Nothing selected:** the steps run on every folder that holds photos at or below the open folder (with **This level only**, just the folder itself).
 - **Create Project Folders**, **Contact Sheet** and **Update Catalog** are about the folder as a whole: in a run across folders they run once on the open folder (Create first, the others last), and the contact sheet covers all of it.
-- Steps that don't take a list of photos (Detect Blurry Photos, Consistency Audit, Contact Sheet, Stock Compliance) look at whole folders even when photos are selected.
+- Steps that don't take a list of photos (Detect Blurry Photos, Consistency Audit, Contact Sheet, Stock Compliance) look at whole folders even when photos are selected. Consistency Audit with its fix option changes photos, so with a selection it asks first.
+- A step's own "include subfolders" option is switched off in a run across folders (each folder is already its own run).
+- If selected photos have gone (renamed or moved by a run), Run says so and updates the selection instead of running on something else.
 
 ## Workflow Presets
 

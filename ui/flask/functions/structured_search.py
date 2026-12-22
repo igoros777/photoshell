@@ -12,7 +12,7 @@ import re
 import subprocess
 from datetime import datetime
 
-from functions.constants import PHOTO_EXTENSIONS
+from functions.constants import PHOTO_EXTENSIONS, exiftool_tag_arg
 
 # Fields known to be numeric (exiftool -n returns raw numbers)
 NUMERIC_FIELDS = {
@@ -710,7 +710,7 @@ def structured_search(photo_dir, filters, recursive=False, logic="AND"):
     for field in sorted(all_fields):
         if not is_valid_field_name(field):
             raise ValueError("Invalid field name: %s" % field)
-        tag_args.append("-" + field)
+        tag_args.append(exiftool_tag_arg(field))
 
     # Split files into batches and run exiftool in parallel
     # Use CPU count to determine parallelism, capped at 8

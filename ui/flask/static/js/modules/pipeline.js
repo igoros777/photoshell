@@ -23,7 +23,19 @@ export function runLabel({ steps, selected = 0, folderTotal = 0, needsSelection 
 // (project mode, one record each) and which files in each.
 //   selected: [{path, folder}] (folder = the folder holding the photo)
 //   photoFolders: folders at or below ``folder`` that hold photos (no selection)
-export function buildRunRequest({ form, folder, library, scope, selected, photoFolders, recursive }) {
+export function buildRunRequest(args) {
+  const out = runRequest(args);
+  if (out.project_folders) {
+    // each photo folder is its own run: a step's own "include subfolders"
+    // option would do nested folders twice (the contact sheet's is about the one sheet)
+    for (const key of Object.keys(out)) {
+      if (key.endsWith("_recursive") && key !== "cs_recursive" && out[key] === true) out[key] = false;
+    }
+  }
+  return out;
+}
+
+function runRequest({ form, folder, library, scope, selected, photoFolders, recursive }) {
   const { project_folders: _pf, files: _files, photo_dir: _dir, ...body } = form;
   if (library) body.library = library;
   if (selected.length) {
@@ -33,17 +45,52 @@ export function buildRunRequest({ form, folder, library, scope, selected, photoF
       groups.get(f).push(path);
     }
     for (const paths of groups.values()) paths.sort();
-    if (groups.size === 1) {
-      const [only] = groups.keys();
-      return { ...body, photo_dir: only, files: { [only]: groups.get(only) } };
+    // The run belongs to the open folder (or the library), so the Runs tab
+    // lists it; photos in other folders make it a project run (one record each).
+    const root = scope === "library" ? library : folder;
+    if (groups.size === 1 && groups.has(root)) {
+      return { ...body, photo_dir: root, files: { [root]: groups.get(root) } };
     }
-    return { ...body, photo_dir: scope === "library" ? library : folder,
-             project_folders: [...groups.keys()], files: Object.fromEntries(groups) };
+    return { ...body, photo_dir: root, project_folders: [...groups.keys()], files: Object.fromEntries(groups) };
   }
   if (recursive && photoFolders.length && !(photoFolders.length === 1 && photoFolders[0] === folder)) {
     return { ...body, photo_dir: folder, project_folders: photoFolders.slice() };
   }
   return { ...body, photo_dir: folder };
+}
+
+// The selection showed photos that are no longer there (renamed, moved,
+// filtered out): Run stops instead of acting on something else.
+export class SelectionChanged extends Error {}
+
+// What Run and Preview act on. Never widens a selection: if some selected
+// photos can't be found any more, the selection drops them and this throws.
+export async function prepareRequest(form, { store, legacy, grid, fetchFn = (url) => fetch(url) }) {
+  const { library, scope, thisLevelOnly } = store.get();
+  const folder = legacy.currentFolder();
+  const count = grid.selection.size();
+  let selected = [];
+  if (count) {
+    const items = (await grid.selectedItems()).filter((it) => !it.missing);
+    if (items.length !== count) {
+      grid.selection.retain(items);
+      throw new SelectionChanged(items.length
+        ? `${count - items.length} of the selected photos are no longer here, so the selection now has ` +
+          `${items.length}. Check it and press Run again.`
+        : "The selected photos are no longer here (renamed or moved?). Select them again.");
+    }
+    selected = items.map((it) => ({ path: it.path, folder: it.folder }));
+  }
+  let photoFolders = [];
+  if (!selected.length && !thisLevelOnly && folder) {
+    try {
+      const data = await (await fetchFn("/api/photo_folders?path=" + encodeURIComponent(folder))).json();
+      photoFolders = (data.folders || []).map((f) => f.path);
+    } catch (e) {
+      photoFolders = [];
+    }
+  }
+  return buildRunRequest({ form, folder, library, scope, selected, photoFolders, recursive: !thisLevelOnly });
 }
 
 export function initPipeline({ store, legacy, grid, doc = document }) {
@@ -60,23 +107,7 @@ export function initPipeline({ store, legacy, grid, doc = document }) {
   }
 
   // What Run and Preview act on (app.js asks before posting)
-  async function shapeRequest(form) {
-    const { library, scope, thisLevelOnly } = store.get();
-    const folder = legacy.currentFolder();
-    const selected = grid.selection.size()
-      ? (await grid.selectedItems()).filter((it) => !it.missing).map((it) => ({ path: it.path, folder: it.folder }))
-      : [];
-    let photoFolders = [];
-    if (!selected.length && !thisLevelOnly && folder) {
-      try {
-        const data = await (await fetch("/api/photo_folders?path=" + encodeURIComponent(folder))).json();
-        photoFolders = (data.folders || []).map((f) => f.path);
-      } catch (e) {
-        photoFolders = [];
-      }
-    }
-    return buildRunRequest({ form, folder, library, scope, selected, photoFolders, recursive: !thisLevelOnly });
-  }
+  const shapeRequest = (form) => prepareRequest(form, { store, legacy, grid });
 
   doc.addEventListener("ps:steps", (e) => { state.steps = e.detail.count; render(); });
   doc.addEventListener("ps:summary", (e) => {

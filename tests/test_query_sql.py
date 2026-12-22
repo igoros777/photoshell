@@ -174,3 +174,11 @@ def test_hidden_and_blur_output_rows_are_not_listed(tmp_path):
     sql, params, _ = Q.compile_query(_q(), in_root=str(tmp_path), scope_dir=str(tmp_path), tag_columns=Q.TAG_COLUMNS)
     names = [r[0] for r in conn.execute("SELECT file_name FROM photos WHERE %s ORDER BY file_name" % sql, params)]
     assert names == ["a.jpg", "s.jpg"]
+
+
+def test_regex_anchors_apply_to_each_field():
+    rows = [_row("/lib/IMG_1.jpg", caption="sunset over the bay"), _row("/lib/b.png", caption="a sunset"),
+            _row("/lib/c.tif", headline="Sunrise")]
+    assert _match(rows, regex=["\\.jpg$"]) == ["IMG_1.jpg"]
+    assert _match(rows, regex=["^sunset"]) == ["IMG_1.jpg"]
+    assert _match(rows, regex=["^sun"]) == ["IMG_1.jpg", "c.tif"]

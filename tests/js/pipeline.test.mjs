@@ -41,17 +41,29 @@ test("gpsText rounds to 5 places and names the hemisphere", () => {
   assert.equal(gpsText(undefined, 1), "");
 });
 
-import { buildRunRequest } from "../../ui/flask/static/js/modules/pipeline.js";
+import { buildRunRequest, prepareRequest, SelectionChanged } from "../../ui/flask/static/js/modules/pipeline.js";
 
 const FORM = { enable_metadata_copyright: true, mc_credit: "Jane", photo_dir: "/typed/path",
                step_order: ["enable_metadata_copyright"], project_folders: ["/stale"], files: { "/stale": [] } };
 const sel = (...paths) => paths.map((p) => ({ path: p, folder: p.slice(0, p.lastIndexOf("/")) }));
 const base = { enable_metadata_copyright: true, mc_credit: "Jane", step_order: ["enable_metadata_copyright"] };
 
-test("buildRunRequest: a selection inside one folder runs on that folder's listed files", () => {
+test("buildRunRequest: a selection in the open folder itself runs on its listed files", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: sel("/p/shoot/a.jpg", "/p/shoot/b.jpg"), photoFolders: [] }),
+                   { ...base, photo_dir: "/p/shoot", files: { "/p/shoot": ["/p/shoot/a.jpg", "/p/shoot/b.jpg"] } });
+});
+
+test("buildRunRequest: a selection inside one subfolder is a project run of the open folder (listed in Runs)", () => {
   assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
                                      selected: sel("/p/shoot/day1/a.jpg", "/p/shoot/day1/b.jpg"), photoFolders: [] }),
-                   { ...base, photo_dir: "/p/shoot/day1", files: { "/p/shoot/day1": ["/p/shoot/day1/a.jpg", "/p/shoot/day1/b.jpg"] } });
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot/day1"],
+                     files: { "/p/shoot/day1": ["/p/shoot/day1/a.jpg", "/p/shoot/day1/b.jpg"] } });
+  // in Library scope the run belongs to the library
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/other", library: "/p", scope: "library", recursive: true,
+                                     selected: sel("/p/2025 Beach/y.jpg"), photoFolders: [] }),
+                   { ...base, library: "/p", photo_dir: "/p", project_folders: ["/p/2025 Beach"],
+                     files: { "/p/2025 Beach": ["/p/2025 Beach/y.jpg"] } });
 });
 
 test("buildRunRequest: a selection across folders runs per folder under the open folder", () => {
@@ -93,4 +105,65 @@ test("runLabel in Library scope needs a selection", () => {
   assert.equal(runLabel({ steps: 1, selected: 0, folderTotal: 21, needsSelection: true }), "Select photos to run on");
   assert.equal(runLabel({ steps: 1, selected: 2, folderTotal: 21, needsSelection: true }), "Run 1 step on 2 photos");
   assert.equal(runLabel({ steps: 0, selected: 2, needsSelection: true }), "Select a step to run");
+});
+
+
+// prepareRequest with stand-ins for the store, the legacy bridge and the grid
+function stubs({ selected = [], resolved = selected, scope = "folder", thisLevelOnly = false, folders = [] } = {}) {
+  const ids = new Set(selected.map((it) => it.path));
+  const calls = { retained: null, fetched: [] };
+  return {
+    calls,
+    deps: {
+      store: { get: () => ({ library: "", scope, thisLevelOnly }) },
+      legacy: { currentFolder: () => "/p/shoot" },
+      grid: {
+        selection: { size: () => ids.size, retain: (items) => { calls.retained = items.map((i) => i.path); } },
+        selectedItems: async () => resolved,
+      },
+      fetchFn: async (url) => { calls.fetched.push(url); return { json: async () => ({ folders: folders.map((path) => ({ path })) }) }; },
+    },
+  };
+}
+
+test("prepareRequest never widens a selection that went stale", async () => {
+  const { deps, calls } = stubs({ selected: sel("/p/shoot/a.jpg", "/p/shoot/b.jpg", "/p/shoot/c.jpg"),
+                                  resolved: sel("/p/shoot/a.jpg") });
+  await assert.rejects(prepareRequest({ ...base }, deps), (err) => err instanceof SelectionChanged
+                       && /2 of the selected photos are no longer here/.test(err.message));
+  assert.deepEqual(calls.retained, ["/p/shoot/a.jpg"]);
+  const gone = stubs({ selected: sel("/p/shoot/a.jpg"), resolved: [] });
+  await assert.rejects(prepareRequest({ ...base }, gone.deps), SelectionChanged);
+  assert.deepEqual(gone.calls.fetched, []);           // never fell through to "every folder"
+});
+
+test("prepareRequest: a resolved selection runs on exactly those photos", async () => {
+  const { deps, calls } = stubs({ selected: sel("/p/shoot/day1/a.jpg", "/p/shoot/day2/c.jpg") });
+  assert.deepEqual(await prepareRequest({ ...base }, deps),
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot/day1", "/p/shoot/day2"],
+                     files: { "/p/shoot/day1": ["/p/shoot/day1/a.jpg"], "/p/shoot/day2": ["/p/shoot/day2/c.jpg"] } });
+  assert.deepEqual(calls.fetched, []);
+});
+
+test("prepareRequest: no selection asks for the photo folders below", async () => {
+  const { deps, calls } = stubs({ folders: ["/p/shoot/a", "/p/shoot/b"] });
+  assert.deepEqual(await prepareRequest({ ...base }, deps),
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot/a", "/p/shoot/b"] });
+  assert.equal(calls.fetched.length, 1);
+  const level = stubs({ thisLevelOnly: true, folders: ["/p/shoot/a"] });
+  assert.deepEqual(await prepareRequest({ ...base }, level.deps), { ...base, photo_dir: "/p/shoot" });
+  assert.deepEqual(level.calls.fetched, []);
+});
+
+
+test("buildRunRequest: a run across folders turns off the steps' own subfolder options", () => {
+  const form = { ...base, desc_recursive: true, mc_recursive: true, cs_recursive: true };
+  assert.deepEqual(buildRunRequest({ form, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: [], photoFolders: ["/p/shoot", "/p/shoot/a"] }),
+                   { ...base, desc_recursive: false, mc_recursive: false, cs_recursive: true,
+                     photo_dir: "/p/shoot", project_folders: ["/p/shoot", "/p/shoot/a"] });
+  // a run on one folder keeps them
+  assert.deepEqual(buildRunRequest({ form, folder: "/p/shoot", library: "", scope: "folder", recursive: false,
+                                     selected: [], photoFolders: [] }),
+                   { ...form, photo_dir: "/p/shoot" });
 });

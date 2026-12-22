@@ -19,7 +19,8 @@ A photo-centric workspace. The photos fill the middle of the screen; you select 
 - **Catalog actions moved to Settings** (gear in the header): set the library folder once, then Build, Update, Prune or Remove its catalog there. Builds target the library only.
 - **Folders show the photos in their subfolders too** (each labelled with its subfolder). Tick **This level only** for the old view. With nothing selected, Run acts on every photo-holding folder below the open folder, at any depth (1.9.0 only looked one level down, and only when the folder itself held no photos).
 - **Contact Sheet, Create Project Folders and Update Catalog run once on the open folder** in a run across folders (Create first, the others last; the contact sheet covers the whole project), not once per subfolder.
-- **A selection across folders locks the folder holding them all** (the open folder, or the library for a library selection) while it runs.
+- **A selection across folders locks the folder holding them all** (the open folder, or the library for a library selection) while it runs. A selection run is always recorded at the open folder (or the library), so the Runs tab lists it.
+- **Consistency Audit with "fix" asks first when photos are selected:** it changes every photo in its folders, not only the selected ones.
 - **Catalog builds no longer lock photo folders:** they lock the catalog file, so runs and indexing don't wait for each other. Existing catalogs are upgraded in place (new columns are added) on the next update.
 - The old metadata-coverage strip and the photo summary line under each thumbnail are gone: the coverage chips and the inspector show that now. `Esc` with photos selected clears the selection (it cancels a run only when nothing is selected).
 

@@ -915,6 +915,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     photoDirInput.classList.remove("is-valid");
                     photoDirInput.classList.add("is-invalid");
                     folderValid = false;
+                    restoringFolder = false;
                     psEmit("ps:folder", {path: "", error: data.reason});
                     hidePhotoThumbs();
                     hideContentViewTabs();
@@ -941,7 +942,9 @@ document.addEventListener("DOMContentLoaded", function() {
                     photoDirInput.classList.remove("is-invalid");
                     photoDirInput.classList.add("is-valid");
                     folderValid = true;
-                    psEmit("ps:folder", {path: resolvedPath, photoCount: data.photo_count || 0,
+                    var restored = restoringFolder;
+                    restoringFolder = false;
+                    psEmit("ps:folder", {path: resolvedPath, restored: restored, photoCount: data.photo_count || 0,
                                          subfolders: (data.subfolders || []).length,
                                          total: (data.photo_count || 0) || (data.subfolders || []).reduce(
                                              function(n, f) { return n + (f.photo_count || 0); }, 0)});
@@ -1234,13 +1237,21 @@ document.addEventListener("DOMContentLoaded", function() {
         return parts[parts.length - 1];
     }
 
+    // The Runs tab lists the open folder's runs; in Library scope, the
+    // library's (selection runs there belong to the library).
+    function runsFolder() {
+        var st = window.PS_STORE && window.PS_STORE.get();
+        if (st && st.scope === "library" && st.library) return st.library;
+        return lastResolvedPath;
+    }
+
     function refreshRuns() {
-        var folder = lastResolvedPath;
+        var folder = runsFolder();
         if (!folder) { renderRuns([]); return; }
         fetch("/api/runs?dir=" + encodeURIComponent(folder))
             .then(function(res) { return res.json(); })
             .then(function(data) {
-                if (folder !== lastResolvedPath) return;
+                if (folder !== runsFolder()) return;
                 var list = data.runs || [];
                 var json = JSON.stringify(list);
                 if (json !== lastRunsJson) {
@@ -1491,7 +1502,7 @@ document.addEventListener("DOMContentLoaded", function() {
             showToast("Wait for the current run to finish", "warning");
             return;
         }
-        shapeRequest(collectFormData()).then(startPreview);
+        shapeRequest(collectFormData()).then(startPreview, requestFailed);
     });
 
     function startPreview(data) {
@@ -1700,7 +1711,8 @@ document.addEventListener("DOMContentLoaded", function() {
         for (var i = 0; i < list.length; i++) {
             var run = list[i];
             if (run.live_job_id && run.live_job_status === "running" && !finishedJobIds[run.live_job_id] &&
-                (!run.folder || run.folder === lastResolvedPath || run.kind === "project")) {
+                (!run.folder || run.folder === lastResolvedPath || run.folder === runsFolder() ||
+                 run.kind === "project")) {
                 setRunsOpen(true);
                 attachToJob(run.live_job_id, run.kind === "undo" ? ["Undo"] : (run.steps || []),
                             "Reattached to run " + run.id + "\n");
@@ -3423,10 +3435,12 @@ document.addEventListener("DOMContentLoaded", function() {
         return Promise.resolve(data);
     }
 
+    function requestFailed(err) {
+        showToast((err && err.message) || "Couldn't prepare the run", "warning");
+    }
+
     function runFromForm() {
-        shapeRequest(collectFormData()).then(startPipeline, function() {
-            showToast("Couldn't prepare the run", "danger");
-        });
+        shapeRequest(collectFormData()).then(startPipeline, requestFailed);
     }
 
     var runFolders = [];    // the folders the running job works on (grid refresh)
@@ -3468,6 +3482,16 @@ document.addEventListener("DOMContentLoaded", function() {
         postJson("/api/run", data)
         .then(function(r) {
             var body = r.body || {};
+            if (r.status === 409 && body.needs_whole_folder) {
+                btnRun.disabled = false;
+                btnCancel.style.display = "none";
+                psEmit("ps:job-aborted", {});
+                if (confirm(body.error + ".\n\nRun it on the whole folder(s)?")) {
+                    data.whole_folder_ok = true;
+                    startPipeline(data);
+                }
+                return;
+            }
             if (r.status === 409 && body.needs_confirm) {
                 btnRun.disabled = false;
                 btnCancel.style.display = "none";
@@ -3743,7 +3767,13 @@ document.addEventListener("DOMContentLoaded", function() {
         fetch("/api/catalog/status?path=" + encodeURIComponent(dir))
             .then(function(res) { return res.json(); })
             .then(function(data) {
-                if (data.exists && data.stats) {
+                if (data.exists && data.paths_elsewhere) {
+                    catalogStatus.innerHTML =
+                        '<i class="bi bi-exclamation-triangle" style="color:var(--ps-warning)"></i> ' +
+                        'This catalog lists photos under <code></code>, not this library (was the library moved?). ' +
+                        'Click <strong>Build</strong> to index this library afresh.';
+                    catalogStatus.querySelector("code").textContent = data.paths_elsewhere;
+                } else if (data.exists && data.stats) {
                     var s = data.stats;
                     catalogStatus.innerHTML =
                         '<i class="bi bi-database-check" style="color:var(--ps-success)"></i> ' +
@@ -4799,7 +4829,10 @@ document.addEventListener("DOMContentLoaded", function() {
         setTimeout(function() { photoDirInput.focus(); photoDirInput.select(); }, 0);
     }
 
-    function openFolder(path) {
+    var restoringFolder = false;     // the next folder event reopens the last folder on load
+
+    function openFolder(path, opts) {
+        restoringFolder = !!(opts && opts.restored);
         photoDirInput.value = path;
         clearTimeout(validateTimer);
         validateFolder(path);

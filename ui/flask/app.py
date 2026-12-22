@@ -32,6 +32,7 @@ from functions.constants import (
     PHOTO_EXTENSIONS,
     STEP_PREFLIGHT_LABELS,
     VIDEO_EXTENSIONS,
+    exiftool_tag_arg,
     STEP_TOOL_DEPS,
     TOOL_LABELS,
 )
@@ -407,7 +408,7 @@ def _record_after(job_id, recorder, outcome):
     counts = recorder.run.get("counts") or {}
     library = job_manager.hook(job_id, "library")
     if library and (counts.get("changed") or counts.get("renamed")):
-        if _schedule_catalog_update(library, recorder.run["photo_dir"]):
+        if _queue_catalog_update(library, recorder.run["photo_dir"]):
             job_manager.append(job_id, "Updating the library catalog for %s\n" % recorder.run["photo_dir"])
 
 
@@ -2504,7 +2505,28 @@ def api_catalog_status():
         modified = os.path.getmtime(db_path)
     except OSError:
         modified = None
-    return jsonify({"exists": True, "path": target, "stats": stats, "modified": modified})
+    return jsonify({"exists": True, "path": target, "stats": stats, "modified": modified,
+                    "paths_elsewhere": _catalog_paths_elsewhere(db_path, target)})
+
+
+def _catalog_paths_elsewhere(db_path, folder):
+    """Where a catalog's photos are when it isn't under ``folder`` (a moved library), else None."""
+    import sqlite3
+    try:
+        conn = sqlite3.connect(Path(db_path).as_uri() + "?mode=ro", uri=True, timeout=2)
+        try:
+            paths = [r[0] for r in conn.execute("SELECT file_path FROM photos LIMIT 200")]
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    prefix = folder.rstrip("/") + "/"
+    if not paths or all(p.startswith(prefix) for p in paths):
+        return None
+    try:
+        return os.path.commonpath(paths) if len(paths) > 1 else os.path.dirname(paths[0])
+    except ValueError:
+        return paths[0]
 
 
 @app.route("/api/catalog/subcatalogs")
@@ -3694,6 +3716,13 @@ def api_run():
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
+    # A writing step that can't take a file list changes every photo in the
+    # folder: with selected photos, the user confirms that first.
+    whole = [s["label"] for s in steps if s.get("writes") and not s.get("takes_files")]
+    if data.get("files") is not None and whole and not data.get("whole_folder_ok"):
+        return jsonify({"needs_whole_folder": True, "steps": whole,
+                        "error": "%s changes every photo in its folders, not only the selected ones"
+                                 % ", ".join(whole)}), 409
 
     # Preflight: abort early if required tools are missing
     enabled = [k for k in DEFAULT_STEP_ORDER if data.get(k)]
@@ -3950,7 +3979,7 @@ def _preview_rows(folder, step_label, plans, renames):
     for start in range(0, len(files), 200):
         chunk = files[start:start + 200]
         try:
-            records = get_service().json(chunk, ["-G0:1", "-n"] + ["-" + t for t in tags], timeout=120)
+            records = get_service().json(chunk, ["-G0:1", "-n"] + [exiftool_tag_arg(t) for t in tags], timeout=120)
         except ExifToolError:
             records = []
         for rec in records:
@@ -4153,6 +4182,54 @@ def _schedule_catalog_update(library, folder):
         return None
     job_manager.start_thread(job_id, _run_catalog_update, job_id, cmd, library)
     return job_id
+
+
+_reindex_lock = threading.Lock()
+_reindex_pending = {}          # library -> folders waiting for its catalog to be free
+_reindex_worker = [None]
+REINDEX_PATIENCE_SECONDS = 900
+
+
+def _queue_catalog_update(library, folder):
+    """Re-index ``folder`` now, or as soon as the library's catalog is free.
+
+    Folders waiting together are merged into one update of their common
+    folder. True when an update was started or queued."""
+    if not os.path.isfile(_library_catalog(library)) or not _inside_folder(folder, library):
+        return False
+    if _schedule_catalog_update(library, folder):
+        return True
+    with _reindex_lock:
+        _reindex_pending.setdefault(library, set()).add(folder)
+        worker = _reindex_worker[0]
+        if worker is None or not worker.is_alive():
+            worker = threading.Thread(target=_reindex_loop, daemon=True)
+            _reindex_worker[0] = worker
+            worker.start()
+    return True
+
+
+def _reindex_loop():
+    while True:
+        with _reindex_lock:
+            if not _reindex_pending:
+                _reindex_worker[0] = None
+                return
+            library, folders = _reindex_pending.popitem()
+        target = os.path.commonpath(sorted(folders))
+        if not _inside_folder(target, library):
+            target = library
+        give_up = time.time() + REINDEX_PATIENCE_SECONDS
+        while True:
+            job_id = _schedule_catalog_update(library, target)
+            if job_id:
+                while (job_manager.get(job_id) or {}).get("active"):
+                    time.sleep(0.5)
+                break
+            if time.time() > give_up:
+                logger.warning("Catalog of %s stayed busy; %s not re-indexed", library, target)
+                break
+            time.sleep(1)
 
 
 @app.route("/api/catalog/update", methods=["POST"])

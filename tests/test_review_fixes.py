@@ -44,8 +44,10 @@ def test_apply_with_consistency_records_whole_folder(client, tmp_path, stubs):
     b = make_jpeg(photos / "b.jpg", {"IPTC:Caption-Abstract": "Sunset at Cape Hatteras"})
     make_jpeg(photos / "c.jpg", {"IPTC:Caption-Abstract": "Sunrise at Cape Lookout"})
     original = _snapshot_folder(photos)
+    # (2.0: with a file list, the user confirms Consistency's whole-folder change)
     _run_ok(client, {"photo_dir": str(photos), "enable_metadata_copyright": True, "mc_author": "Jane",
-                     "enable_metadata_consistency": True, "mcon_fix": True, "files": {str(photos): [str(a)]}})
+                     "enable_metadata_consistency": True, "mcon_fix": True, "files": {str(photos): [str(a)]},
+                     "whole_folder_ok": True})
     assert read_tag(b, "IPTC:Caption-Abstract") == "Sunrise at Cape Lookout"    # Consistency ran folder-wide
     _undo(client, photos, _latest(client, photos)["id"])
     assert _snapshot_folder(photos) == original

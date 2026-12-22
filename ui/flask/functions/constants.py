@@ -26,6 +26,15 @@ def skip_folder(name, siblings):
     return name == "selected" and "analyzed" in siblings
 
 
+def exiftool_tag_arg(name):
+    """``-NAME`` for reading a tag, never an exiftool option.
+
+    A bare ``-tagsFromFile`` or ``-restore_original`` would turn a read into
+    a write, so a tag name without a group gets the ``All:`` group (an
+    argument with a colon is always a tag)."""
+    return "-" + name if ":" in name else "-All:" + name
+
+
 # Human-readable labels used in preflight messages.
 STEP_PREFLIGHT_LABELS = {
     "enable_photofolders":    "Create Project Folders",

@@ -54,6 +54,13 @@ export function isEmptyQuery(q) {
     && !q.missing.length && !q.type && !q.tags.length && !q.groups.exif.length && !q.groups.iptc.length;
 }
 
+// What a newly opened folder means for the search: reopening the last
+// folder on page load keeps Library scope; opening one yourself goes there.
+export function folderChangeAction({ scope, query, restored }) {
+  if (scope === "library" && restored) return { scope: "library", action: "search" };
+  return { scope: "folder", action: isEmptyQuery(parseQuery(query || "")) ? "folder" : "search" };
+}
+
 function valuesOf(discover, names) {
   const fields = [...(discover.exif_fields || []), ...(discover.iptc_fields || [])];
   const field = fields.find((f) => names.includes(String(f.field || f.name || "").toLowerCase()));
@@ -209,10 +216,10 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
   store.subscribe(["library"], () => { if (store.get().scope === "library") run(); });
 
   // The grid asks before showing a newly opened folder
-  grid.hooks.folderChanged = () => {
-    const q = parseQuery(input.value);
-    if (store.get().scope === "library") store.set({ scope: "folder" });     // opening a folder means "go there"
-    if (isEmptyQuery(q)) return false;
+  grid.hooks.folderChanged = (path, detail = {}) => {
+    const next = folderChangeAction({ scope: store.get().scope, query: input.value, restored: !!detail.restored });
+    if (next.scope !== store.get().scope) store.set({ scope: next.scope });
+    if (next.action === "folder") return false;
     run();
     return true;
   };

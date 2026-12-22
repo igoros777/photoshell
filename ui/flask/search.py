@@ -10,7 +10,7 @@ from pathlib import Path
 import listing
 from exiftool_service import get_service
 from functions import query as Q
-from functions.constants import RAW_EXTENSIONS, VIDEO_EXTENSIONS, skip_folder
+from functions.constants import RAW_EXTENSIONS, VIDEO_EXTENSIONS, exiftool_tag_arg, skip_folder
 
 MAX_PATHS = 20000
 _ROW_COLUMNS = "file_path, file_name, gps_latitude, caption, keywords"
@@ -61,7 +61,7 @@ def _read(paths, tags, cached):
             out[p] = hit[2]
         else:
             todo.append((p, key))
-    args = ["-fast2", "-n"] + ["-" + t for t in tags]
+    args = ["-fast2", "-n"] + [exiftool_tag_arg(t) for t in tags]
     for i in range(0, len(todo), 400):
         batch = todo[i:i + 400]
         recs = {r.get("SourceFile", ""): r for r in get_service().json([p for p, _k in batch], args, timeout=120)}
@@ -83,13 +83,22 @@ def _value(rec, tag):
     return v
 
 
+def _utf8(path):
+    try:
+        path.encode("utf-8")
+        return True
+    except UnicodeEncodeError:          # a name that isn't valid UTF-8 (kept as surrogates)
+        return False
+
+
 def _exif_table(folder, this_level, q):
     """In-memory ``photos`` table for the files in ``folder``; (conn, tag_columns, notes)."""
     files = [i["path"] for i in listing.list_media(folder, not this_level, media="all")]
     notes = []
-    usable = [p for p in files if "\n" not in p and "\r" not in p]
+    usable = [p for p in files if "\n" not in p and "\r" not in p and _utf8(p)]
     if len(usable) < len(files):
-        notes.append("%d file(s) with a line break in the name can't be searched" % (len(files) - len(usable)))
+        notes.append("%d file(s) with a line break or an unreadable name can't be searched"
+                     % (len(files) - len(usable)))
     tag_columns = dict(Q.TAG_COLUMNS)
     extra = []
     for t in q["tags"]:

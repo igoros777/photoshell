@@ -119,3 +119,27 @@ def test_preview_rejects_files_outside_their_folder(client, tmp_path):
     r = _post(client, "/api/preview", {"enable_metadata_copyright": True, "mc_credit": "Jane", "photo_dir": day1,
                                        "files": {day1: [str(p["c.jpg"])]}})
     assert r.status_code == 400
+
+
+def test_one_subfolder_selection_is_listed_at_the_open_folder(client, tmp_path):
+    shoot, p = _shoot(tmp_path)
+    day1 = str(p["a.jpg"].parent)
+    r = _post(client, "/api/run", {"enable_metadata_copyright": True, "mc_credit": "Jane", "photo_dir": str(shoot),
+                                   "project_folders": [day1], "files": {day1: [str(p["a.jpg"])]}})
+    assert r.status_code == 200, r.get_json()
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    listed = client.get("/api/runs", query_string={"dir": str(shoot)}).get_json()["runs"]
+    assert [r["kind"] for r in listed] == ["project"] and listed[0]["counts"]["changed"] == 1
+
+
+def test_selection_with_a_whole_folder_writing_step_needs_confirming(client, tmp_path):
+    shoot, p = _shoot(tmp_path)
+    day1 = str(p["a.jpg"].parent)
+    body = {"enable_metadata_consistency": True, "mcon_fix": True, "mcon_model": "stub", "photo_dir": day1,
+            "files": {day1: [str(p["a.jpg"])]}}
+    steps = app_module.build_pipeline(dict(body))
+    assert any(s["key"] == "enable_metadata_consistency" and s["writes"] and not s["takes_files"] for s in steps)
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 409 and r.get_json()["needs_whole_folder"]
+    assert "every photo in its folders" in r.get_json()["error"]
+    assert read_tag(p["b.jpg"], "IPTC:Caption-Abstract") == ""         # nothing ran

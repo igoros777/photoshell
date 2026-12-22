@@ -305,5 +305,5 @@ def test_coverage_chips_and_copy_action(client):
 def test_run_and_preview_use_the_selection():
     js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
     assert "shapeRequest(collectFormData()).then(startPipeline" in js
-    assert "shapeRequest(collectFormData()).then(startPreview)" in js
+    assert "shapeRequest(collectFormData()).then(startPreview" in js
     assert js.count("detectedSubfolders.map") == 1          # only the no-modules fallback

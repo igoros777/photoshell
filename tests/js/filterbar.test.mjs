@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { tokenAt, applySuggestion, quoteValue, isEmptyQuery, suggestionKind } from "../../ui/flask/static/js/modules/filterbar.js";
+import { tokenAt, applySuggestion, quoteValue, isEmptyQuery, suggestionKind, folderChangeAction } from "../../ui/flask/static/js/modules/filterbar.js";
 import { parseQuery } from "../../ui/flask/static/js/modules/query.js";
 
 test("tokenAt finds the token under the caret", () => {
@@ -39,4 +39,23 @@ test("isEmptyQuery", () => {
   assert.equal(isEmptyQuery(parseQuery("!caption")), false);
   assert.equal(isEmptyQuery(parseQuery("type:video")), false);
   assert.equal(isEmptyQuery(parseQuery("exif:fuji")), false);
+});
+
+
+test("folderChangeAction: reopening the last folder on load keeps Library scope", () => {
+  assert.deepEqual(folderChangeAction({ scope: "library", query: "in:2025 fountain", restored: true }),
+                   { scope: "library", action: "search" });
+  assert.deepEqual(folderChangeAction({ scope: "library", query: "", restored: true }),
+                   { scope: "library", action: "search" });
+});
+
+test("folderChangeAction: opening a folder yourself goes there", () => {
+  assert.deepEqual(folderChangeAction({ scope: "library", query: "fountain", restored: false }),
+                   { scope: "folder", action: "search" });
+  assert.deepEqual(folderChangeAction({ scope: "library", query: "  ", restored: false }),
+                   { scope: "folder", action: "folder" });
+  assert.deepEqual(folderChangeAction({ scope: "folder", query: "!caption", restored: true }),
+                   { scope: "folder", action: "search" });
+  assert.deepEqual(folderChangeAction({ scope: "folder", query: "", restored: false }),
+                   { scope: "folder", action: "folder" });
 });

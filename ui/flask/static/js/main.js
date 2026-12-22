@@ -67,6 +67,8 @@ legacy().then((bridge) => {
   initViewMemory(bridge);
   const grid = initGrid({ store, legacy: bridge });
   const settings = initSettings({ store, legacy: bridge });
+  // Runs follow the scope (the library's runs in Library scope)
+  store.subscribe(["scope", "library"], () => bridge.refreshRuns());
   window.PS_UI = {
     grid,
     settings,

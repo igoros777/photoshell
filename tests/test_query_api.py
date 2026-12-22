@@ -244,3 +244,56 @@ def test_ai_search_scope_needs_a_catalog(client, tmp_path, monkeypatch):
     make_jpeg(lib / "a.jpg")
     data = _ai(client, scope="library", library=str(lib))
     assert data["items"] == [] and data["notes"] == ["library catalog not built"]
+
+
+def _md5s(folder):
+    import hashlib
+    return {p.name: hashlib.md5(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_query_tag_names_can_never_become_exiftool_options(client, tmp_path):
+    """tag: names go to exiftool as arguments: an option name must stay a (missing) tag."""
+    outside = tmp_path / "shoot"
+    make_jpeg(outside / "a.jpg", {"IPTC:Caption-Abstract": "first", "Artist": "Ann"})
+    make_jpeg(outside / "b.jpg", {"IPTC:Caption-Abstract": "second"})
+    before = _md5s(outside)
+    for option in ("tagsfromfile", "TagsFromFile", "restore_original", "execute", "overwrite_original",
+                   "delete_original", "geotag", "srcfile"):
+        r = client.post("/api/query", data=json.dumps({
+            "scope": "folder", "folder": str(outside), "in": [], "text": [], "regex": [], "filters": [],
+            "has": [], "missing": [], "type": None, "groups": {"exif": [], "iptc": []},
+            "tags": [{"tag": option, "op": "eq", "value": "x"}]}), content_type="application/json")
+        assert r.status_code == 200, (option, r.get_json())
+        assert r.get_json()["engine"] == "exiftool"
+    assert _md5s(outside) == before
+
+
+def test_structured_search_field_names_can_never_become_exiftool_options(client, tmp_path):
+    outside = tmp_path / "shoot"
+    make_jpeg(outside / "a.jpg", {"IPTC:Caption-Abstract": "first", "Artist": "Ann"})
+    make_jpeg(outside / "b.jpg", {"IPTC:Caption-Abstract": "second"})
+    before = _md5s(outside)
+    import time
+    for option in ("tagsfromfile", "restore_original"):
+        r = client.post("/api/search/structured", data=json.dumps({
+            "photo_dir": str(outside), "filters": [{"field": option, "op": "contains", "value": "x"},
+                                                   {"field": "Artist", "op": "contains", "value": "x"}]}),
+            content_type="application/json")
+        assert r.status_code in (200, 202, 400), r.get_json()
+        job = (r.get_json() or {}).get("job_id")
+        deadline = time.time() + 30
+        while job and time.time() < deadline:
+            if client.get("/api/search/structured/status/" + job).get_json().get("status") != "running":
+                break
+            time.sleep(0.2)
+    assert _md5s(outside) == before
+
+
+def test_query_skips_names_that_are_not_utf8(client, tmp_path):
+    import shutil as _sh
+    outside = tmp_path / "shoot"
+    a = make_jpeg(outside / "a.jpg", {"IPTC:Caption-Abstract": "fountain"})
+    _sh.copy(str(a), os.path.join(os.fsencode(str(outside)), b"caf\xe9.jpg"))
+    data = _query(client, scope="folder", folder=str(outside), text=["fountain"])
+    assert _names(data) == ["a.jpg"]
+    assert any("can't be searched" in n for n in data["notes"])

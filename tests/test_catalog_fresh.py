@@ -156,3 +156,32 @@ def test_catalog_status_says_when_it_was_last_written(client, tmp_path):
     _build(lib)
     data = client.get("/api/catalog/status", query_string={"path": str(lib)}).get_json()
     assert data["exists"] and before - 2 <= data["modified"] <= time.time() + 2
+
+
+def test_reindex_waits_for_a_busy_catalog(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    db = _build(lib)
+    holder = app_module.job_manager.create("catalog", ["Catalog build"], folder=str(db), lock="exclusive",
+                                           lock_scope="catalog")
+    try:
+        r = _post(client, "/api/run", {"photo_dir": str(lib / "a"), "enable_metadata_copyright": True,
+                                       "mc_credit": "Jane", "library": str(lib)})
+        assert r.status_code == 200, r.get_json()
+        _wait(r.get_json()["job_id"])
+    finally:
+        app_module.job_manager.finish(holder)          # the catalog frees up after the run ended
+    deadline = time.time() + 40
+    while time.time() < deadline and _rows(db)["x.jpg"][3] != "Jane":
+        time.sleep(0.3)
+    assert _rows(db)["x.jpg"][3] == "Jane" and _rows(db)["y.jpg"][3] == "Jane"
+
+
+def test_catalog_status_notices_a_catalog_of_another_folder(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    _build(lib)
+    moved = tmp_path / "moved-lib"
+    os.rename(lib, moved)
+    data = client.get("/api/catalog/status", query_string={"path": str(moved)}).get_json()
+    assert data["exists"] and data["paths_elsewhere"] == str(lib)
+    fresh = client.get("/api/catalog/status", query_string={"path": str(tmp_path / "moved-lib")}).get_json()
+    assert fresh["paths_elsewhere"]

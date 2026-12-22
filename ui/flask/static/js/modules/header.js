@@ -171,8 +171,11 @@ export function initHeader({ store, legacy, doc = document }) {
     try {
       const res = await fetch("/api/catalog/status?path=" + encodeURIComponent(library));
       const data = await res.json();
-      catalogExists = !!data.exists;
-      if (data.exists && data.stats) {
+      catalogExists = !!data.exists && !data.paths_elsewhere;
+      if (data.exists && data.paths_elsewhere) {
+        catalogState.innerHTML = '<i class="bi bi-exclamation-circle" aria-hidden="true"></i> Library catalog needs a rebuild';
+        catalogState.title = `It lists photos under ${data.paths_elsewhere}; rebuild it in Settings`;
+      } else if (data.exists && data.stats) {
         catalogState.innerHTML = `<i class="bi bi-check-circle-fill" aria-hidden="true"></i> Library · ${formatCount(data.stats.total_files || 0)} photos`;
         catalogState.title = `Library catalog of ${library}`;
       } else {
@@ -253,7 +256,7 @@ export function initHeader({ store, legacy, doc = document }) {
 
   // Reopen the last folder
   const { folder } = store.get();
-  if (folder && !legacy.currentFolder()) legacy.openFolder(folder);
+  if (folder && !legacy.currentFolder()) legacy.openFolder(folder, { restored: true });
 
   return { setMenu, setPopover, updateBadge };
 }

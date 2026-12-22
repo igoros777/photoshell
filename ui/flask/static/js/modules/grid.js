@@ -145,7 +145,11 @@ export function initGrid({ store, legacy, doc = document }) {
       state.hasMore = page.hasMore;
       state.page = 1;
       append(page.items);
-      if (keepSelection && !state.hasMore) selection.retain(list());
+      // keep only selected photos that are still listed (renamed or moved ones drop out)
+      if (keepSelection && selection.size()) {
+        if (!state.hasMore) selection.retain(list());
+        else allMatching().then((items) => { if (mine === generation) selection.retain(items); }).catch(() => {});
+      }
     } catch (err) {
       if (mine !== generation) return;
       listbox.textContent = "";
@@ -516,7 +520,7 @@ export function initGrid({ store, legacy, doc = document }) {
     }
     blurScores.clear();
     // an active search follows the new folder instead (filterbar.js)
-    if (hooks.folderChanged && hooks.folderChanged(path)) return;
+    if (hooks.folderChanged && hooks.folderChanged(path, e.detail)) return;
     showFolder(path);
   });
 

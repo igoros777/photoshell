@@ -250,7 +250,7 @@ def compile_query(q, in_root, scope_dir, this_level=False, tag_columns=None):
         except re.error:
             notes.append("/%s/ isn't a valid pattern; ignored" % pattern)
             continue
-        where.append("%s REGEXP ?" % _concat(TEXT_COLUMNS))
+        where.append("ps_rx(?, %s)" % ", ".join(TEXT_COLUMNS))      # anchors apply to each field
         params.append(pattern)
     for f in q["filters"]:
         sql, p = _filter_sql(f)
@@ -340,6 +340,8 @@ def register_functions(conn):
 
     conn.create_function("ps_fold", 1, fold, deterministic=True)
     conn.create_function("regexp", 2, _regexp, deterministic=True)
+    conn.create_function("ps_rx", -1, lambda pattern, *values: any(_regexp(pattern, v) for v in values if v),
+                         deterministic=True)
     conn.create_function("ps_dirname", 1, lambda p: os.path.dirname(p or ""), deterministic=True)
     conn.create_function("ps_reldir", 2, _reldir, deterministic=True)
     conn.create_function("ps_kind", 1, _kind, deterministic=True)
