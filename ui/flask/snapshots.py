@@ -143,10 +143,16 @@ def _rename_back(current, old):
         os.rename(current, old)
 
 
-def _write_tags(path, values, deletions):
-    """Write ``values`` (tag -> raw value) and delete ``deletions`` in one exiftool call."""
+def _write_tags(path, values, deletions, explicit=None):
+    """Write ``values`` (tag -> raw value) and delete ``deletions`` in one exiftool call.
+
+    ``values`` go through exiftool's JSON import, which round-trips raw
+    values exactly. ``explicit`` values are written as ``-TAG=value``
+    assignments, which exiftool applies in order with the deletions.
+    """
     args = ["exiftool", "-q", "-q", "-overwrite_original", "-n"]
     args += ["-%s=" % tag for tag in deletions]
+    args += ["-%s=%s" % (tag, value) for tag, value in (explicit or {}).items()]
     tmp = None
     try:
         if values:
@@ -227,12 +233,21 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
                 deletions.append(tag)
             else:
                 values[tag] = before
+        restoring = len(values) + len(deletions)
+        keep = {}
+        version = "IPTC:ApplicationRecordVersion"
+        if any(t.startswith("IPTC:") for t in deletions) and version in now and version not in entry["tags"]:
+            # Deleting the last field of the IPTC application record makes
+            # exiftool drop the record, version included; restoring the
+            # version afterwards would also add an envelope record the photo
+            # never had. Re-assert it in the same call instead.
+            keep[version] = now[version]
         if values or deletions:
-            error = _write_tags(current, values, deletions)
+            error = _write_tags(current, values, deletions, keep)
             if error:
                 skip(current, "tags", "write failed: %s" % error)
                 continue
-            result["restored_tags"] += len(values) + len(deletions)
+            result["restored_tags"] += restoring
             if deletions:
                 # Deleting a record's last field makes exiftool drop the whole
                 # record, bookkeeping fields included (e.g. an IPTC record that

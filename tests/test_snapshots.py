@@ -225,3 +225,21 @@ def test_undo_keeps_fields_exiftool_drops_with_a_record(tmp_path):
     result = snapshots.undo_changes(changes)
     assert result["skipped"] == []
     assert _snap([jpg]) == original
+
+
+def test_undo_iptc_record_without_envelope(tmp_path):
+    # Some apps write an IPTC application record with no envelope record.
+    # A run adds a field (exiftool adds EnvelopeRecordVersion with it); undo
+    # must leave exactly the original record: version kept, no envelope.
+    jpg = make_jpeg(tmp_path / "a.jpg")
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-n", "-IPTC:ApplicationRecordVersion=0",
+                    str(jpg)], check=True)
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:EnvelopeRecordVersion=", str(jpg)], check=True)
+    original = _snap([jpg])
+    assert "IPTC:EnvelopeRecordVersion" not in original[str(jpg)]
+    assert original[str(jpg)].get("IPTC:ApplicationRecordVersion") == 0
+    # Like the scripts' UTF-8 IPTC writes: setting the character set creates the envelope
+    _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"IPTC:Credit": "Ж"}))
+    assert "IPTC:EnvelopeRecordVersion" in changes[0]["tags"]
+    snapshots.undo_changes(changes)
+    assert _snap([jpg]) == original
