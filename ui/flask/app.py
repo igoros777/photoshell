@@ -31,6 +31,7 @@ from functions.constants import (
     DEFAULT_STEP_ORDER,
     PHOTO_EXTENSIONS,
     STEP_PREFLIGHT_LABELS,
+    VIDEO_EXTENSIONS,
     STEP_TOOL_DEPS,
     TOOL_LABELS,
 )
@@ -1472,7 +1473,7 @@ def _normalize_browser_path(path):
     return os.path.normpath(normalized)
 
 
-def _sanitize_path(path):
+def _sanitize_path(path, allow_line_breaks=False):
     """Validate and sanitize a user-supplied path for safe filesystem access.
 
     - Normalizes via _normalize_browser_path (handles cross-platform styles)
@@ -1487,9 +1488,10 @@ def _sanitize_path(path):
         raise ValueError("Empty path")
     if "\x00" in path:
         raise ValueError("Null byte in path")
-    if "\n" in path or "\r" in path:
+    if ("\n" in path or "\r" in path) and not allow_line_breaks:
         # Paths are fed to exiftool one per line (-@ -); a newline would
-        # smuggle extra arguments such as tag assignments.
+        # smuggle extra arguments such as tag assignments. (Callers that
+        # never hand the path to exiftool may allow them.)
         raise ValueError("Line break in path")
     sanitized = _normalize_browser_path(path)
     # Ensure the result is absolute
@@ -2895,6 +2897,10 @@ def api_ai_search():
 
     Accepts: {path, query, model, prompt_id, prompt_text}
     Returns: {results, keywords, total} synchronously.
+
+    The workspace sends ``scope`` ("folder" | "library") with ``folder``,
+    ``library``, ``in`` (folder limits) and ``this_level`` instead of
+    ``path``, and gets ``/api/query``-style items ranked by relevance.
     """
     import urllib.request
     import sqlite3
@@ -2906,24 +2912,38 @@ def api_ai_search():
     prompt_id = body.get("prompt_id")
     prompt_text = (body.get("prompt_text") or "").strip()
 
-    if not path:
-        return jsonify({"error": "No path specified"}), 400
+    scope = body.get("scope")
     if not query:
         return jsonify({"error": "No search query"}), 400
     if not model:
         return jsonify({"error": "No model specified"}), 400
 
-    try:
-        path = _sanitize_dir_path(path)
-    except ValueError:
-        return jsonify({"error": "Invalid path"}), 400
-    target, error = _resolve_directory(path)
-    if error:
-        return jsonify({"error": "Directory not accessible"}), 400
+    if scope:
+        if scope not in ("folder", "library"):
+            return jsonify({"error": "scope must be folder or library"}), 400
+        in_terms = body.get("in") or []
+        if not isinstance(in_terms, list) or not all(isinstance(t, str) for t in in_terms):
+            return jsonify({"error": "in must be a list of folder names"}), 400
+        library, error = _folder_param(body.get("library"), "library")
+        folder, error2 = _folder_param(body.get("folder"), "folder")
+        if error or error2:
+            return jsonify({"error": error or error2}), 400
+        if (scope == "library" and not library) or (scope == "folder" and not folder):
+            return jsonify({"error": "Choose the %s first" % scope}), 400
+    else:
+        if not path:
+            return jsonify({"error": "No path specified"}), 400
+        try:
+            path = _sanitize_dir_path(path)
+        except ValueError:
+            return jsonify({"error": "Invalid path"}), 400
+        target, error = _resolve_directory(path)
+        if error:
+            return jsonify({"error": "Directory not accessible"}), 400
 
-    db_path = get_catalog_path(target)
-    if not os.path.isfile(db_path):
-        return jsonify({"error": "No catalog found — build one first"}), 400
+        db_path = get_catalog_path(target)
+        if not os.path.isfile(db_path):
+            return jsonify({"error": "No catalog found — build one first"}), 400
 
     # ---- Phase 1: LLM generates search keywords ----
 
@@ -2999,6 +3019,10 @@ def api_ai_search():
 
     logger.info("AI search: query=%r, generated %d keywords: %s",
                 query, len(keywords), keywords[:20])
+
+    if scope:
+        return jsonify(search.ai_search(keywords, scope, folder=folder, library=library, in_terms=in_terms,
+                                        this_level=bool(body.get("this_level"))))
 
     # ---- Phase 2: SQL search across catalog text fields ----
 
@@ -4103,6 +4127,71 @@ def api_query_folders():
         return jsonify({"error": error or "library is required"}), 400
     names, source = search.folder_suggestions(library, request.args.get("prefix", ""))
     return jsonify({"folders": names, "source": source})
+
+
+# ---------------------------------------------------------------------------
+# Copy selected photos (creates new files only; never overwrites)
+# ---------------------------------------------------------------------------
+
+def _free_name(dest, name):
+    """Reserve and return a path in ``dest`` for ``name``: "a.jpg", then "a (2).jpg", "a (3).jpg"…"""
+    stem, ext = os.path.splitext(name)
+    n = 1
+    while True:
+        candidate = os.path.join(dest, name if n == 1 else "%s (%d)%s" % (stem, n, ext))
+        try:
+            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            n += 1
+            continue
+        os.close(fd)
+        return candidate
+
+
+@app.route("/api/copy_files", methods=["POST"])
+def api_copy_files():
+    """Copy photos (with their metadata and dates) into a folder; a name already
+    there gets " (2)", " (3)"… so nothing is ever overwritten."""
+    body = request.get_json(force=True, silent=True) or {}
+    files = body.get("files")
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files) or not files:
+        return jsonify({"error": "files must be a list of photo paths"}), 400
+    dest, error = _folder_param(body.get("dest"), "dest")
+    if error or not dest:
+        return jsonify({"error": error or "Choose where to copy the photos"}), 400
+    if ".photoshell" in os.path.realpath(dest).split(os.sep):
+        return jsonify({"error": "Photos can't be copied into PhotoShell's own .photoshell folder"}), 400
+    try:
+        job_id = job_manager.create("copy", ["Copy photos"], folder=dest, lock="exclusive",
+                                    log="Copying %d photo(s) to %s\n" % (len(files), dest))
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    copied, skipped = [], []
+    try:
+        for raw in files:
+            try:
+                src = _sanitize_path(raw, allow_line_breaks=True)    # copied by Python, never via exiftool
+            except ValueError:
+                skipped.append({"path": raw, "reason": "not a valid path"})
+                continue
+            if os.path.splitext(src)[1].lower() not in PHOTO_EXTENSIONS | VIDEO_EXTENSIONS:
+                skipped.append({"path": src, "reason": "not a photo"})
+                continue
+            if not os.path.isfile(src):
+                skipped.append({"path": src, "reason": "not found"})
+                continue
+            target = _free_name(dest, os.path.basename(src))
+            try:
+                shutil.copy2(src, target)
+            except OSError as exc:
+                os.unlink(target)
+                skipped.append({"path": src, "reason": exc.strerror or str(exc)})
+                continue
+            copied.append(target)
+    finally:
+        job_manager.append(job_id, "Copied %d, skipped %d\n" % (len(copied), len(skipped)))
+        job_manager.finish(job_id, status="done")
+    return jsonify({"copied": len(copied), "files": copied, "skipped": skipped, "dest": dest})
 
 
 # ---------------------------------------------------------------------------

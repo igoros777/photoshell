@@ -203,3 +203,44 @@ def test_query_rejects_paths_outside_library(client, library, tmp_path):
                                                                           "value": "x"}])
     r = client.get("/api/query/folders", query_string={"library": str(tmp_path / "missing")})
     assert r.status_code == 400
+
+
+class _FakeResponse:
+    def __init__(self, body):
+        self._body = json.dumps(body).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+
+def _ai(client, status=200, **body):
+    base = {"query": "water show", "model": "stub"}
+    base.update(body)
+    r = client.post("/api/ai_search", data=json.dumps(base), content_type="application/json")
+    assert r.status_code == status, r.get_json()
+    return r.get_json()
+
+
+def test_ai_search_respects_folder_limits(client, library, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen",
+                        lambda req, timeout=None: _FakeResponse({"response": '["fountain", "water"]'}))
+    data = _ai(client, scope="library", library=str(library), **{"in": ["longwood"]})
+    assert [i["name"] for i in data["items"]] == ["l1.jpg"]
+    assert data["items"][0]["folder"] == "2025-05 Longwood Gardens" and data["items"][0]["relevance"] >= 1
+    assert "fountain" in data["keywords"]
+    everywhere = _ai(client, scope="library", library=str(library))
+    assert sorted(i["name"] for i in everywhere["items"]) == ["b1.jpg", "l1.jpg"]
+    folder = _ai(client, scope="folder", folder=str(library / "2025-06 Beach"), library=str(library))
+    assert [i["name"] for i in folder["items"]] == ["b1.jpg"] and folder["items"][0]["folder"] == "processed/exports"
+    # the old panel's request (path, no scope) still gets the old answer
+    old = _ai(client, path=str(library))
+    assert sorted(r["file"] for r in old["results"]) == ["0001_b1.jpg", "b1.jpg", "l1.jpg"]
+
+
+def test_ai_search_scope_needs_a_catalog(client, tmp_path, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen",
+                        lambda req, timeout=None: _FakeResponse({"response": '["x"]'}))
+    lib = tmp_path / "nocat"
+    make_jpeg(lib / "a.jpg")
+    data = _ai(client, scope="library", library=str(lib))
+    assert data["items"] == [] and data["notes"] == ["library catalog not built"]

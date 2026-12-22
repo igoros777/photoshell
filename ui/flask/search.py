@@ -213,3 +213,43 @@ def folder_suggestions(library, prefix, limit=50):
         if len(dirs) >= 5000:
             break
     return Q.folder_names(dirs, library, prefix, limit), "scan"
+
+
+AI_TEXT_COLUMNS = ["image_description", "user_comment", "caption", "headline", "keywords",
+                   "city", "state", "country"]
+
+
+def ai_search(keywords, scope, folder=None, library=None, in_terms=(), this_level=False, limit=200):
+    """Catalog photos ranked by how many of ``keywords`` their text mentions,
+    within the scope and folder limits (the same clauses as ``run``)."""
+    empty = {"items": [], "total": 0, "keywords": keywords, "engine": "none",
+             "notes": ["library catalog not built"]}
+    if scope == "library":
+        conn, scope_dir, in_root = _catalog(library), library, library
+    elif library and listing_inside(folder, library) and os.path.isfile(listing.catalog_path(library)):
+        conn, scope_dir, in_root = _catalog(library), folder, library
+    else:                                  # a catalog of the folder itself (the old panel's kind)
+        conn, scope_dir, in_root = _catalog(folder), folder, folder
+    if conn is None:
+        return empty
+    q = Q.normalize({"in": list(in_terms)})
+    where, params, notes = Q.compile_query(q, in_root=in_root, scope_dir=scope_dir,
+                                           this_level=this_level and scope != "library")
+    text = Q._concat(AI_TEXT_COLUMNS)
+    score = " + ".join("(instr(%s, ?) > 0)" % text for _k in keywords) or "0"
+    score_params = [Q.fold(k) for k in keywords]
+    sql = ("SELECT %s, (%s) AS score FROM photos WHERE %s AND (%s) > 0 "
+           "ORDER BY score DESC, date_time_original DESC LIMIT ?" % (_ROW_COLUMNS, score, where, score))
+    try:
+        rows = conn.execute(sql, score_params + params + score_params + [limit]).fetchall()
+    except sqlite3.OperationalError as exc:
+        return dict(empty, notes=["library catalog can't be searched (%s); update it" % exc])
+    finally:
+        conn.close()
+    items = []
+    for row in rows:
+        item = _item(row[:5], scope_dir)
+        item["matched_keywords"] = row[5]
+        item["relevance"] = max(1, min(10, round(row[5] / max(1, len(keywords)) * 10)))
+        items.append(item)
+    return {"items": items, "total": len(items), "keywords": keywords, "engine": "catalog", "notes": notes}
