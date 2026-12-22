@@ -1,0 +1,170 @@
+"""edit_metadata.sh and the hidden Edit metadata step: every edit is a run."""
+
+import hashlib
+import json
+import os
+import subprocess
+import time
+
+import app as app_module
+import runs
+from script_helpers import make_jpeg, needs_tools, read_tag, run_script
+
+pytestmark = needs_tools("convert", "exiftool")
+
+
+def _md5(path):
+    return hashlib.md5(open(path, "rb").read()).hexdigest()
+
+
+def _edit(*args, cwd, env=None):
+    return run_script("edit_metadata.sh", [str(a) for a in args], cwd=cwd, env=env)
+
+
+def test_edit_sets_pairs(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"ImageDescription": "X-T3 | 23mm | f/8"})
+    proc = _edit("--headline", "Sunrise", "--caption", "Red barn", "--keywords", "barn, farm",
+                 "--rating", "4", a, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(a, "IPTC:Headline") == read_tag(a, "XMP-photoshop:Headline") == "Sunrise"
+    assert read_tag(a, "IPTC:Caption-Abstract") == read_tag(a, "XMP-dc:Description") == "Red barn"
+    assert read_tag(a, "IPTC:Keywords") == read_tag(a, "XMP-dc:Subject") == "barn, farm"
+    assert read_tag(a, "XMP-xmp:Rating") == "4"
+    assert read_tag(a, "EXIF:ImageDescription") == "X-T3 | 23mm | f/8"     # the technical summary stays
+
+
+def test_edit_clears_and_sets_pairs(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Caption-Abstract": "old", "XMP-dc:Description": "old",
+                                       "IPTC:Keywords": ["x", "y"], "XMP-dc:Subject": ["x", "y"]})
+    proc = _edit("--caption", "", "--keywords", "one", "--rating", "-1", a, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(a, "IPTC:Caption-Abstract") == "" and read_tag(a, "XMP-dc:Description") == ""
+    assert read_tag(a, "IPTC:Keywords") == "one" and read_tag(a, "XMP-dc:Subject") == "one"
+    assert read_tag(a, "XMP-xmp:Rating") == "-1"
+    assert _edit("--rating", "0", a, cwd=tmp_path).returncode == 0
+    assert read_tag(a, "XMP-xmp:Rating") == "0"
+
+
+def test_edit_only_given_fields(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Caption-Abstract": "keep", "IPTC:Headline": "keep too"})
+    assert _edit("--rating", "2", a, cwd=tmp_path).returncode == 0
+    assert read_tag(a, "IPTC:Caption-Abstract") == "keep" and read_tag(a, "IPTC:Headline") == "keep too"
+
+
+def test_edit_rejects_bad_values(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg")
+    assert _edit("--rating", "6", a, cwd=tmp_path).returncode == 1
+    assert _edit("--rating", "two", a, cwd=tmp_path).returncode == 1
+    assert _edit("--headline", "x", cwd=tmp_path).returncode == 1          # no files
+
+
+def test_edit_dry_run_plans(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg")
+    before = _md5(a)
+    proc = _edit("-n", "--headline", "Sunrise", "--keywords", "a, b", "--rating", "5", a, cwd=tmp_path,
+                 env={"PHOTOSHELL_PROGRESS": "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    plans = [json.loads(line[len("@@plan "):]) for line in proc.stdout.splitlines() if line.startswith("@@plan ")]
+    assert {(p["tag"], p["new"]) for p in plans} >= {("IPTC:Headline", "Sunrise"), ("XMP-photoshop:Headline", "Sunrise"),
+                                                     ("IPTC:Keywords", "a"), ("IPTC:Keywords", "b"),
+                                                     ("XMP-xmp:Rating", "5")}
+    assert _md5(a) == before
+
+
+def test_edit_webp_writes_xmp_and_reports(tmp_path):
+    webp = tmp_path / "a.webp"
+    subprocess.run(["convert", "-size", "32x24", "xc:gray", str(webp)], check=True)
+    proc = _edit("--headline", "H", webp, cwd=tmp_path)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 3, out
+    assert read_tag(webp, "XMP-photoshop:Headline") == "H"
+    assert "IPTC:Headline" in out and "not stored" in out
+    for ext in ("png", "tif"):
+        f = tmp_path / ("b." + ext)
+        subprocess.run(["convert", "-size", "32x24", "xc:gray", str(f)], check=True)
+        assert _edit("--headline", "H", f, cwd=tmp_path).returncode == 0
+        assert read_tag(f, "IPTC:Headline") == "H" == read_tag(f, "XMP-photoshop:Headline")
+
+
+# ---- through the app ----
+
+def _post(client, url, body):
+    return client.post(url, data=json.dumps(body), content_type="application/json")
+
+
+def _wait(job_id, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = app_module.job_manager.get(job_id)
+        if job["status"] != "running" and not job.get("active"):
+            return job
+        time.sleep(0.1)
+    raise AssertionError("job %s still running" % job_id)
+
+
+def _snapshot(folder):
+    # IPTC:CodedCharacterSet stays UTF-8 after an undo by design (Phase 1 ruling): left out, as in snapshots.py
+    out = subprocess.run(["exiftool", "-j", "-G1", "-a", "-n", "-r", "--System:all", "--File:all",
+                          "-x", "IPTC:CodedCharacterSet", str(folder)],
+                         capture_output=True, text=True).stdout
+    return sorted(json.loads(out or "[]"), key=lambda r: r["SourceFile"])
+
+
+def _edit_body(root, paths, fields):
+    return {"enable_edit_metadata": True, "edit_fields": fields, "photo_dir": str(root),
+            "files": {str(root): [str(p) for p in paths]}}
+
+
+def test_edit_run_recorded_at_root_for_subfolder_photo(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    a = make_jpeg(shoot / "day1" / "a.jpg")
+    r = _post(client, "/api/run", _edit_body(shoot, [a], {"headline": "Sunrise", "rating": 3}))
+    assert r.status_code == 200, r.get_json()
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    assert read_tag(a, "IPTC:Headline") == "Sunrise" and read_tag(a, "XMP-xmp:Rating") == "3"
+    listed = runs.list_runs(str(shoot))
+    assert [(r["kind"], r["steps"], r["counts"]["changed"]) for r in listed] == [("edit", ["Edit metadata"], 1)]
+
+
+def test_edit_undo_restores_exactly(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    a = make_jpeg(shoot / "a.jpg", {"IPTC:Caption-Abstract": "old caption", "IPTC:Keywords": ["x", "y"],
+                                    "XMP-dc:Description": "xmp only"})
+    b = make_jpeg(shoot / "b.jpg")
+    original = _snapshot(shoot)
+    r = _post(client, "/api/run", _edit_body(shoot, [a, b], {"caption": "", "keywords": ["one", "two"],
+                                                              "headline": "H", "rating": -1}))
+    assert r.status_code == 200, r.get_json()
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    assert read_tag(a, "XMP-xmp:Rating") == "-1" and read_tag(b, "IPTC:Keywords") == "one, two"
+    run_id = runs.list_runs(str(shoot))[0]["id"]
+    u = _post(client, "/api/runs/%s/undo" % run_id, {"dir": str(shoot)})
+    assert u.status_code == 202, u.get_json()
+    assert _wait(u.get_json()["job_id"])["status"] == "done"
+    assert _snapshot(shoot) == original
+
+
+def test_edit_refuses_without_files(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    make_jpeg(shoot / "a.jpg")
+    r = _post(client, "/api/run", {"enable_edit_metadata": True, "edit_fields": {"rating": 2}, "photo_dir": str(shoot)})
+    assert r.status_code == 400 and "photos" in r.get_json()["error"]
+    r = _post(client, "/api/run", _edit_body(shoot, [shoot / "a.jpg"], {"rating": 9}))
+    assert r.status_code == 400
+    r = _post(client, "/api/run", _edit_body(shoot, [shoot / "a.jpg"], {"keywords": "not a list"}))
+    assert r.status_code == 400
+
+
+def test_edit_reindexes_only_the_photos_folder(client, tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    a = make_jpeg(lib / "shoot" / "day1" / "a.jpg")
+    (lib / ".photoshell").mkdir()
+    (lib / ".photoshell" / "catalog.db").write_bytes(b"")
+    queued = []
+    monkeypatch.setattr(app_module, "_queue_catalog_update", lambda library, folder: queued.append((library, folder)) or True)
+    body = _edit_body(lib, [a], {"rating": 5})
+    body["library"] = str(lib)
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 200, r.get_json()
+    _wait(r.get_json()["job_id"])
+    assert queued == [(str(lib), str(lib / "shoot" / "day1"))]

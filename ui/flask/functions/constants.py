@@ -55,6 +55,7 @@ STEP_PREFLIGHT_LABELS = {
     "enable_contact_sheet":   "Contact Sheet",
     "enable_stock_compliance": "Stock Compliance",
     "enable_scrub":           "Scrub Metadata",
+    "enable_edit_metadata":   "Edit metadata",
 }
 
 # Maps each step key to the external tools it requires.
@@ -77,6 +78,7 @@ STEP_TOOL_DEPS = {
     "enable_contact_sheet":   ["exiftool", "imagemagick"],
     "enable_stock_compliance": ["exiftool"],
     "enable_scrub":           ["exiftool"],
+    "enable_edit_metadata":   ["exiftool"],
 }
 
 # Human-readable labels for tools (used in preflight messages).
@@ -98,4 +100,6 @@ DEFAULT_STEP_ORDER = [
     "enable_metadata_replace", "enable_metadata_copyright",
     "enable_catalog_update",
     "enable_contact_sheet", "enable_stock_compliance", "enable_scrub",
+    # Hidden: the viewer's in-place edits (never in the pipeline column)
+    "enable_edit_metadata",
 ]

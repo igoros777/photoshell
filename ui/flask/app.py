@@ -408,8 +408,25 @@ def _record_after(job_id, recorder, outcome):
     counts = recorder.run.get("counts") or {}
     library = job_manager.hook(job_id, "library")
     if library and (counts.get("changed") or counts.get("renamed")):
-        if _queue_catalog_update(library, recorder.run["photo_dir"]):
-            job_manager.append(job_id, "Updating the library catalog for %s\n" % recorder.run["photo_dir"])
+        target = _changed_folder(recorder.run)
+        if _queue_catalog_update(library, target):
+            job_manager.append(job_id, "Updating the library catalog for %s\n" % target)
+
+
+def _changed_folder(run):
+    """The folder holding every file ``run`` changed (its photo_dir if unknown)."""
+    import snapshots
+    try:
+        changes = snapshots.read_changes(os.path.join(runs.run_dir(run), "changes.json.gz"))
+    except (OSError, ValueError):
+        changes = []
+    folders = sorted({os.path.dirname(c.get("new_path") or c["path"]) for c in changes})
+    if not folders:
+        return run["photo_dir"]
+    try:
+        return os.path.commonpath(folders)
+    except ValueError:
+        return run["photo_dir"]
 
 
 def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_list=None):
@@ -726,6 +743,30 @@ def _script(name):
     return os.path.join(SCRIPTS_DIR, name)
 
 
+def _edit_request_error(data):
+    """Why an Edit metadata request is invalid, or None."""
+    if data.get("files") is None:
+        return "An edit names its photos (files)"
+    fields = data.get("edit_fields")
+    if not isinstance(fields, dict) or not fields:
+        return "edit_fields must name at least one of headline, caption, keywords, rating"
+    unknown = set(fields) - {"headline", "caption", "keywords", "rating"}
+    if unknown:
+        return "Unknown edit field: %s" % ", ".join(sorted(unknown))
+    for name in ("headline", "caption"):
+        if name in fields and (not isinstance(fields[name], str) or "\0" in fields[name]):
+            return "%s must be text" % name
+    if "keywords" in fields:
+        words = fields["keywords"]
+        if not isinstance(words, list) or not all(isinstance(w, str) and "," not in w for w in words):
+            return "keywords must be a list of words without commas"
+    if "rating" in fields:
+        rating = fields["rating"]
+        if isinstance(rating, bool) or not isinstance(rating, int) or not -1 <= rating <= 5:
+            return "rating must be a whole number from -1 to 5"
+    return None
+
+
 def _build_step(key, data):
     """Build a single {label, cmd} dict for a given step key, or None."""
     photo_dir = data["photo_dir"]
@@ -984,6 +1025,18 @@ def _build_step(key, data):
             cmd += ["--rules", rules_path]
         return {"label": "Stock Compliance", "cmd": cmd}
 
+    if key == "enable_edit_metadata" and data.get(key):
+        fields = data.get("edit_fields") or {}
+        cmd = ["bash", _script("edit_metadata.sh")]
+        for name in ("headline", "caption"):
+            if name in fields:
+                cmd += ["--" + name, fields[name]]
+        if "keywords" in fields:
+            cmd += ["--keywords", ", ".join(fields["keywords"])]
+        if "rating" in fields:
+            cmd += ["--rating", str(fields["rating"])]
+        return {"label": "Edit metadata", "cmd": cmd}
+
     if key == "enable_scrub" and data.get(key):
         cmd = ["bash", _script("scrub_selected_metadata.sh")]
         if data.get("scrub_exif_tags"):
@@ -1004,6 +1057,7 @@ def _build_step(key, data):
 
 # Steps that change photos (metadata or names): the runner records them for undo
 WRITE_STEP_KEYS = frozenset([
+    "enable_edit_metadata",
     "enable_sync_exif", "enable_gps_gap_fill", "enable_gps_set_loc", "enable_extract_summary",
     "enable_annotate_desc", "enable_annotate_kw", "enable_annotate_hl", "enable_geo_rename",
     "enable_gopro", "enable_metadata_replace", "enable_metadata_copyright", "enable_scrub",
@@ -3713,6 +3767,10 @@ def api_run():
     data["photo_dir"] = photo_dir
     library = _library_arg(data.get("library"))
 
+    if data.get("enable_edit_metadata"):
+        problem = _edit_request_error(data)
+        if problem:
+            return jsonify({"error": problem}), 400
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
@@ -3817,7 +3875,8 @@ def api_run():
     try:
         if photo_dir:
             try:
-                run = _create_run_registered(job_id, photo_dir, "run", [s["label"] for s in steps],
+                kind = "edit" if all(s.get("key") == "enable_edit_metadata" for s in steps) else "run"
+                run = _create_run_registered(job_id, photo_dir, kind, [s["label"] for s in steps],
                                              [s["cmd"] for s in steps])
             except runs.RunsNotWritable:
                 run = None            # confirmed (no_undo), or nothing to undo

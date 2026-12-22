@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# ----------------------------------------------------------------------------
+# Edit a photo's headline, caption, keywords and star rating in place.
+#
+# Each field is written to its IPTC and XMP twins, so Lightroom, Bridge and
+# PhotoShell agree; only the fields given are touched. The web UI's viewer
+# runs this as its "Edit metadata" step, so every edit is a recorded run.
+# ----------------------------------------------------------------------------
+
+set -euo pipefail
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
+
+SCRIPT_NAME="$(basename "$0")"
+
+usage() {
+  cat <<EOF
+Usage:
+  ${SCRIPT_NAME} [field options] [-n] (--files-from LIST | FILE...)
+
+Purpose:
+  Set a photo's headline, caption, keywords and star rating. Each field is
+  written to both its IPTC and XMP tags; an empty value removes the field.
+  Fields not given are left as they are.
+
+Field options:
+  --headline TEXT     IPTC:Headline and XMP-photoshop:Headline
+  --caption TEXT      IPTC:Caption-Abstract and XMP-dc:Description
+                      (EXIF:ImageDescription, which holds the technical
+                      summary, is never touched)
+  --keywords "a, b"   IPTC:Keywords and XMP-dc:Subject (the list is replaced;
+                      keywords are separated by commas)
+  --rating N          XMP-xmp:Rating: 1-5 stars, 0 none, -1 rejected
+
+Options:
+  -n, --dry-run       Show what would change; write nothing
+  --files-from LIST   Edit the files listed in LIST (one path per line)
+  -h, --help          Show this help
+
+After writing, each file is read back: a field the file format can't hold
+(for example IPTC in WebP or GIF) is reported and counted as a failure.
+
+Exit status: 0 all edited, 1 usage error, 3 some files failed.
+
+Examples:
+  ${SCRIPT_NAME} --rating 4 IMG_0001.jpg IMG_0002.jpg
+  ${SCRIPT_NAME} --headline "Sunrise" --keywords "beach, sunrise" DSCF1397.jpg
+  ${SCRIPT_NAME} --caption "" IMG_0003.jpg          # remove the caption
+EOF
+}
+
+SET_HEADLINE=0; HEADLINE=""
+SET_CAPTION=0; CAPTION=""
+SET_KEYWORDS=0; KEYWORDS=""
+SET_RATING=0; RATING=""
+FILES=()
+
+while [[ $# -gt 0 ]]; do
+  if ps_take_common_flag "dry_run files_from" "$1" "${2:-}"; then
+    shift "${PS_SHIFT}"
+    continue
+  fi
+  case "$1" in
+    --headline|--caption|--keywords|--rating)
+      [[ $# -ge 2 ]] || ps_die "$1 requires a value"
+      case "$1" in
+        --headline) SET_HEADLINE=1; HEADLINE="$2" ;;
+        --caption) SET_CAPTION=1; CAPTION="$2" ;;
+        --keywords) SET_KEYWORDS=1; KEYWORDS="$2" ;;
+        --rating) SET_RATING=1; RATING="$2" ;;
+      esac
+      shift 2
+      ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; FILES+=("$@"); break ;;
+    -*) ps_die "unknown option: $1 (see --help)" ;;
+    *) FILES+=("$1"); shift ;;
+  esac
+done
+
+if [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING)) -eq 0 ]]; then
+  ps_die "nothing to edit: give --headline, --caption, --keywords or --rating"
+fi
+if [[ "${SET_RATING}" -eq 1 ]]; then
+  [[ "${RATING}" =~ ^-?[0-9]+$ ]] && (( RATING >= -1 && RATING <= 5 )) \
+    || ps_die "--rating must be a whole number from -1 to 5"
+fi
+if [[ -z "${PS_FILES_FROM}" && "${#FILES[@]}" -eq 0 ]]; then
+  ps_die "name the photos to edit (FILE... or --files-from LIST)"
+fi
+command -v exiftool >/dev/null 2>&1 || ps_die "exiftool is not installed"
+
+# The tags to write, in pairs; EXPECT holds what each must read back as
+# (keywords joined with the unit separator), "" when the field is removed.
+US=$'\x1f'
+RS=$'\x1e'
+ARGS=()
+TAGS=()
+EXPECT=()
+add_pair() {
+  local value="$1" tag
+  shift
+  for tag in "$@"; do
+    ARGS+=("-${tag}=${value}")
+    TAGS+=("${tag}")
+    EXPECT+=("${value}")
+  done
+}
+[[ "${SET_HEADLINE}" -eq 1 ]] && add_pair "${HEADLINE}" IPTC:Headline XMP-photoshop:Headline
+[[ "${SET_CAPTION}" -eq 1 ]] && add_pair "${CAPTION}" IPTC:Caption-Abstract XMP-dc:Description
+if [[ "${SET_KEYWORDS}" -eq 1 ]]; then
+  WORDS=()
+  IFS=',' read -r -a _raw <<< "${KEYWORDS}"
+  for word in "${_raw[@]}"; do
+    word="${word#"${word%%[![:space:]]*}"}"
+    word="${word%"${word##*[![:space:]]}"}"
+    [[ -n "${word}" ]] && WORDS+=("${word}")
+  done
+  joined=""
+  for tag in IPTC:Keywords XMP-dc:Subject; do
+    if [[ "${#WORDS[@]}" -eq 0 ]]; then
+      ARGS+=("-${tag}=")
+    else
+      for word in "${WORDS[@]}"; do ARGS+=("-${tag}=${word}"); done
+    fi
+    joined="$(IFS="${US}"; printf '%s' "${WORDS[*]:-}")"
+    TAGS+=("${tag}")
+    EXPECT+=("${joined}")
+  done
+fi
+[[ "${SET_RATING}" -eq 1 ]] && add_pair "${RATING}" XMP-xmp:Rating
+
+USES_IPTC=0
+for tag in "${TAGS[@]}"; do [[ "${tag}" == IPTC:* ]] && USES_IPTC=1; done
+
+# Read FILE's tags back; print the ones that don't hold what was written.
+not_stored() {
+  local file="$1" fmt="" i got
+  for i in "${!TAGS[@]}"; do
+    fmt+="\$${TAGS[i]}${RS}"
+  done
+  local line
+  line="$(exiftool -q -q -f -sep "${US}" -p "${fmt}" "${file}" 2>/dev/null || true)"
+  local -a values=()
+  IFS="${RS}" read -r -d '' -a values < <(printf '%s' "${line}") || true
+  for i in "${!TAGS[@]}"; do
+    got="${values[i]:-}"
+    [[ "${got}" == "-" ]] && got=""
+    [[ "${got}" == "${EXPECT[i]}" ]] || printf '%s\n' "${TAGS[i]}"
+  done
+}
+
+write_file() {
+  local file="$1"
+  if [[ "${USES_IPTC}" -eq 1 ]]; then
+    ps_exiftool_write "${file}" "${ARGS[@]}"
+  else
+    exiftool -q -q -overwrite_original "${ARGS[@]}" "${file}" >/dev/null 2>&1 \
+      || exiftool -q -q -m -overwrite_original "${ARGS[@]}" "${file}" >/dev/null 2>&1
+  fi
+}
+
+LIST="$(mktemp)"
+trap 'rm -f -- "${LIST}"' EXIT
+if [[ -n "${PS_FILES_FROM}" ]]; then
+  ps_discover_files "${LIST}" "." "" 0 "${PS_FILES_FROM}"
+else
+  : > "${LIST}"
+  for file in "${FILES[@]}"; do
+    if [[ -f "${file}" ]]; then
+      printf '%s\n' "$(ps_abspath "${file}")" >> "${LIST}"
+    else
+      ps_warn "file not found: ${file}"
+      ps_fail
+    fi
+  done
+fi
+
+TOTAL="$(wc -l < "${LIST}")"
+TOTAL="${TOTAL//[[:space:]]/}"
+N=0
+[[ "${PS_DRY_RUN}" -eq 1 ]] && ps_log "Dry run: nothing is written"
+while IFS= read -r file; do
+  N=$((N + 1))
+  ps_progress "${N}" "${TOTAL}" "${file}"
+  if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
+    ps_plan_args "${file}" "${ARGS[@]}"
+    ps_log "  PLAN  ${file##*/}"
+    ps_ok
+    continue
+  fi
+  if ! write_file "${file}"; then
+    ps_log "  FAIL  ${file##*/} (exiftool could not write it)"
+    ps_fail
+    continue
+  fi
+  missing="$(not_stored "${file}")"
+  if [[ -n "${missing}" ]]; then
+    ps_log "  FAIL  ${file##*/}: not stored (the file type can't hold it): ${missing//$'\n'/, }"
+    ps_fail
+    continue
+  fi
+  ps_log "  OK    ${file##*/}"
+  ps_ok
+done < "${LIST}"
+
+ps_log "Edited: ${PS_OK}, failed: ${PS_FAILED}"
+ps_exit_status
