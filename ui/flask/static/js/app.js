@@ -6793,4 +6793,9 @@ document.addEventListener("DOMContentLoaded", function() {
             openDocsModal("web_ui_help");
         }
     });
+
+    // ---- Bridge for the workspace modules (static/js/main.js) ----
+    // Functions the ES modules need from this script are registered here.
+    window.PS_LEGACY = {};
+    window.dispatchEvent(new Event("ps-legacy-ready"));
 });

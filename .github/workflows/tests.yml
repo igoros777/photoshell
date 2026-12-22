@@ -30,3 +30,6 @@ jobs:
 
       - name: Shellcheck
         run: shellcheck -S warning scripts/*.sh scripts/lib/*.sh
+
+      - name: Browser module unit tests
+        run: node --test tests/js/*.test.mjs

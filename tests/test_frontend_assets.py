@@ -90,3 +90,20 @@ def test_preview_panel_present(client):
     app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
     for needed in ("/api/preview", "data.files", "Apply to ", "written by the model"):
         assert needed in app_js, needed
+
+
+def test_module_entry_loaded_with_version(client):
+    html = _index(client)
+    assert re.search(r'<script type="module" src="/static/js/main\.js\?v=[0-9a-f]{10}">', html), html[-800:]
+
+
+def test_asset_version_covers_modules(tmp_path):
+    import app as app_module
+    for rel, text in (("static/js/app.js", "a"), ("static/css/style.css", "b"), ("static/js/main.js", "c"),
+                      ("static/js/modules/store.js", "d")):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    first = app_module._asset_version(str(tmp_path))
+    (tmp_path / "static/js/modules/store.js").write_text("changed")
+    assert app_module._asset_version(str(tmp_path)) != first

@@ -1227,12 +1227,18 @@ def api_env_check():
     return jsonify({"geocodio_api_key": geocodio})
 
 
-def _asset_version():
-    """Short hash of the app's own JS/CSS, so browsers re-fetch them only when they change."""
+def _asset_version(root=None):
+    """Short hash of the app's own JS/CSS (modules included), so browsers re-fetch them only when they change."""
+    root = root or app.root_path
     digest = hashlib.sha1()
-    for rel in ("static/js/app.js", "static/css/style.css"):
-        with open(os.path.join(app.root_path, rel), "rb") as fh:
-            digest.update(fh.read())
+    rels = ["static/js/app.js", "static/css/style.css", "static/js/main.js"]
+    rels += sorted(os.path.relpath(p, root) for p in glob.glob(os.path.join(root, "static", "js", "modules", "*.js")))
+    for rel in rels:
+        path = os.path.join(root, rel)
+        if os.path.isfile(path):
+            digest.update(rel.encode())
+            with open(path, "rb") as fh:
+                digest.update(fh.read())
     return digest.hexdigest()[:10]
 
 
