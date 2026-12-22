@@ -3562,12 +3562,59 @@ def api_quick_backup():
     })
 
 
+METADATA_GROUPS = ["Camera", "Exposure", "GPS", "IPTC", "XMP", "File", "Other"]
+_BINARY = re.compile(r"^\(Binary data (\d+) bytes")
+
+
+def _metadata_group(family1):
+    """The viewer's group for an exiftool family-1 group name."""
+    if family1 in ("IFD0", "IFD1"):
+        return "Camera"
+    if family1 in ("ExifIFD", "InteropIFD", "SubIFD"):
+        return "Exposure"
+    if family1 == "GPS":
+        return "GPS"
+    if family1 == "IPTC":
+        return "IPTC"
+    if family1.startswith("XMP"):
+        return "XMP"
+    if family1 in ("File", "System"):
+        return "File"
+    return "Other"
+
+
+def _grouped_metadata(record):
+    """{groups: [{name, rows: [{tag, label, value}]}], rating} from a -G1 -a record."""
+    groups = {name: [] for name in METADATA_GROUPS}
+    rating = None
+    for tag, value in record.items():
+        family1, _, name = tag.rpartition(":")
+        if isinstance(value, str):
+            m = _BINARY.match(value)
+            if m:
+                value = "(binary, %s bytes)" % m.group(1)
+        groups[_metadata_group(family1)].append({"tag": tag, "label": name, "value": value})
+        if tag == "XMP-xmp:Rating":
+            rating = listing._rating(value)
+    return {"groups": [{"name": n, "rows": rows} for n, rows in groups.items() if rows], "rating": rating}
+
+
+def _pick_of(filepath):
+    """The photo's pick from the ``library`` argument's catalog (None without one)."""
+    library, error = _folder_param(request.args.get("library"), "library")
+    if error or not library:
+        return None
+    found = picks.get(library, [filepath])
+    return None if found is None else found.get(filepath, False)
+
+
 @app.route("/api/file_metadata")
 def api_file_metadata():
-    """Return full EXIF or IPTC metadata for a single file, or (group=summary)
-    the handful of fields the inspector shows (GPS as signed numbers)."""
+    """Return full EXIF or IPTC metadata for a single file, (group=summary)
+    the handful of fields the inspector shows (GPS as signed numbers), or
+    (group=all) every tag grouped for the viewer."""
     path = request.args.get("path", "").strip()
-    group = request.args.get("group", "exif").lower()  # "exif", "iptc" or "summary"
+    group = request.args.get("group", "exif").lower()  # "exif", "iptc", "summary" or "all"
     if not path:
         return jsonify({"error": "No path specified"}), 400
 
@@ -3583,7 +3630,10 @@ def api_file_metadata():
         args = ["-Model", "-LensModel", "-FocalLength", "-FNumber", "-ExposureTime", "-ISO",
                 "-DateTimeOriginal", "-IPTC:Headline", "-IPTC:Caption-Abstract", "-IPTC:Keywords",
                 "-IPTC:City", "-IPTC:Province-State", "-IPTC:Country-PrimaryLocationName",
-                "-Composite:GPSLatitude#", "-Composite:GPSLongitude#", "-ImageSize", "-FileSize"]
+                "-Composite:GPSLatitude#", "-Composite:GPSLongitude#", "-ImageSize", "-FileSize",
+                "-XMP-xmp:Rating#"]
+    elif group == "all":
+        args = ["-G1", "-a", "--ExifTool:all"]
     elif group == "iptc":
         args = ["-G", "-IPTC:all"]
     else:
@@ -3591,12 +3641,13 @@ def api_file_metadata():
 
     try:
         data = get_service().json([filepath], args, timeout=15)
-        if data and isinstance(data, list):
-            # Remove SourceFile from output
-            record = data[0]
-            record.pop("SourceFile", None)
-            return jsonify({"group": group, "metadata": record})
-        return jsonify({"group": group, "metadata": {}})
+        record = data[0] if data and isinstance(data, list) else {}
+        record.pop("SourceFile", None)
+        if group == "all":
+            return jsonify(dict(_grouped_metadata(record), pick=_pick_of(filepath)))
+        if group == "summary":
+            return jsonify({"group": group, "metadata": record, "pick": _pick_of(filepath)})
+        return jsonify({"group": group, "metadata": record})
     except ExifToolError as exc:
         if "timed out" in str(exc):
             return jsonify({"error": "Metadata extraction timed out"}), 504
