@@ -236,6 +236,7 @@ def _handle_machine_line(job_id, step_index, line):
     """Route @@rename / @@plan lines to the job's hooks; False if ``line`` is ordinary log text."""
     rename = _parse_at_line(line, "rename")
     if rename is not None and isinstance(rename.get("from"), str) and isinstance(rename.get("to"), str):
+        _note_rename(job_id, rename["from"], rename["to"])
         hook = job_manager.hook(job_id, "on_rename")
         if hook:
             try:
@@ -250,6 +251,19 @@ def _handle_machine_line(job_id, step_index, line):
             hook(step_index, plan)
         return True
     return False
+
+
+RENAMES_SHOWN = 1000
+
+
+def _note_rename(job_id, frm, to):
+    """Remember a job's renames (the page's selection follows them); the first 1,000."""
+    with job_manager.edit(job_id) as job:
+        if job is None:
+            return
+        renamed = job.setdefault("renamed", [])
+        if len(renamed) < RENAMES_SHOWN:
+            renamed.append([run_recorder.canonical(frm), run_recorder.canonical(to)])
 
 
 def _cancel_requested(job_id):
@@ -3998,6 +4012,7 @@ def api_status(job_id):
         "warnings": job.get("warnings", 0),
         "warning_steps": job.get("warning_steps", []),
         "progress": job.get("progress"),
+        "renamed": job.get("renamed", []),
     }
     if "folders" in job:
         result["folders"] = job["folders"]
@@ -4025,6 +4040,7 @@ def api_log(job_id):
         "warnings": job.get("warnings", 0),
         "warning_steps": job.get("warning_steps", []),
         "progress": job.get("progress"),
+        "renamed": job.get("renamed", []),
     }
     if "folders" in job:
         result["folders"] = job["folders"]
@@ -4754,6 +4770,7 @@ def _undo_one(job_id, run, undo_run):
             job_manager.update(job_id, progress=None)
             for frm, to in result["renames"]:
                 recorder.on_rename(frm, to)
+                _note_rename(job_id, frm, to)
             if result.get("cancelled"):
                 outcome = "cancelled"
                 job_manager.append(job_id, "Undo cancelled: what was restored so far is recorded (and can be undone)\n")

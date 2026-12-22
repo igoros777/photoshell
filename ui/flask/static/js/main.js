@@ -46,6 +46,7 @@ export const store = createStore(STORE_DEFAULTS, {
   storage: safeStorage(),
   key: "photoshell.ui.v1",
   persist: PERSISTED,
+  allowed: { scope: ["folder", "library"], view: ["thumbs", "map", "blur"], drawerTab: ["runs", "log", "preview"] },
 });
 
 // Resolves with the legacy bridge once app.js has finished setting up.

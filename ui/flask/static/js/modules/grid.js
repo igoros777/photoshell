@@ -52,6 +52,23 @@ export function badgeList(item, blurScore) {
   return out;
 }
 
+// What Esc closes: an open dialog (settings, the viewer, a modal) first,
+// then the selection; null when there's nothing for the grid to do.
+export function escTarget({ dialogOpen, selected }) {
+  if (dialogOpen) return "dialog";
+  return selected > 0 ? "selection" : null;
+}
+
+// Selected ids after a run renamed photos: each follows its renames, in order.
+export function mapThroughRenames(ids, pairs) {
+  if (!pairs || !pairs.length) return ids.slice();
+  return ids.map((id) => {
+    let current = id;
+    for (const [from, to] of pairs) if (current === from) current = to;
+    return current;
+  });
+}
+
 export function countLabel(total, recursive) {
   const photos = `${formatCount(total)} photo${total === 1 ? "" : "s"}`;
   return recursive ? `${photos} in this folder and below` : photos;
@@ -483,11 +500,12 @@ export function initGrid({ store, legacy, doc = document }) {
   // that: it must not also cancel a running pipeline, so it stops here).
   doc.addEventListener("keydown", (e) => {
     if (inField(e.target) || container.style.display === "none" || !state.source) return;
-    if (doc.querySelector(".modal.show") || doc.body.classList.contains("ps-viewer-open")) return;
+    const dialogOpen = !!doc.querySelector(".modal.show, dialog[open]") || doc.body.classList.contains("ps-viewer-open");
+    if (dialogOpen) return;               // the dialog gets Esc (and Ctrl/Cmd-A) first
     if ((e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
       selectAll();
-    } else if (e.key === "Escape" && selection.size()) {
+    } else if (e.key === "Escape" && escTarget({ dialogOpen, selected: selection.size() }) === "selection") {
       e.preventDefault();
       e.stopPropagation();
       selection.clear();
@@ -601,9 +619,14 @@ export function initGrid({ store, legacy, doc = document }) {
     doc.dispatchEvent(new CustomEvent("ps:content-changed"));
   }
 
-  // After a run: reload what's shown (keeping the selection) only if the run touched it
+  // After a run: reload what's shown (keeping the selection, which follows
+  // the run's renames) only if the run touched it
   doc.addEventListener("ps:job-finished", (e) => {
-    if (!e.detail.preview && shows(e.detail.folders || [])) refresh();
+    if (e.detail.preview || !shows(e.detail.folders || [])) return;
+    if ((e.detail.renamed || []).length && selection.size()) {
+      selection.replace(mapThroughRenames(selection.ids(), e.detail.renamed));
+    }
+    refresh();
   });
   doc.addEventListener("ps:grid-refresh", refresh);
 

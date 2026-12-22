@@ -45,3 +45,22 @@ test("badgeList: pick, reject and stars come first", () => {
   assert.deepEqual(badgeList({ badges: { rating: -1, pick: false } }), [{ kind: "reject", label: "Rejected", text: "" }]);
   assert.deepEqual(badgeList({ badges: { rating: 0, pick: null } }), []);
 });
+
+import { escTarget, mapThroughRenames } from "../../ui/flask/static/js/modules/grid.js";
+
+test("escTarget: an open dialog takes Esc before the selection", () => {
+  assert.equal(escTarget({ dialogOpen: true, selected: 3 }), "dialog");
+  assert.equal(escTarget({ dialogOpen: false, selected: 3 }), "selection");
+  assert.equal(escTarget({ dialogOpen: false, selected: 0 }), null);
+  assert.equal(escTarget({ dialogOpen: true, selected: 0 }), "dialog");
+});
+
+test("mapThroughRenames follows each selected photo to its new name, chains and swaps included", () => {
+  assert.deepEqual(mapThroughRenames(["/f/a.jpg", "/f/x.jpg"], [["/f/a.jpg", "/f/b.jpg"], ["/f/b.jpg", "/f/c.jpg"]]),
+                   ["/f/c.jpg", "/f/x.jpg"]);
+  assert.deepEqual(mapThroughRenames(["/f/a.jpg", "/f/b.jpg"],
+                                     [["/f/b.jpg", "/f/t.jpg"], ["/f/a.jpg", "/f/b.jpg"], ["/f/t.jpg", "/f/a.jpg"]]),
+                   ["/f/b.jpg", "/f/a.jpg"]);
+  assert.deepEqual(mapThroughRenames(["/f/a.jpg"], []), ["/f/a.jpg"]);
+  assert.deepEqual(mapThroughRenames(["/f/a.jpg"], null), ["/f/a.jpg"]);
+});

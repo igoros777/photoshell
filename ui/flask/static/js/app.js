@@ -3685,6 +3685,7 @@ document.addEventListener("DOMContentLoaded", function() {
                         if (finishedJobId) finishedJobIds[finishedJobId] = true;
                         psEmit("ps:job-finished", {jobId: finishedJobId, status: data.status,
                                                    warnings: !!data.warnings, folders: runFolders.slice(),
+                                                   renamed: data.renamed || [],
                                                    preview: !!finishedJobId && finishedJobId === previewJobId});
                         clearInterval(pollTimer);
                         btnRun.disabled = false;

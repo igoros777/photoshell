@@ -70,6 +70,11 @@ export function createSelection() {
       }
       return groups;
     },
+    // A new set of ids (e.g. the same photos under their new names)
+    replace(ids) {
+      anchor = null;
+      commit(new Set(ids));
+    },
     retain(items) {
       const listed = new Set(items.map((it) => it.id));
       commit(new Set([...selected].filter((id) => listed.has(id))));

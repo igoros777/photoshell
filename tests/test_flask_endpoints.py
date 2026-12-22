@@ -266,3 +266,23 @@ def test_file_metadata_summary_has_rating_and_pick(client, tmp_path):
     data = client.get("/api/file_metadata", query_string={"path": str(photo), "group": "summary",
                                                          "library": str(lib)}).get_json()
     assert data["pick"] is True
+
+
+def test_status_reports_renames(client, tmp_path, monkeypatch):
+    import shutil
+    if not shutil.which("exiftool") or not shutil.which("convert"):
+        pytest.skip("needs exiftool and convert")
+    from script_helpers import make_jpeg, write_stub
+    from test_undo import _run_ok
+    bin_dir = tmp_path / "bin"                         # Geo Rename offline: no Geocodio key, no network
+    write_stub(bin_dir, "curl", 'printf "%s" "$CURL_REPLY"')
+    monkeypatch.setenv("PATH", "%s:%s" % (bin_dir, os.environ["PATH"]))
+    monkeypatch.setenv("GEOCODIO_API_KEY", "")
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "DSCF0001.jpg", {"DateTimeOriginal": "2024:04:30 07:00:00", "Model": "X-T3"})
+    job = _run_ok(client, {"photo_dir": str(photos), "enable_geo_rename": True})
+    status = client.get("/api/status/" + job["id"]).get_json()
+    assert len(status["renamed"]) == 1 and status["renamed"][0][0] == str(a)
+    assert os.path.exists(status["renamed"][0][1]) and not a.exists()
+    # the page polls /api/log: it carries them too
+    assert client.get("/api/log/" + job["id"]).get_json()["renamed"] == status["renamed"]

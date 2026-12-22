@@ -315,3 +315,14 @@ def test_query_library_ratings(client, library):
     data = _query(client, scope="library", library=str(library), **{"is": ["reject"]})
     assert _names(data) == ["l2.jpg"]
     assert data["items"][0]["badges"]["rating"] == -1 and data["items"][0]["badges"]["pick"] is False
+
+
+def test_query_in_hash_term(client, tmp_path):
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "#1" / "f.jpg")
+    make_jpeg(lib / "x1" / "g.jpg")
+    _build(lib)
+    data = _query(client, scope="library", library=str(lib), **{"in": ["#1"]})
+    assert data["engine"] == "catalog" and _names(data) == ["f.jpg"]
+    data = _query(client, scope="folder", folder=str(lib), **{"in": ["#1"]})
+    assert data["engine"] == "exiftool" and _names(data) == ["f.jpg"]

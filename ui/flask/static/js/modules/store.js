@@ -1,9 +1,10 @@
 // A small observable store for the workspace UI, with safe persistence.
 //
-// createStore(initial, {storage, key, persist}) -> {get, set, subscribe}
+// createStore(initial, {storage, key, persist, allowed}) -> {get, set, subscribe}
 // - persist: keys saved to storage[key] as JSON after every set()
 // - stored values are used only when their type matches the default's
-//   (arrays must be arrays), so old, hand-edited or corrupt storage can
+//   (arrays must be arrays) and, for keys in ``allowed``, when the value is
+//   one of the allowed ones, so old, hand-edited or corrupt storage can
 //   never break the page: it just falls back to the defaults.
 
 function sameType(value, fallback) {
@@ -18,7 +19,7 @@ function equal(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-export function createStore(initial, { storage = null, key = "photoshell.ui.v1", persist = [] } = {}) {
+export function createStore(initial, { storage = null, key = "photoshell.ui.v1", persist = [], allowed = {} } = {}) {
   let state = { ...initial };
   const listeners = new Set();
 
@@ -28,7 +29,9 @@ export function createStore(initial, { storage = null, key = "photoshell.ui.v1",
       const saved = raw ? JSON.parse(raw) : null;
       if (saved && typeof saved === "object" && !Array.isArray(saved)) {
         for (const k of persist) {
-          if (k in saved && k in initial && sameType(saved[k], initial[k])) state[k] = saved[k];
+          if (!(k in saved && k in initial && sameType(saved[k], initial[k]))) continue;
+          if (allowed[k] && !allowed[k].includes(saved[k])) continue;
+          state[k] = saved[k];
         }
       }
     } catch (e) {

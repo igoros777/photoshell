@@ -82,3 +82,12 @@ test("unsubscribe stops notifications", () => {
   s.set({ view: "grid" });
   assert.equal(calls, 1);
 });
+
+test("store ignores values outside their allowed set", () => {
+  const storage = fakeStorage({ "photoshell.ui.v1": JSON.stringify({ scope: "x", view: "map", drawerTab: "nope" }) });
+  const store = createStore({ scope: "folder", view: "thumbs", drawerTab: "runs" }, {
+    storage, persist: ["scope", "view", "drawerTab"],
+    allowed: { scope: ["folder", "library"], view: ["thumbs", "map", "blur"], drawerTab: ["runs", "log", "preview"] },
+  });
+  assert.deepEqual(store.get(), { scope: "folder", view: "map", drawerTab: "runs" });
+});

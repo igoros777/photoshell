@@ -10,6 +10,17 @@ import { headerParts } from "./chips.js";
 export const MAX_RECENT = 10;
 
 // ``path`` first, no duplicates, at most ``max`` entries.
+// Whether ``folder`` is the library or below it (paths compared without
+// trailing or doubled slashes).
+export function insideLibrary(folder, library) {
+  const norm = (p) => String(p || "").replace(/\/{2,}/g, "/").replace(/(.)\/+$/, "$1");
+  const f = norm(folder);
+  const lib = norm(library);
+  if (!f || !lib) return false;
+  if (lib === "/") return f.startsWith("/");
+  return f === lib || f.startsWith(lib + "/");
+}
+
 export function addRecent(list, path, max = MAX_RECENT) {
   if (!path) return list.slice(0, max);
   return [path, ...list.filter((p) => p !== path)].slice(0, max);
@@ -158,6 +169,7 @@ export function initHeader({ store, legacy, doc = document }) {
 
   let catalogExists = false;
   let updating = false;
+  let resolvedLibrary = "";        // the library as the server resolved it
 
   async function updateCatalogState() {
     const { library } = store.get();
@@ -171,6 +183,7 @@ export function initHeader({ store, legacy, doc = document }) {
     try {
       const res = await fetch("/api/catalog/status?path=" + encodeURIComponent(library));
       const data = await res.json();
+      resolvedLibrary = data.path || library;
       catalogExists = !!data.exists && !data.paths_elsewhere;
       if (data.exists && data.paths_elsewhere) {
         catalogState.innerHTML = '<i class="bi bi-exclamation-circle" aria-hidden="true"></i> Library catalog needs a rebuild';
@@ -193,7 +206,7 @@ export function initHeader({ store, legacy, doc = document }) {
   // (new, changed and deleted photos) in the background.
   async function freshen(folder) {
     const { library } = store.get();
-    if (!library || !(folder === library || folder.startsWith(library.replace(/\/+$/, "") + "/"))) return;
+    if (!library || !insideLibrary(folder, resolvedLibrary || library)) return;
     await catalogReady;
     if (!catalogExists || updating) return;
     let res;
