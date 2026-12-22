@@ -130,7 +130,8 @@ flowchart TD
   - `all` (default)
   - `image`, `raw`, `video`
   - comma-separated custom extensions (for example: `jpg,heic,mp4`)
-- `-n`, `--no-recursive`: current directory only.
+- `--no-recursive`: current directory only.
+- `-n`, `--dry-run`: with `--copy-to`, list the copies without making them.
 - `-r`, `--recursive`: recursive search (default).
 - `-j`, `--jobs <n>`: number of parallel workers (default: detected CPU cores).
 - `-c`, `--copy-to <dir>`: copy matching files to this directory, preserving path relative to the search root.

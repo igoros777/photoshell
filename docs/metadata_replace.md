@@ -79,4 +79,12 @@ Keywords are treated as a list. When replacing:
 
 - Regex patterns use Python's `re` module syntax, not PCRE. Most common patterns work the same.
 - The script processes files sequentially. For very large directories (10,000+ files), this may be slow.
-- Backups create `_original` files which double disk usage. Use `--no-backup` if disk space is tight (but test with `--dry-run` first).
+- Files are changed in place (no `_original` backup files). Run with `--dry-run` first and back up the folder before large replacements.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `-r`, `--recursive` / `--no-recursive`, `-t`, `--types`, `-n`, `--dry-run`: as in the options table.
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

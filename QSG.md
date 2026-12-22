@@ -32,8 +32,16 @@ Then open the Ubuntu terminal and follow the Linux instructions below.
 ### macOS
 
 ```bash
-brew install exiftool imagemagick sqlite3 jq curl git python3
+brew install exiftool imagemagick sqlite3 jq curl git python3 bash coreutils gawk
 ```
+
+The scripts need bash 4.4+ and GNU coreutils (macOS ships bash 3.2). After installing, put Homebrew's GNU tools first in your `PATH`, for example in `~/.zshrc`:
+
+```bash
+export PATH="$(brew --prefix)/opt/coreutils/libexec/gnubin:$(brew --prefix)/bin:$PATH"
+```
+
+If they are missing, each script stops at startup and prints the `brew install` line.
 
 ### Ubuntu / Debian
 

@@ -122,7 +122,8 @@ flowchart TD
 
 - `-s`, `--source DIR`: source folder (default: `.`).
 - `-r`, `--recursive`: include subfolders.
-- `-n`, `--no-recursive`: only the source folder (default).
+- `--no-recursive`: only the source folder (default).
+- `-n`, `--dry-run`: print the planned sheet file name(s) and image counts without building them.
 - `-t`, `--thumb-size PX`: thumbnail long-edge size in pixels (default: `256`).
 - `--theme NAME`: `light` or `dark` (default: `light`).
 - `-o`, `--output FILE`: output contact sheet file (default: `contact_sheet.jpg`).
@@ -174,3 +175,10 @@ Wrote contact sheet: contact_sheet.jpg
 
 - `light`: neutral light gray sheet with white tile/caption backgrounds and dark text.
 - `dark`: low-contrast dark gray sheet/tile/caption backgrounds with soft light-gray text, designed to keep thumbnail content visually dominant.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

@@ -17,7 +17,7 @@ For `.MP4` files in the current directory (non-recursive), the script:
 1. Reads GPS coordinates from EXIF with `exiftool`.
 2. Reverse-geocodes coordinates with geocod.io.
 3. Retries geocoding with slightly reduced coordinate precision if needed.
-4. Falls back to `mystery_town` when location lookup fails.
+4. Uses `mystery_town` (or your `--location`) for clips without GPS, without an API key, or with no address at that spot. If the lookup request fails, the clip is left as is and reported as failed.
 5. Reads clip duration from metadata and converts it to seconds.
 6. Renames each file with capture date/time + location + duration + original name.
 
@@ -56,7 +56,7 @@ Replace that string with your actual key before running.
 
 ## Usage
 
-Run from the directory that contains target GoPro clips:
+Run from the directory that contains the clips, or pass the folder as an argument:
 
 ```bash
 ./scripts/gopro_geo_rename.sh
@@ -110,3 +110,11 @@ flowchart TD
 - Matches uppercase `.MP4` only (not lowercase `.mp4`).
 - Requires valid GPS metadata for accurate location naming.
 - Uses network geocoding; results depend on geocod.io coverage and coordinate quality.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `FOLDER`: the folder to process (default: the current folder).
+- `-n`, `--dry-run`: print the new names (exiftool `-testname`) without renaming.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

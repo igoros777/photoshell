@@ -88,3 +88,11 @@ Done: 126 tagged, 2 skipped, 0 failed
 - Geocod.io coverage is strongest in the US and Canada. International locations may have lower accuracy.
 - The spread radius is approximate — it uses a flat-earth approximation for degree conversion, which is accurate within a few miles but less precise at extreme latitudes or very large radii.
 - The script does not validate that the geocoded location is correct — review the coordinates in the output before processing large batches.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `-r`, `--recursive` / `--no-recursive`, `-t`, `--types`, `-n`, `--dry-run`: as in the options table.
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

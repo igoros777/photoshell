@@ -37,7 +37,7 @@ It supports these extensions:
 
 ## Usage
 
-Run from the folder that contains the photos you want to process.
+Run from the folder that contains the photos, or pass the folder as an argument. `-n` / `--dry-run` can go anywhere on the command line.
 
 Dry run (recommended first):
 
@@ -114,3 +114,12 @@ flowchart TD
 2. Run `--dry-run` and inspect `TAG` / `SKIP` output.
 3. If matches look correct, run without `--dry-run`.
 4. Verify resulting GPS tags in your DAM/editor (Lightroom, Photo Mechanic, etc.).
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `FOLDER`: the folder to process (default: the current folder).
+- `-n`, `--dry-run`: show what would change without writing anything.
+- No `-r` and no `--files-from`: donor GPS comes from the whole folder.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

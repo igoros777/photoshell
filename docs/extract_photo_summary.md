@@ -62,16 +62,12 @@ iPhone 14 Pro Max | iPhone 14 Pro Max back triple camera 9mm f/2.8 | ISO: 32 | f
 
 ## Usage
 
-Run against a single image:
+Summarise the JPEGs in a folder (default: the current folder), or specific files:
 
 ```bash
+./scripts/extract_photo_summary.sh /photos/2026-06
 ./scripts/extract_photo_summary.sh /path/to/photo.jpg
-```
-
-If no valid file is provided, the script prints:
-
-```text
-Usage: ./scripts/extract_photo_summary.sh <image-file>
+./scripts/extract_photo_summary.sh -n --location "Lewes, DE" /photos/2026-06   # preview only
 ```
 
 ## Geocoding Behavior
@@ -79,7 +75,8 @@ Usage: ./scripts/extract_photo_summary.sh <image-file>
 - Reads `GPSLatitude,GPSLongitude` from EXIF.
 - Calls geocod.io reverse endpoint (`/reverse`) for formatted address.
 - If first lookup fails, retries with slightly reduced coordinate precision.
-- If geocoding still fails, falls back to `Mystery Town, USA`.
+- Without GPS, without `GEOCODIO_API_KEY`, or when the lookup fails, the location is your `--location` value or `Unknown Location`.
+- Lookups are cached in `~/.cache/photoshell/` (`PHOTOSHELL_CACHE_DIR`), so nearby photos and re-runs do not spend your API quota.
 
 ## Safety Notes
 
@@ -88,8 +85,16 @@ Usage: ./scripts/extract_photo_summary.sh <image-file>
 
 ## Known Limitations
 
-- Single-file workflow only (one image per run).
-- No `--dry-run` mode.
 - Requires network for accurate location text.
 - Reverse geocoding result quality depends on GPS precision and geocod.io coverage.
 - Writing multiple caption/comment tags may overwrite existing descriptive text.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `FOLDER` or `FILE...`: what to summarise (default: the current folder).
+- `-r`, `--recursive`: include subfolders. `-t`, `--types`: file types (default `jpg,jpeg`).
+- `-n`, `--dry-run`: print each summary without writing it.
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

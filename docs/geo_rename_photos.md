@@ -23,7 +23,7 @@ For supported photo files in the current directory (non-recursive), the script:
 1. Reads capture time (`DateTimeOriginal`, fallback `CreateDate`) with `exiftool`.
 2. Reads camera model (`Model`) and normalizes it for safe filename use.
 3. Reads GPS coordinates and reverse-geocodes them via geocod.io.
-4. Falls back to `mystery_town` when location lookup is unavailable or fails.
+4. Uses `mystery_town` (or your `--location`) for photos without GPS, without an API key, or with no address at that spot. If the lookup request itself fails (network, API error), the photo is left as is and reported as failed.
 5. Builds a target filename from timestamp + model + location.
 6. Optionally moves files into date-based folders (`none`, `daily`, `monthly`).
 7. Resolves name collisions by appending `-1`, `-2`, etc.
@@ -76,7 +76,7 @@ If no API key is set, the script still runs and uses `mystery_town` for location
 
 ## Usage
 
-Run from the folder that contains the photos you want to process.
+Run from the folder that contains the photos, or pass the folder as the last argument.
 
 Dry run (recommended first):
 
@@ -154,3 +154,11 @@ flowchart TD
 - Date parsing depends on GNU-style `date -d`.
 - Geocoding quality depends on GPS precision and geocod.io coverage.
 - Files without usable capture time are skipped.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `FOLDER`: the folder to process (default: the current folder).
+- `-n`, `--dry-run`: show what would change without writing anything.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

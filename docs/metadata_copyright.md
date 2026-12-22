@@ -93,3 +93,11 @@ Use `--force` when you want to standardize all files to the same values, overwri
 
 - The IPTC Contact fields (email, website) are written to the XMP-iptcCore namespace. Some older software may not read these fields — they will be visible in exiftool, Lightroom, and Photoshop but may not appear in simpler viewers.
 - `%Y` is the only supported substitution. Other date formats (month, day) are not supported.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `-r`, `--recursive` / `--no-recursive`, `-t`, `--types`, `-n`, `--dry-run`: as in the options table.
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

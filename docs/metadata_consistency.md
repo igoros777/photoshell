@@ -125,3 +125,11 @@ Done.
 - **False positives are expected.** LLMs may flag legitimate stylistic differences as inconsistencies. The default report-only mode lets you review before applying.
 - **Model quality matters.** Larger models (27b) produce more accurate results than smaller ones (4b). Use the largest model your GPU can handle.
 - **Context window limits.** With very large batches, smaller models may truncate input. The 200-description batch limit helps, but some 4b models may still struggle.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `-r`, `--recursive` / `--no-recursive`, `-t`, `--types`, `-n`, `--dry-run`: as in the options table.
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

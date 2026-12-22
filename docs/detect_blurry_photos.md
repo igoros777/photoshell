@@ -112,3 +112,11 @@ flowchart TD
 - Timestamp extraction order: `EXIF:DateTimeOriginal`, then `EXIF:DateTime`, then file mtime fallback.
 - The script only copies files; it does not edit metadata.
 - For safety, non-empty output directories require `--clean`.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `--types LIST`: file types to score (its `-t` is the scene time gap).
+- `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

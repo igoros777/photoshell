@@ -156,8 +156,19 @@ Here's a sample contact sheet generated using the `./scripts/contact_sheet.sh` s
 ## Safety Notes
 
 - Metadata writes use `exiftool -overwrite_original` (the original file is replaced).
-- Description mode overwrites `IPTC:Caption-Abstract` only.
+- Description mode writes `IPTC:Caption-Abstract` only, and skips photos that already have a caption unless `--overwrite` is given (keywords and headline behave the same way).
+- RAW, HEIC and TIFF files are sent to the model as their embedded JPEG preview.
+- IPTC text is written as UTF-8; existing Latin-1 text is converted first.
 - Keywords mode writes `IPTC:Keywords` only when the field is empty, and skips already-populated files.
 - All `EXIF:*` fields are intentionally left unchanged by this script — the technical photo summary lives in `EXIF:ImageDescription` and `EXIF:UserComment` (written by `extract_photo_summary.sh`).
 - On files with multi-segment EXIF (e.g. Nikon Z exports), the script falls back to writing IPTC + XMP only.
 - Test on a copy first if you need a reversible workflow.
+
+## Common options and exit status
+
+This script follows the shared PhotoShell conventions (see the README, "Script conventions").
+
+- `-n`, `--dry-run`: list what would be annotated. No model calls, nothing written, Ollama does not need to be running. (`-n` used to mean `--no-recursive`, which still works.)
+- `--files-from FILE` (same as `-l`/`--list`): process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
+- `--overwrite`: replace existing captions, keywords or headlines.
+- Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

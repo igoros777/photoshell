@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.8.0 — 2026-12-22
+
+The scripts now share one helper and behave the same way, which prepares the web UI for previews and running on selected photos.
+
+### Upgrading from 1.7.1
+- **`-n` now means `--dry-run` in every script.** In Annotate, Contact Sheet and Search it used to mean "don't include subfolders"; use `--no-recursive` for that. A leftover `-n` now gives you a dry run, which writes nothing.
+- **Photo Summary run with no arguments** now summarises the JPEGs in the current folder instead of printing its usage.
+- **macOS needs Homebrew bash and GNU coreutils** (`brew install bash coreutils gawk`). The scripts check at startup and print this line if they are missing.
+
+### Same options everywhere
+- A folder argument, `-r/--recursive`, `--no-recursive`, `-t/--types`, `-n/--dry-run` and `--files-from FILE` work the same way across the photo scripts (see "Script conventions" in the README).
+- **Dry run where it was missing:** Annotate (no model calls, no Ollama needed), Photo Summary (prints each summary), GoPro Rename (prints the new names), Contact Sheet (prints the planned sheets), and Search with `--copy-to` (lists the copies). GPS Gap Fill accepts `-n` anywhere on the command line.
+- **Run on a list of files** with `--files-from`, on every script that changes photos plus Blur, Contact Sheet and Stock Compliance. Missing entries count as failures.
+- **Folder argument** for Geo Rename, GoPro Rename and GPS Gap Fill, which used to work only in the current folder. Photo Summary takes folders and files.
+- **Exit status 3** ("finished, but some files failed") from every photo script, shown in yellow in the UI.
+
+### Web UI
+- **Live progress:** the running step shows `Step · 12/340` on the pipeline strip, with the current file as a tooltip.
+- **Photo Summary runs once per folder** instead of once per photo.
+- **Help window images load** again.
+
+### Reliability
+- **Geocod.io lookups are cached** in `~/.cache/photoshell/`, so photos within about 11 m of each other share one lookup and re-runs cost nothing.
+- **Scrub** counts an unreadable file and carries on instead of stopping the whole run.
+- **Catalog** names files it cannot read and cleans up its temporary files.
+- **Sync** keeps the export's file permissions.
+- **A `/` in a location** (e.g. "Lewes/Rehoboth") no longer stops Annotate attaching the photo for the model.
+- **Cancel** relies on the step's own watchdog instead of a blind kill timer.
+
+### Development
+- `scripts/lib/common.sh` is the shared helper (environment check, options, discovery, counters, progress, UTF-8 IPTC writes, cached geocoding).
+- GitHub Actions runs the test suite and `shellcheck -S warning` on every push; all scripts are shellcheck-clean.
+
 ## 1.7.1 — 2026-12-21
 
 Safety and correctness release. Nothing new to learn; several steps stop writing wrong data.

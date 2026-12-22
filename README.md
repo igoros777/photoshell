@@ -214,6 +214,24 @@ The server listens on `127.0.0.1` only. Under WSL, a browser on the same Windows
 The UI follows a DaVinci Resolve-inspired dark pro-tool aesthetic with warm amber accents, Inter + JetBrains Mono typography, and an information-dense layout. See [`DESIGN.md`](DESIGN.md) for the full design system specification.
 
 ## Scripts
+
+### Script conventions
+
+The photo-processing scripts share one helper, [`scripts/lib/common.sh`](scripts/lib/common.sh), and behave the same way:
+
+| Option | Meaning |
+|---|---|
+| `FOLDER` (last argument) | Folder to process; default is the current folder |
+| `-r`, `--recursive` / `--no-recursive` | Include subfolders (where it makes sense) |
+| `-t`, `--types LIST` | File types, comma-separated (`--types` only where `-t` means something else) |
+| `-n`, `--dry-run` | Show what would change; write nothing (Annotate makes no model calls) |
+| `--files-from FILE` | Only the files listed in FILE, one per line (relative to the list's folder) |
+
+- **Exit status:** `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed. In the web UI, a step that exits `3` turns yellow instead of green.
+- **Progress:** with `PHOTOSHELL_PROGRESS=1` (the web UI sets it), scripts print `@@progress {"i":N,"n":M,"file":"name"}` lines; the pipeline strip shows `Step · N/M`.
+- **Geocoding cache:** Geocod.io lookups are cached in `~/.cache/photoshell/`. Set `PHOTOSHELL_CACHE_DIR` to move it, or `PHOTOSHELL_GEOCODE_CACHE=0` to turn it off. Failed requests are never cached.
+- **Requirements:** bash 4.4+ and GNU coreutils. The scripts check this at startup. On macOS: `brew install bash coreutils gawk` and put Homebrew's `gnubin` folder first in `PATH`.
+
 - [`scripts/photofolders.bat`](scripts/photofolders.bat): Create a standardized photo project folder tree (originals + processed) for multi-camera workflows.
 - [`scripts/photofolders.sh`](scripts/photofolders.sh): Linux Bash version of `photofolders` with the same config-driven folder scaffold workflow.
 - [`scripts/photofolders.config.cmd`](scripts/photofolders.config.cmd): External folder template used by `photofolders.bat` (categories, equipment, original subfolders, processed outputs).

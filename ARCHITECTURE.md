@@ -52,7 +52,7 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 └──────────────────────────┬──────────────────────────────────┘
                            │ subprocess.Popen (list args, no shell)
 ┌──────────────────────────▼──────────────────────────────────┐
-│                   Bash Scripts (13)                           │
+│                   Bash Scripts, lib                           │
 │                                                              │
 │  gps_gap_fill.sh          extract_photo_summary.sh           │
 │  detect_blurry_photos.sh  annotate_photos_with_ollama.sh     │
@@ -78,6 +78,8 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 **Single-threaded job execution.** One pipeline runs at a time per job. Steps execute sequentially within a pipeline. This avoids race conditions on photo files.
 
+**Shared script helper.** `scripts/lib/common.sh` owns the environment check (bash 4.4+, GNU tools), the common options (`-r`, `-t`, `-n`, `--files-from`), file discovery, ok/skipped/failed counting and the exit code, `@@progress` lines, the UTF-8 IPTC write and the cached Geocod.io lookups. Each script still works on its own from the command line.
+
 **Exit codes.** Pipeline scripts exit `0` when every file succeeded, `1` on a fatal or usage error, and `3` when they finished but some files failed. The job runner treats `3` as a warning: it logs it and continues with the next step.
 
 **Cancel and timeouts.** Each step runs in its own process group. Cancel, or `PHOTOSHELL_STEP_IDLE_TIMEOUT` seconds without output (default 1800), stops the whole group; runners stop before the next step or folder.
@@ -90,6 +92,7 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 photoshell/
 ├── scripts/                    # Standalone bash processing scripts
 │   ├── *.sh                    # One script per workflow step
+│   ├── lib/common.sh           # Shared helper sourced by the photo scripts
 │   ├── *.config.sh             # Folder scaffold configuration
 │   └── *.prompts.txt           # Ollama prompt templates
 ├── ui/flask/                   # Web UI (optional)
