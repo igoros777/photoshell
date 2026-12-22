@@ -15,7 +15,31 @@
 # 2026-02-05	igor@igoros.com	Added geocoding functionality
 # 2026-02-06	igor@igoros.com	Added comment writing functionality
 # ****************************************************************************
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+
 OVERRIDE_LOCATION=""
+SUMMARY_TYPES="jpg,jpeg"
+declare -a TARGETS=()
+
+usage() {
+  cat <<EOF
+Usage: ${0##*/} [options] [FOLDER | FILE...]
+
+Write a one-line technical summary (camera, lens, exposure, time of day,
+location) to EXIF ImageDescription and UserComment. Default: the JPEGs in
+the current folder.
+
+Options:
+  --location NAME     Location to use for photos without GPS (or no API key)
+  -r, --recursive     Include subfolders
+  -t, --types LIST    File types (default: ${SUMMARY_TYPES})
+  -n, --dry-run       Print the summaries without writing them
+  --files-from LIST   Process the files named in LIST (one per line)
+  -h, --help          Show this help
+
+Exit status: 0 ok, 1 usage error, 3 some files failed.
+EOF
+}
 
 while [[ $# -gt 0 ]]; do
   case "${1}" in
@@ -28,64 +52,41 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: ${0} [--location \"City, State\"] <image-file>"
-      echo ""
-      echo "Options:"
-      echo "  --location <name>  Override reverse-geocoded location for photos"
-      echo "                     missing GPS coordinates"
+      usage
       exit 0
       ;;
+    -*)
+      if ps_take_common_flag "recursive types dry_run files_from" "$@"; then
+        shift "${PS_SHIFT}"
+      else
+        echo "Error: unknown option ${1}" >&2
+        exit 1
+      fi
+      ;;
     *)
-      break
+      TARGETS+=("${1}")
+      shift
       ;;
   esac
 done
-
-input_file="${1:-}"
-if [ -z "${input_file}" ] || [ ! -f "${input_file}" ]
-then
-  echo "Usage: ${0} [--location \"City, State\"] <image-file>"
-  exit 1
-fi
+[[ -n "${PS_TYPES}" ]] && SUMMARY_TYPES="${PS_TYPES}"
 
 # ----------------------------------------------------------------------------
 # FUNCTIONS
 # ----------------------------------------------------------------------------
-configure() {
-  # Geocod.io API key
-  v='v1.7'
-  apibase="https://api.geocod.io/${v}"
-  api_key="${GEOCODIO_API_KEY:-}"
-  # Ignore the documentation placeholder some setups export
-  if [[ "${api_key}" == *"Get your"* || "${api_key}" == *"geocod.io"* ]]; then
-    api_key=""
-  fi
-}
 
-# Reverse-geocode the photo's GPS position into "location".
-# No GPS or no API key: the --location override, else "Unknown Location".
-# A failed or empty lookup also falls back (it never invents a place).
+# Reverse-geocode the photo's GPS position into "location" (shared, cached).
+# No GPS, no API key, no address or a failed request: the --location
+# override, else "Unknown Location" (it never invents a place).
 convert_function() {
-  local fallback="${OVERRIDE_LOCATION:-Unknown Location}"
+  local fallback="${OVERRIDE_LOCATION:-Unknown Location}" rc=0
   coordinates="$(exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${input_file}" 2>/dev/null)"
-
-  if [ -z "${coordinates}" ] || [ "${coordinates}" = "," ] || [ -z "${api_key}" ]; then
+  if [ -z "${coordinates}" ] || [ "${coordinates}" = "," ]; then
     location="${fallback}"
     return
   fi
-
-  location="$(curl -sS --fail --max-time 15 "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1" | \
-    jq -r '.results[0].formatted_address // empty' 2>/dev/null)"
-  if [ -z "${location}" ]
-  then
-    # Retry with one less decimal of precision
-    lat="$(echo "${coordinates}" | awk -F, '{print $1}' | sed 's/[0-9]$//')"
-    lon="$(echo "${coordinates}" | awk -F, '{print $2}' | sed 's/[0-9]$//')"
-    location="$(curl -sS --fail --max-time 15 "${apibase}/reverse?q=${lat},${lon}&api_key=${api_key}&limit=1" | \
-      jq -r '.results[0].formatted_address // empty' 2>/dev/null)"
-  fi
-  if [ -z "${location}" ]
-  then
+  location="$(ps_geocode_reverse "${coordinates%%,*}" "${coordinates#*,}")" || rc=$?
+  if [ "${rc}" -ne 0 ] || [ -z "${location}" ]; then
     location="${fallback}"
   fi
 }
@@ -340,7 +341,47 @@ export -f write_comment
 #                            __|__ *---o0o---*
 #                         *---o0o---*
 # ----------------------------------------------------------------------------
-configure
+list_file="$(mktemp)"
+trap 'rm -f "${list_file}"' EXIT
+if [[ -n "${PS_FILES_FROM}" ]]; then
+  ps_discover_files "${list_file}" "." "${SUMMARY_TYPES}" 0 "${PS_FILES_FROM}"
+elif [[ "${#TARGETS[@]}" -eq 0 ]]; then
+  ps_discover_files "${list_file}" "." "${SUMMARY_TYPES}" "${PS_RECURSIVE}"
+else
+  part_file="$(mktemp)"
+  for target in "${TARGETS[@]}"; do
+    if [[ -d "${target}" ]]; then
+      ps_discover_files "${part_file}" "${target}" "${SUMMARY_TYPES}" "${PS_RECURSIVE}"
+      cat "${part_file}" >> "${list_file}"
+    elif [[ -f "${target}" ]]; then
+      printf '%s\n' "${target}" >> "${list_file}"
+    else
+      ps_warn "not found: ${target}"
+      ps_fail
+    fi
+  done
+  rm -f "${part_file}"
+fi
 
-extract_metadata
-write_comment
+mapfile -t FILES < "${list_file}"
+total="${#FILES[@]}"
+if [[ "${total}" -eq 0 ]]; then
+  echo "No photos to summarise."
+  ps_exit_status
+fi
+
+idx=0
+for input_file in "${FILES[@]}"; do
+  idx=$((idx + 1))
+  ps_progress "${idx}" "${total}" "${input_file}"
+  photo_summary="$(extract_metadata)"
+  if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
+    echo "PLAN ${input_file##*/}: ${photo_summary}"
+    ps_ok
+  elif write_comment; then
+    ps_ok
+  else
+    ps_fail
+  fi
+done
+ps_exit_status

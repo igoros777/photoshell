@@ -79,3 +79,49 @@ def test_gopro_without_key_does_not_call_api(tmp_path):
                            "REAL_EXIFTOOL": shutil.which("exiftool")}, timeout=30)
     assert not log.exists()
     assert "geocoding failed" not in proc.stdout
+
+
+# ---- Phase 0.5: folder argument, -n, shared cached geocoding ----
+
+def test_geo_rename_folder_argument_and_n_alias(tmp_path):
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "DSCF0001.jpg", dict({"DateTimeOriginal": "2024:04:30 07:00:00",
+                                            "Model": "X-T3"}, **GPS))
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "curl", CURL_OK)
+    env = {"GEOCODIO_API_KEY": "k", "CURL_REPLY": REPLY, "CURL_LOG": str(tmp_path / "curl.log")}
+    proc = run_script("geo_rename_photos.sh", [photos, "-n"], cwd=tmp_path, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PLAN" in proc.stdout and "lewes" in proc.stdout
+    assert sorted(p.name for p in photos.iterdir()) == ["DSCF0001.jpg"]
+
+
+def _gopro_setup(tmp_path, key):
+    import shutil
+    clip = tmp_path / "GH010137.MP4"
+    clip.write_bytes(b"not really a video")
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "curl", CURL_OK)
+    write_stub(bin_dir, "exiftool",
+               'echo "$*" >> "$EXIF_LOG"\n'
+               'for a in "$@"; do [[ "$a" == -p ]] && { echo "38.77,-75.14"; exit 0; }; done\n'
+               'exec "$REAL_EXIFTOOL" "$@"')
+    env = {"GEOCODIO_API_KEY": key, "CURL_REPLY": REPLY, "CURL_LOG": str(tmp_path / "curl.log"),
+           "EXIF_LOG": str(tmp_path / "exif.log"), "REAL_EXIFTOOL": shutil.which("exiftool")}
+    return bin_dir, env
+
+
+def test_gopro_dry_run_uses_testname(tmp_path):
+    bin_dir, env = _gopro_setup(tmp_path, "k")
+    proc = run_script("gopro_geo_rename.sh", [tmp_path, "-n"], cwd=tmp_path, stub_dir=bin_dir, env=env,
+                      timeout=30)
+    calls = (tmp_path / "exif.log").read_text()
+    assert "-testname<" in calls and "-filename<" not in calls, calls + proc.stdout + proc.stderr
+
+
+def test_gopro_placeholder_key_never_calls_api(tmp_path):
+    bin_dir, env = _gopro_setup(tmp_path, "Get your API key from https://www.geocod.io")
+    proc = run_script("gopro_geo_rename.sh", [tmp_path], cwd=tmp_path, stub_dir=bin_dir, env=env, timeout=30)
+    assert "Renaming ./GH010137.MP4" in proc.stdout, proc.stdout + proc.stderr
+    assert "-p" in (tmp_path / "exif.log").read_text()   # GPS was read, so a lookup was due
+    assert not (tmp_path / "curl.log").exists()

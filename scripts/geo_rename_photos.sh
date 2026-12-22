@@ -24,16 +24,14 @@
 # - monthly : YYYY/YYYY-MM
 # ----------------------------------------------------------------------------
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 # ----------------------------------------------------------------------------
 # CONFIGURATION
 # ----------------------------------------------------------------------------
 configure() {
-  v='v1.7'
-  apibase="https://api.geocod.io/${v}"
-  api_key="${GEOCODIO_API_KEY:-Get your API key from https://www.geocod.io}"
-
   DRY_RUN=0
+  TARGET_DIR=""
   STRUCTURE="none"
   OVERRIDE_LOCATION=""
 
@@ -49,11 +47,13 @@ configure() {
 
 usage() {
   cat <<'EOF'
-Usage: geo_rename_photos.sh [--dry-run] [--structure none|daily|monthly]
-                            [--location "City, State"]
+Usage: geo_rename_photos.sh [-n|--dry-run] [--structure none|daily|monthly]
+                            [--location "City, State"] [FOLDER]
+
+Renames the photos in FOLDER (default: the current folder).
 
 Options:
-  --dry-run                 Print planned changes only (no writes/moves)
+  -n, --dry-run             Print planned changes only (no writes/moves)
   --structure <value>       Optional folder structure:
                             none (default)  -> keep files in current folder
                             daily           -> YYYY/YYYY-MM-DD
@@ -61,6 +61,8 @@ Options:
   --location <name>         Fallback location for photos without GPS
                             (used instead of "mystery_town")
   -h, --help                Show this help
+
+Exit status: 0 ok, 1 usage error, 3 some files could not be geocoded.
 
 Environment:
   GEOCODIO_API_KEY          geocod.io API key (recommended)
@@ -84,7 +86,7 @@ check_requirements() {
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "${1}" in
-      --dry-run)
+      -n|--dry-run)
         DRY_RUN=1
         shift
         ;;
@@ -125,13 +127,24 @@ parse_args() {
         usage
         exit 0
         ;;
-      *)
+      -*)
         echo "Error: unknown argument '${1}'" >&2
         usage
         exit 1
         ;;
+      *)
+        if [[ -n "${TARGET_DIR}" ]]; then
+          echo "Error: only one folder argument is supported" >&2
+          exit 1
+        fi
+        TARGET_DIR="${1}"
+        shift
+        ;;
     esac
   done
+  if [[ -n "${TARGET_DIR}" ]]; then
+    cd -- "${TARGET_DIR}" 2>/dev/null || { echo "Error: folder not found: ${TARGET_DIR}" >&2; exit 1; }
+  fi
 }
 
 build_find_expr() {
@@ -166,60 +179,21 @@ sanitize_model() {
     sed -e 's/[- ]//g' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g' -e 's/^_//' -e 's/_$//'
 }
 
-# Print the sanitized address for "lat,lon" (empty if the API has none).
-# Returns 2 when the request itself failed (network, TLS, HTTP error), so
-# callers can tell "no address here" from "could not ask".
-query_location() {
-  local coordinates="${1}"
-  local response raw_location
-  if ! response="$(curl -sS --fail --max-time 15 \
-      "${apibase}/reverse?q=${coordinates}&api_key=${api_key}&limit=1")"; then
-    return 2
-  fi
-  raw_location="$(printf '%s' "${response}" | jq -r '.results[0].formatted_address // empty' 2>/dev/null)" || raw_location=""
-  sanitize_location "${raw_location}"
-}
-
+# Print the location part of the new name for "lat,lon" (sanitized).
+# Returns 2 when the Geocod.io request failed, so the caller can leave the
+# file alone instead of naming it after an invented place. No GPS, no key
+# or no address: the --location override, else "mystery_town".
 resolve_location() {
-  local coordinates="${1}"
-
-  # No GPS coordinates — use override or fallback
-  if [[ -z "${coordinates}" ]]; then
-    if [[ -n "${OVERRIDE_LOCATION}" ]]; then
-      sanitize_location "${OVERRIDE_LOCATION}"
-    else
-      echo "mystery_town"
+  local coordinates="${1}" address rc=0
+  if [[ -n "${coordinates}" ]]; then
+    address="$(ps_geocode_reverse "${coordinates%%,*}" "${coordinates#*,}")" || rc=$?
+    [[ ${rc} -eq 2 ]] && return 2
+    if [[ ${rc} -eq 0 && -n "${address}" ]]; then
+      sanitize_location "${address}"
+      return 0
     fi
-    return
   fi
-
-  if [[ "${api_key}" == "Get your API key from https://www.geocod.io" ]]; then
-    if [[ -n "${OVERRIDE_LOCATION}" ]]; then
-      sanitize_location "${OVERRIDE_LOCATION}"
-    else
-      echo "mystery_town"
-    fi
-    return
-  fi
-
-  local location rc=0
-  location="$(query_location "${coordinates}")" || rc=$?
-  [[ ${rc} -eq 2 ]] && return 2
-  if [[ -n "${location}" ]]; then
-    echo "${location}"
-    return
-  fi
-
-  local lat lon
-  lat="$(echo "${coordinates}" | awk -F, '{print $1}' | sed 's/[0-9]$//')"
-  lon="$(echo "${coordinates}" | awk -F, '{print $2}' | sed 's/[0-9]$//')"
-  coordinates="${lat},${lon}"
-
-  location="$(query_location "${coordinates}")" || rc=$?
-  [[ ${rc} -eq 2 ]] && return 2
-  if [[ -n "${location}" ]]; then
-    echo "${location}"
-  elif [[ -n "${OVERRIDE_LOCATION}" ]]; then
+  if [[ -n "${OVERRIDE_LOCATION}" ]]; then
     sanitize_location "${OVERRIDE_LOCATION}"
   else
     echo "mystery_town"

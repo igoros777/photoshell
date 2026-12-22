@@ -81,3 +81,78 @@ def test_summary_location_flag_without_value(tmp_path):
     except subprocess.TimeoutExpired:
         pytest.fail("--location without a value loops forever")
     assert proc.returncode == 1
+
+
+# ---- Phase 0.5: folders, lists, dry run, shared cached geocoding, progress ----
+
+def _summary_env(tmp_path, key=""):
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "curl", CURL_STUB)
+    env = {"TZ": "America/New_York", "GEOCODIO_API_KEY": key, "CURL_LOG": str(tmp_path / "curl.log"),
+           "CURL_REPLY": LEWES_REPLY}
+    return bin_dir, env
+
+
+def test_summary_processes_folder(tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"Model": "X-T3"})
+    b = make_jpeg(photos / "b.jpg", {"Model": "X-T3"})
+    bin_dir, env = _summary_env(tmp_path)
+    proc = run_script("extract_photo_summary.sh", [], cwd=photos, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(a, "ImageDescription").startswith("X-T3 |")
+    assert read_tag(b, "ImageDescription").startswith("X-T3 |")
+
+
+def test_summary_files_from(tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"Model": "X-T3"})
+    b = make_jpeg(photos / "b.jpg", {"Model": "X-T3"})
+    (photos / "pick.txt").write_text("b.jpg\n")
+    bin_dir, env = _summary_env(tmp_path)
+    proc = run_script("extract_photo_summary.sh", ["--files-from", photos / "pick.txt"], cwd=photos,
+                      stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(b, "ImageDescription").startswith("X-T3 |")
+    assert read_tag(a, "ImageDescription") == ""
+
+
+def test_summary_dry_run_no_write(tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"Model": "X-T3"})
+    bin_dir, env = _summary_env(tmp_path)
+    proc = run_script("extract_photo_summary.sh", ["-n", photos], cwd=tmp_path, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PLAN a.jpg: X-T3 |" in proc.stdout
+    assert read_tag(a, "ImageDescription") == ""
+
+
+def test_summary_geocode_cache_shared_across_photos(tmp_path):
+    photos = tmp_path / "photos"
+    for name in ("a.jpg", "b.jpg"):
+        make_jpeg(photos / name, dict(GPS))
+    bin_dir, env = _summary_env(tmp_path, key="k")
+    proc = run_script("extract_photo_summary.sh", [photos], cwd=tmp_path, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len((tmp_path / "curl.log").read_text().splitlines()) == 1
+
+
+def test_summary_progress_lines(tmp_path):
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg")
+    make_jpeg(photos / "b.jpg")
+    bin_dir, env = _summary_env(tmp_path)
+    env["PHOTOSHELL_PROGRESS"] = "1"
+    proc = run_script("extract_photo_summary.sh", [photos], cwd=tmp_path, stub_dir=bin_dir, env=env)
+    assert [l for l in proc.stdout.splitlines() if l.startswith("@@progress")] == [
+        '@@progress {"i":1,"n":2,"file":"a.jpg"}', '@@progress {"i":2,"n":2,"file":"b.jpg"}']
+
+
+def test_summary_missing_file_argument_exit_3(tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"Model": "X-T3"})
+    bin_dir, env = _summary_env(tmp_path)
+    proc = run_script("extract_photo_summary.sh", [a, photos / "nope.jpg"], cwd=photos,
+                      stub_dir=bin_dir, env=env)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert read_tag(a, "ImageDescription").startswith("X-T3 |")

@@ -26,10 +26,10 @@
 # Example:
 # 20220706-1128-000-190_s_park_st_lake_city_co_81235-31s-GH010135.MP4.mp4
 
-v='v1.7'
-apibase="https://api.geocod.io/${v}"
-api_key="${GEOCODIO_API_KEY:-Get your API key from https://www.geocod.io}"
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+
 OVERRIDE_LOCATION=""
+TARGET_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "${1}" in
@@ -42,34 +42,42 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: ${0} [--location \"City, State\"]"
+      echo "Usage: ${0##*/} [-n|--dry-run] [--location \"City, State\"] [FOLDER]"
+      echo ""
+      echo "Renames the GoPro .mp4 clips in FOLDER (default: the current folder)."
       echo ""
       echo "Options:"
+      echo "  -n, --dry-run      Show the new names without renaming"
       echo "  --location <name>  Fallback location for clips without GPS"
       echo "                     (used instead of \"mystery_town\")"
+      echo ""
+      echo "Exit status: 0 ok, 1 usage error, 3 some clips could not be geocoded."
       exit 0
       ;;
+    -*)
+      if ps_take_common_flag "dry_run" "$@"; then
+        shift "${PS_SHIFT}"
+      else
+        echo "Error: unknown argument '${1}'" >&2
+        exit 1
+      fi
+      ;;
     *)
-      echo "Error: unknown argument '${1}'" >&2
-      exit 1
+      if [[ -n "${TARGET_DIR}" ]]; then
+        echo "Error: only one folder argument is supported" >&2
+        exit 1
+      fi
+      TARGET_DIR="${1}"
+      shift
       ;;
   esac
 done
+if [[ -n "${TARGET_DIR}" ]]; then
+  cd -- "${TARGET_DIR}" 2>/dev/null || { echo "Error: folder not found: ${TARGET_DIR}" >&2; exit 1; }
+fi
 
 sanitize_location() {
   echo "${1}" | sed -e 's/\(.*\)/\L\1/' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g' -e 's/^_//' -e 's/_$//'
-}
-
-# Print the sanitized address for "lat,lon" (empty if the API has none).
-# Returns 2 when the request itself failed (network, TLS, HTTP error).
-geo_lookup() {
-  local response
-  if ! response="$(curl -sS --fail --max-time 15 \
-      "${apibase}/reverse?q=${1}&api_key=${api_key}&limit=1")"; then
-    return 2
-  fi
-  printf '%s' "${response}" | jq -r '.results[0].formatted_address // empty' 2>/dev/null | \
-    sed -e 's/\(.*\)/\L\1/' -e 's/[^A-Za-z0-9._-]/_/g' -e 's/__/_/g'
 }
 
 FAILED=0
@@ -80,42 +88,20 @@ convert_function() {
 
   coordinates="$(exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${1}" 2>/dev/null)"
 
-  # If GPS is missing, use the override location directly
-  if [ -z "${coordinates}" ] || [ "${coordinates}" = "," ]; then
-    if [ -n "${OVERRIDE_LOCATION}" ]; then
-      location="$(sanitize_location "${OVERRIDE_LOCATION}")"
-    else
-      location="mystery_town"
-    fi
-  else
-    if [[ -z "${GEOCODIO_API_KEY:-}" || "${api_key}" == *"geocod.io"* ]]; then
-      # No API key: same fallback as clips without GPS
-      location=""
-    elif ! location="$(geo_lookup "${coordinates}")"; then
+  # No GPS, no API key or no address: the --location override, else
+  # mystery_town. A failed request leaves the clip alone.
+  local fallback="mystery_town" address rc=0
+  [ -n "${OVERRIDE_LOCATION}" ] && fallback="$(sanitize_location "${OVERRIDE_LOCATION}")"
+  location="${fallback}"
+  if [ -n "${coordinates}" ] && [ "${coordinates}" != "," ]; then
+    address="$(ps_geocode_reverse "${coordinates%%,*}" "${coordinates#*,}")" || rc=$?
+    if [ "${rc}" -eq 2 ]; then
       echo "FAIL ${orig_name}: geocoding failed (network or API error); not renamed"
       FAILED=$((FAILED + 1))
       return
     fi
-
-    if [ -z "${location}" ] && [ -n "${GEOCODIO_API_KEY:-}" ]
-    then
-      # Retry with one less decimal of precision
-      lat="$(echo "${coordinates}" | awk -F, '{print $1}' | sed 's/[0-9]$//')"
-      lon="$(echo "${coordinates}" | awk -F, '{print $2}' | sed 's/[0-9]$//')"
-      if ! location="$(geo_lookup "${lat},${lon}")"; then
-        echo "FAIL ${orig_name}: geocoding failed (network or API error); not renamed"
-        FAILED=$((FAILED + 1))
-        return
-      fi
-    fi
-
-    if [ -z "${location}" ]
-    then
-      if [ -n "${OVERRIDE_LOCATION}" ]; then
-        location="$(sanitize_location "${OVERRIDE_LOCATION}")"
-      else
-        location="mystery_town"
-      fi
+    if [ "${rc}" -eq 0 ] && [ -n "${address}" ]; then
+      location="$(sanitize_location "${address}")"
     fi
   fi
 
@@ -125,12 +111,21 @@ convert_function() {
   duration="$(date -d "1970-01-01 ${dt}Z" +%s)s"
   if [ -z "${duration}" ]; then duration=0s; fi
 
-  exiftool '-filename<${CreateDate}.%le' -d "%Y%m%d-%H%M%%-03.c-${location}-${duration}-${orig_name}" "${1}" 2>/dev/null
+  # -testname prints the new name without renaming (dry run)
+  local name_tag="-filename"
+  [ "${PS_DRY_RUN}" -eq 1 ] && name_tag="-testname"
+  exiftool "${name_tag}"'<${CreateDate}.%le' -d "%Y%m%d-%H%M%%-03.c-${location}-${duration}-${orig_name}" "${1}" 2>/dev/null
 }
 export -f convert_function
 
-# Use process substitution instead of pipe to avoid subshell variable scoping issues
-while IFS= read -r -d '' i; do convert_function "${i}"; done < <(find . -mindepth 1 -maxdepth 1 -type f -iname "*.mp4" -print0)
+[ "${PS_DRY_RUN}" -eq 1 ] && echo "Dry run: showing new names, nothing is renamed"
+mapfile -d '' -t CLIPS < <(find . -mindepth 1 -maxdepth 1 -type f -iname "*.mp4" -print0 | LC_ALL=C sort -z)
+idx=0
+for clip in "${CLIPS[@]}"; do
+  idx=$((idx + 1))
+  ps_progress "${idx}" "${#CLIPS[@]}" "${clip}"
+  convert_function "${clip}"
+done
 
 if [ "${FAILED}" -gt 0 ]; then
   echo "Done with ${FAILED} clip(s) not renamed (geocoding failed)."
