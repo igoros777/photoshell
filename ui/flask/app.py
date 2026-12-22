@@ -3718,6 +3718,8 @@ def _preview_folder(job_id, folder, data, sections, rows):
         section = {"folder": folder, "step": step["label"], "note": None, "rows_total": 0}
         if step["key"] == "enable_metadata_consistency" and "--fix" in step["cmd"]:
             section["note"] = "not previewed: needs the model"
+        elif not step["writes"] and step["key"] in WRITE_STEP_KEYS:
+            section["note"] = "its own Dry run option is on, so it changes nothing"
         elif not step["writes"]:
             section["note"] = "doesn't change photos"
         else:

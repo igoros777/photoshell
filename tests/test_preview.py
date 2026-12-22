@@ -172,3 +172,12 @@ def test_apply_project_per_subfolder_lists(client, tmp_path):
     assert job["status"] == "done", app_module.job_manager.log_text(job["id"])
     assert [read_tag(p, "EXIF:Artist") for p in (a1, a2, b1)] == ["", "", "Jane"]
     assert [f["status"] for f in job["folders"]] == ["done", "skipped"]
+
+
+def test_preview_notes_step_with_its_own_dry_run_on(client, tmp_path):
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg", {"IPTC:Caption-Abstract": "old text"})
+    data = _preview(client, {"photo_dir": str(photos), "enable_metadata_replace": True, "mr_search": "old",
+                             "mr_replace": "new", "mr_dry_run": True})
+    notes = {s["step"]: s["note"] for s in data["sections"]}
+    assert notes["Metadata Replace"] == "its own Dry run option is on, so it changes nothing"

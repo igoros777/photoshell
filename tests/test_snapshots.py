@@ -210,3 +210,18 @@ def test_changes_file_round_trip(tmp_path):
     path = tmp_path / "changes.json.gz"
     snapshots.write_changes(str(path), changes)
     assert snapshots.read_changes(str(path)) == changes
+
+
+def test_undo_keeps_fields_exiftool_drops_with_a_record(tmp_path):
+    # A photo whose IPTC application record holds only its version number:
+    # deleting the field a run added empties the record, and exiftool then
+    # drops the version too. Undo must put it back.
+    jpg = make_jpeg(tmp_path / "a.jpg")
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:ApplicationRecordVersion=0", str(jpg)],
+                   check=True)
+    original = _snap([jpg])
+    assert original[str(jpg)].get("IPTC:ApplicationRecordVersion") == 0
+    _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"IPTC:Credit": "X"}))
+    result = snapshots.undo_changes(changes)
+    assert result["skipped"] == []
+    assert _snap([jpg]) == original

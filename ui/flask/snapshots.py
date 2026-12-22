@@ -231,6 +231,17 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
             error = _write_tags(current, values, deletions)
             if error:
                 skip(current, "tags", "write failed: %s" % error)
-            else:
-                result["restored_tags"] += len(values) + len(deletions)
+                continue
+            result["restored_tags"] += len(values) + len(deletions)
+            if deletions:
+                # Deleting a record's last field makes exiftool drop the whole
+                # record, bookkeeping fields included (e.g. an IPTC record that
+                # held only ApplicationRecordVersion). Put back any field the
+                # run never touched that this write removed.
+                after_write = snapshot([current])[0].get(current, {})
+                lost = {t: v for t, v in now.items() if t not in entry["tags"] and t not in after_write}
+                if lost:
+                    error = _write_tags(current, lost, [])
+                    if error:
+                        skip(current, "tags", "could not restore %s: %s" % (", ".join(sorted(lost)), error))
     return result
