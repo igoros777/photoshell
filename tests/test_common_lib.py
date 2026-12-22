@@ -246,3 +246,108 @@ def test_lib_files_from_trims_whitespace(tmp_path):
     out = tmp_path / "list.txt"
     proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg", 0, listing))
     assert out.read_text().splitlines() == [str(b)], proc.stderr
+
+
+# ---- Phase 1, Task 1: @@plan / @@rename helpers, list and geocode fixes ----
+
+import time  # noqa: E402
+
+PROG = {"PHOTOSHELL_PROGRESS": "1"}
+
+
+def _at_lines(stdout, kind):
+    prefix = "@@%s " % kind
+    return [json.loads(line[len(prefix):]) for line in stdout.splitlines() if line.startswith(prefix)]
+
+
+def test_lib_plan_and_rename_lines(tmp_path):
+    body = ('ps_plan "a b.jpg" IPTC:Caption-Abstract \'x "y"\'\n'
+            'ps_plan_delete "a b.jpg" EXIF:Artist\n'
+            'ps_plan_ai sub/c.jpg IPTC:Headline\n'
+            'ps_plan_note c.jpg "metadata copied from C.NEF"\n'
+            'ps_renamed old.jpg new.jpg\n')
+    (tmp_path / "sub").mkdir()
+    proc = run_probe(tmp_path, body, env=PROG)
+    assert proc.returncode == 0, proc.stderr
+    d = str(tmp_path)
+    assert _at_lines(proc.stdout, "plan") == [
+        {"file": d + "/a b.jpg", "tag": "IPTC:Caption-Abstract", "new": 'x "y"'},
+        {"file": d + "/a b.jpg", "tag": "EXIF:Artist", "new": None},
+        {"file": d + "/sub/c.jpg", "tag": "IPTC:Headline", "new": None, "ai": True},
+        {"file": d + "/c.jpg", "tag": "*", "new": None, "note": "metadata copied from C.NEF"},
+    ]
+    assert _at_lines(proc.stdout, "rename") == [{"from": d + "/old.jpg", "to": d + "/new.jpg"}]
+    quiet = run_probe(tmp_path, body)
+    assert quiet.returncode == 0 and quiet.stdout == ""
+
+
+def test_lib_json_str_round_trips_control_chars(tmp_path):
+    value = 'tab\there\nnew "q" \\ é\x01'
+    proc = run_probe(tmp_path, '_ps_json_str "$1"', args=(value,))
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == value
+
+
+def test_lib_files_from_strips_bom_and_dedupes(tmp_path):
+    photos = tmp_path / "photos"
+    a = _touch(photos / "a.jpg")
+    listing = photos / "pick.txt"
+    listing.write_bytes("\ufeffa.jpg\na.jpg\n%s\n".encode("utf-8") % str(a).encode())
+    out = tmp_path / "list.txt"
+    proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg", 0, listing))
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_text().splitlines() == [str(a)]
+    assert "FOUND=1 FAILED=0 SKIPPED=0" in proc.stdout
+
+
+@pytest.mark.parametrize("value", [",", " , "])
+def test_lib_rejects_blank_types(tmp_path, value):
+    proc = run_probe(tmp_path, 'ps_take_common_flag "types" -t "$1"; echo "TYPES=$PS_TYPES"', args=(value,))
+    assert proc.returncode == 1
+    assert "needs at least one file type" in proc.stderr
+
+
+def test_geocode_reverse_rejects_non_numeric(tmp_path):
+    for lat, lon in (("", ""), ("38.7", "abc"), ("1e5", "2")):
+        proc = run_probe(tmp_path, REVERSE, env=geo_env(tmp_path), args=(lat, lon))
+        assert "rc=1 out=" in proc.stdout, (lat, lon, proc.stdout, proc.stderr)
+    assert curl_calls(tmp_path) == []
+    assert not (tmp_path / "cache" / "geocode-reverse.tsv").exists()
+
+
+@needs_tools("jq")
+def test_geocode_none_entry_expires(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    old = int(time.time()) - 181 * 86400
+    very_old = int(time.time()) - 400 * 86400
+    (cache / "geocode-reverse.tsv").write_text(
+        "0.5000,-30.5000\t\t%d\n38.7700,-75.1400\tLewes, DE 19958\t%d\n" % (old, very_old))
+    env = geo_env(tmp_path, reply=NOTHING)
+    assert "rc=0 out=Lewes, DE 19958" in run_probe(tmp_path, REVERSE, env=env, args=("38.77", "-75.14")).stdout
+    assert curl_calls(tmp_path) == []
+    assert "rc=1 out=" in run_probe(tmp_path, REVERSE, env=env, args=("0.5", "-30.5")).stdout
+    assert len(curl_calls(tmp_path)) >= 1
+    # A fresh "none" entry is honoured again
+    n = len(curl_calls(tmp_path))
+    assert "rc=1 out=" in run_probe(tmp_path, REVERSE, env=env, args=("0.5", "-30.5")).stdout
+    assert len(curl_calls(tmp_path)) == n
+
+
+@needs_tools("jq")
+def test_geocode_old_format_found_entry_still_used(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "geocode-reverse.tsv").write_text("38.7700,-75.1400\tLewes, DE 19958\n")
+    proc = run_probe(tmp_path, REVERSE, env=geo_env(tmp_path, reply=NOTHING), args=("38.77", "-75.14"))
+    assert "rc=0 out=Lewes, DE 19958" in proc.stdout
+    assert curl_calls(tmp_path) == []
+
+
+def test_geocode_forward_backslash_query_hits_cache(tmp_path):
+    body = 'rc=0; out="$(ps_geocode_forward "$1")" || rc=$?; echo "rc=$rc out=$out"'
+    env = geo_env(tmp_path, reply=VINEYARD)
+    for _ in range(2):
+        proc = run_probe(tmp_path, body, env=env, args=(r"Oak Bluffs\Vineyard",))
+        assert "rc=0 out=41.39 -70.61 place" in proc.stdout, proc.stderr
+    assert len(curl_calls(tmp_path)) == 1

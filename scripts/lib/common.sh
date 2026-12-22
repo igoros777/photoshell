@@ -105,6 +105,8 @@ ps_take_common_flag() {
         ps_die "${flag} requires a value"
       fi
       if [[ "${name}" == "types" ]]; then
+        local wanted="${3//[[:space:],]/}"
+        [[ -n "${wanted}" ]] || ps_die "${flag} needs at least one file type"
         PS_TYPES="$3"
       else
         PS_FILES_FROM="$3"
@@ -143,9 +145,11 @@ ps_discover_files() {
   if [[ -n "${list}" ]]; then
     [[ -f "${list}" ]] || ps_die "file list not found: ${list}"
     local list_dir entry path
+    local -A seen=()
     list_dir="$(cd "$(dirname "${list}")" && pwd)"
     while IFS= read -r entry || [[ -n "${entry}" ]]; do
       entry="${entry%$'\r'}"
+      entry="${entry#$'\xef\xbb\xbf'}"             # UTF-8 byte-order mark (Windows editors)
       entry="${entry#"${entry%%[![:space:]]*}"}"   # trim leading whitespace
       entry="${entry%"${entry##*[![:space:]]}"}"   # trim trailing whitespace
       [[ -z "${entry}" || "${entry}" == \#* ]] && continue
@@ -153,8 +157,11 @@ ps_discover_files() {
         path="${entry}"
       else
         # Absolute paths keep names such as "-n.jpg" from reading as options
-        path="${list_dir}/${entry}"
+        path="${list_dir}/${entry#./}"
       fi
+      path="${path//\/.\//\/}"
+      [[ -n "${seen[${path}]:-}" ]] && continue
+      seen["${path}"]=1
       if [[ ! -f "${path}" ]]; then
         ps_warn "listed file not found: ${entry}"
         ps_fail
@@ -207,13 +214,87 @@ ps_exit_status() {
   exit 0
 }
 
+# Prints S as a JSON string literal (quotes included); json.loads gives S back.
+_ps_json_str() {
+  local s="$1" out="" c i
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  if [[ "${s}" == *[[:cntrl:]]* ]]; then
+    # Rare: any other control character becomes \u00XX (byte-wise, C locale)
+    local LC_ALL=C
+    for ((i = 0; i < ${#s}; i++)); do
+      c="${s:i:1}"
+      [[ "${c}" == [[:cntrl:]] ]] && printf -v c '\\u%04x' "'${c}"
+      out+="${c}"
+    done
+    s="${out}"
+  fi
+  printf '"%s"' "${s}"
+}
+
+# Prints PATH made absolute (symlinks are not resolved; PATH need not exist).
+ps_abspath() {
+  local p="$1" dir
+  if [[ "${p}" == /* ]]; then
+    printf '%s' "${p}"
+    return 0
+  fi
+  dir="$(dirname -- "${p}")"
+  if [[ -d "${dir}" ]]; then
+    printf '%s/%s' "$(CDPATH='' cd -- "${dir}" && pwd)" "$(basename -- "${p}")"
+  else
+    printf '%s/%s' "${PWD}" "${p#./}"
+  fi
+}
+
+_ps_machine_lines() { [[ "${PHOTOSHELL_PROGRESS:-}" == "1" ]]; }
+
 ps_progress() {
-  [[ "${PHOTOSHELL_PROGRESS:-}" == "1" ]] || return 0
-  local name="${3##*/}"
-  name="${name//\\/\\\\}"
-  name="${name//\"/\\\"}"
-  name="${name//[[:cntrl:]]/ }"
-  printf '@@progress {"i":%d,"n":%d,"file":"%s"}\n' "$1" "$2" "${name}"
+  _ps_machine_lines || return 0
+  printf '@@progress {"i":%d,"n":%d,"file":%s}\n' "$1" "$2" "$(_ps_json_str "${3##*/}")"
+}
+
+# ---------------------------------------------------------------------------
+# Preview and undo support (printed only when PHOTOSHELL_PROGRESS=1)
+#   ps_plan FILE TAG VALUE      a dry run would write TAG=VALUE to FILE
+#   ps_plan_delete FILE TAG     ... would delete TAG
+#   ps_plan_ai FILE TAG         ... would write a model-generated TAG
+#   ps_plan_note FILE NOTE      ... would change FILE as NOTE describes
+#   ps_renamed OLD NEW          OLD was (or, in a dry run, would be) renamed to NEW
+# TAG is the name the script writes with (e.g. IPTC:Caption-Abstract).
+# ---------------------------------------------------------------------------
+
+ps_plan() {
+  _ps_machine_lines || return 0
+  printf '@@plan {"file":%s,"tag":%s,"new":%s}\n' \
+    "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")" "$(_ps_json_str "$3")"
+}
+
+ps_plan_delete() {
+  _ps_machine_lines || return 0
+  printf '@@plan {"file":%s,"tag":%s,"new":null}\n' \
+    "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")"
+}
+
+ps_plan_ai() {
+  _ps_machine_lines || return 0
+  printf '@@plan {"file":%s,"tag":%s,"new":null,"ai":true}\n' \
+    "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")"
+}
+
+ps_plan_note() {
+  _ps_machine_lines || return 0
+  printf '@@plan {"file":%s,"tag":"*","new":null,"note":%s}\n' \
+    "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")"
+}
+
+ps_renamed() {
+  _ps_machine_lines || return 0
+  printf '@@rename {"from":%s,"to":%s}\n' \
+    "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$(ps_abspath "$2")")"
 }
 
 # ---------------------------------------------------------------------------
@@ -265,24 +346,39 @@ _ps_geocodio_key() {
 _ps_cache_enabled() { [[ "${PHOTOSHELL_GEOCODE_CACHE:-1}" != "0" ]]; }
 
 # Prints the cached value for KEY (possibly empty = "nothing there").
-# Only well-formed "key<TAB>value" lines count; the last match wins.
+# Lines are "key<TAB>value<TAB>epoch" (1.8.0 wrote "key<TAB>value"); the last
+# match wins. A found value never expires; a "nothing there" entry counts
+# for PS_CACHE_NONE_MAX_AGE seconds (180 days), and one without a time is
+# treated as expired. The key goes through ENVIRON so backslashes stay literal.
+PS_CACHE_NONE_MAX_AGE=$((180 * 86400))
 _ps_cache_get() {
-  local file="$1" key="$2"
+  local file="$1" key="$2" now
   [[ -f "${file}" ]] || return 1
-  LC_ALL=C awk -F'\t' -v k="${key}" \
-    'NF == 2 && $1 == k { v = $2; found = 1 } END { if (!found) exit 1; printf "%s", v }' "${file}"
+  printf -v now '%(%s)T' -1
+  PS_CACHE_KEY="${key}" PS_NOW="${now}" PS_MAX_AGE="${PS_CACHE_NONE_MAX_AGE}" LC_ALL=C awk -F'\t' '
+    BEGIN { k = ENVIRON["PS_CACHE_KEY"]; now = ENVIRON["PS_NOW"] + 0; max = ENVIRON["PS_MAX_AGE"] + 0 }
+    (NF == 2 || NF == 3) && $1 == k {
+      if ($2 != "") { v = $2; found = 1 }
+      else if (NF == 3 && $3 ~ /^[0-9]+$/ && now - $3 <= max) { v = ""; found = 1 }
+      else { found = 0 }
+    }
+    END { if (!found) exit 1; printf "%s", v }' "${file}"
 }
 
 _ps_cache_put() {
-  local file="$1" key="$2" value="$3"
+  local file="$1" key="$2" value="$3" now
   value="${value//[$'\t\r\n']/ }"
+  printf -v now '%(%s)T' -1
   mkdir -p "$(dirname "${file}")" 2>/dev/null || return 0
-  printf '%s\t%s\n' "${key}" "${value}" >> "${file}" 2>/dev/null || true
+  printf '%s\t%s\t%s\n' "${key}" "${value}" "${now}" >> "${file}" 2>/dev/null || true
 }
 
 ps_geocode_reverse() {
   local lat="$1" lon="$2" api_key key response address query
   local cache="${PS_CACHE_DIR}/geocode-reverse.tsv"
+  local number='^-?[0-9]+([.][0-9]+)?$'
+  # Empty or non-numeric coordinates: nothing to look up (and nothing to cache)
+  [[ "${lat}" =~ ${number} && "${lon}" =~ ${number} ]] || return 1
   api_key="$(_ps_geocodio_key)" || return 3
   # ~11 m precision: nearby photos share one lookup
   key="$(LC_ALL=C printf '%.4f,%.4f' "${lat}" "${lon}" 2>/dev/null)" || return 1
