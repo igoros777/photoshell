@@ -244,3 +244,46 @@ def test_old_grid_code_moved_to_module():
     for name in ("function fetchPhotoThumbs", "function renderPhotoThumbGrid", "function initThumbObserver",
                  "function _applyThumbSummaries", "function enrichThumbsFromCatalog"):
         assert name not in js, name
+
+
+REMOVED_SEARCH_IDS = (
+    "tab-structured tab-text tab-catalog tab-ai-search search-recursive panel-structured btn-discover-fields "
+    "discover-status structured-fields exif-filter-list iptc-filter-list add-field-select btn-structured-search "
+    "btn-structured-cancel structured-search-status structured-results-header search-results panel-text "
+    "search-query search-fields search-media-types search-copy-to btn-search-browse-copy btn-search-validate-copy "
+    "search-copy-status search-fzf btn-search btn-search-cancel text-search-results panel-catalog "
+    "catalog-search-query btn-catalog-search btn-catalog-discover catalog-discover-status catalog-structured-fields "
+    "catalog-exif-filter-list catalog-iptc-filter-list catalog-add-field btn-catalog-structured-search "
+    "catalog-structured-status catalog-results catalog-results-header catalog-results-grid "
+    "catalog-results-pagination panel-ai-search ai-search-no-catalog ai-search-controls ai-search-query "
+    "btn-ai-search btn-ai-search-cancel ai-search-status ai-search-results ai-search-results-header "
+    "ai-search-results-grid ai-search-results-pagination search-log"
+).split()
+
+
+def test_old_search_panel_removed(client):
+    html = _index(client)
+    js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    tree = _tree(client)
+    still_there = [i for i in REMOVED_SEARCH_IDS if i in tree.ids]
+    assert still_there == []
+    assert 'class="search-panel"' not in html
+    dead = [i for i in REMOVED_SEARCH_IDS if 'getElementById("%s")' % i in js or "getElementById('%s')" % i in js]
+    assert dead == []
+
+
+def test_filterbar_and_moved_controls(client):
+    tree = _tree(client)
+    for element_id in ("ps-filterbar", "ps-query", "ps-query-chips", "ps-suggest", "ps-search-notes",
+                       "ps-ai-button", "ps-ai-menu", "ps-ai-run"):
+        assert _inside(tree, element_id, container_class="ps-canvas"), element_id
+    html = _index(client)
+    query = re.search(r'<input[^>]*id="ps-query"[^>]*>', html).group(0)
+    assert "aria-label=" in query and 'role="combobox"' in query
+    assert re.search(r'data-scope="folder"', html) and re.search(r'data-scope="library"', html)
+    # the AI options move into the menu; catalog management into settings
+    for element_id in ("ais-model-select", "ais-prompt-select", "ais-prompt-text"):
+        assert _inside(tree, element_id, container_id="ps-ai-menu"), element_id
+    for element_id in ("search-dir", "catalog-status", "btn-catalog-build", "btn-catalog-update",
+                       "btn-catalog-prune", "btn-catalog-remove", "catalog-log"):
+        assert _inside(tree, element_id, container_id="ps-settings"), element_id

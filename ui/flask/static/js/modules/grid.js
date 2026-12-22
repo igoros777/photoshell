@@ -105,6 +105,11 @@ export function initGrid({ store, legacy, doc = document }) {
   // ---- Fetching ----
 
   async function fetchPage(source, page, { badges = true, perPage = PER_PAGE } = {}) {
+    if (source.kind === "items") {           // a fixed list (AI search results)
+      const items = source.items.slice((page - 1) * perPage, page * perPage)
+        .map((it) => ({ ...it, id: it.path, folder: folderOf(it.path), label: it.folder }));
+      return { items, total: source.items.length, hasMore: page * perPage < source.items.length };
+    }
     if (source.kind === "folder") {
       const params = new URLSearchParams({ path: source.path, page: String(page), per_page: String(perPage),
                                            recursive: source.recursive ? "1" : "0", badges: badges ? "1" : "0" });
@@ -182,7 +187,9 @@ export function initGrid({ store, legacy, doc = document }) {
     if (state.all) return state.all;
     const source = state.source;
     let items = [];
-    if (source.kind === "query") {
+    if (source.kind === "items") {
+      items = source.items.map((it) => ({ ...it, id: it.path, folder: folderOf(it.path) }));
+    } else if (source.kind === "query") {
       const res = await fetch("/api/query", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...source.body, paths_only: true }),
@@ -212,7 +219,7 @@ export function initGrid({ store, legacy, doc = document }) {
     }
     countEl.textContent = source.kind === "folder"
       ? countLabel(state.total, source.recursive)
-      : `${formatCount(state.total)} match${state.total === 1 ? "" : "es"}`;
+      : `${formatCount(state.total)} match${state.total === 1 ? "" : "es"}${source.kind === "items" ? " (AI search)" : ""}`;
     levelToggle.hidden = source.kind !== "folder";
   }
 
@@ -253,7 +260,7 @@ export function initGrid({ store, legacy, doc = document }) {
     const start = state.items.length;
     state.items = state.items.concat(items);
     const frag = doc.createDocumentFragment();
-    const library = state.source && state.source.kind === "query" && state.source.library;
+    const library = state.source && state.source.kind !== "folder" && state.source.library;
     items.forEach((item, i) => {
       const index = start + i;
       const tile = doc.createElement("div");
@@ -438,8 +445,11 @@ export function initGrid({ store, legacy, doc = document }) {
     return n <= CONFIRM_OVER || window.confirm(`Clear the selection of ${formatCount(n)} photos?`);
   }
 
+  const hooks = { beforeOpenFolder: null, folderChanged: null };
+
   function openFolder(path) {
     if (!confirmLeave()) return;
+    if (hooks.beforeOpenFolder) hooks.beforeOpenFolder(path);
     legacy.openFolder(path);
   }
 
@@ -470,6 +480,8 @@ export function initGrid({ store, legacy, doc = document }) {
       legacy.showToast(`Cleared the selection of ${formatCount(selection.size())} photos`, "info");
     }
     blurScores.clear();
+    // an active search follows the new folder instead (filterbar.js)
+    if (hooks.folderChanged && hooks.folderChanged(path)) return;
     showFolder(path);
   });
 
@@ -485,6 +497,8 @@ export function initGrid({ store, legacy, doc = document }) {
     selection,
     confirmLeave,
     showQuery: (body, { library = false, onResult } = {}) => load({ kind: "query", body, library, onResult }),
+    showItems: (items, { library = false } = {}) => load({ kind: "items", items, library }),
+    hooks,
     showFolder,
     current: () => state.source,
     // The selected photos (all of them, also ones not loaded), in visible order

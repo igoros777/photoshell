@@ -7,6 +7,8 @@ import { initDrawer } from "./modules/drawer.js";
 import { initInspector } from "./modules/inspector.js";
 import { initPipeline } from "./modules/pipeline.js";
 import { initGrid } from "./modules/grid.js";
+import { initFilterbar } from "./modules/filterbar.js";
+import { initSettings } from "./modules/settings.js";
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -63,11 +65,15 @@ function initViewMemory(bridge) {
 
 legacy().then((bridge) => {
   initViewMemory(bridge);
+  const grid = initGrid({ store, legacy: bridge });
+  const settings = initSettings({ store, legacy: bridge });
   window.PS_UI = {
-    grid: initGrid({ store, legacy: bridge }),
+    grid,
+    settings,
+    filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
     pipeline: initPipeline({ legacy: bridge }),
     inspector: initInspector({ store, legacy: bridge }),
     drawer: initDrawer({ store, legacy: bridge }),
-    header: initHeader({ store, legacy: bridge }),
+    header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder
   };
 });

@@ -1229,6 +1229,64 @@
             <!-- populated by JS -->
         </div>
 
+        <!-- Search: this folder or the library, narrowed by folder names -->
+        <div class="ps-filterbar" id="ps-filterbar" role="search" aria-label="Search photos">
+            <div class="ps-scope" role="group" aria-label="Search in">
+                <button type="button" class="ps-scope-button" data-scope="folder" aria-pressed="true">This folder</button>
+                <button type="button" class="ps-scope-button" data-scope="library" aria-pressed="false">Library</button>
+            </div>
+            <div class="ps-query">
+                <i class="bi bi-search" aria-hidden="true"></i>
+                <input type="search" class="ps-query-input" id="ps-query" autocomplete="off" spellcheck="false"
+                       aria-label="Search photos" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                       aria-controls="ps-suggest"
+                       placeholder="Words, in:2025, in:&quot;Longwood Gardens&quot;, camera:X-T3, iso:&gt;3200, has:gps, !caption">
+                <button type="button" class="ps-icon-button ps-query-clear" id="ps-query-clear" aria-label="Clear the search" title="Clear the search" hidden>
+                    <i class="bi bi-x-lg" aria-hidden="true"></i>
+                </button>
+                <ul class="ps-suggest" id="ps-suggest" role="listbox" aria-label="Suggestions" hidden></ul>
+            </div>
+            <div class="ps-ai">
+                <button type="button" class="ps-icon-button ps-ai-button" id="ps-ai-button" aria-haspopup="true"
+                        aria-expanded="false" aria-controls="ps-ai-menu" aria-label="Search with AI" title="Search with AI (Ollama)">
+                    <i class="bi bi-stars" aria-hidden="true"></i>
+                </button>
+                <div class="ps-ai-menu" id="ps-ai-menu" role="dialog" aria-label="Search with AI" hidden>
+                    <p class="ps-ai-help">Describe what you're looking for in the search box; a local Ollama model turns it
+                        into keywords and searches the catalog (within the scope and folder limits).</p>
+                <!-- Prompt & model selectors -->
+                <div class="field-row mb-3">
+                    <div style="flex:2">
+                        <label class="form-label">Search mode</label>
+                        <select class="form-select prompt-select" id="ais-prompt-select" data-workflow="ai_search">
+                            <option value="1" selected>1 — (loading...)</option>
+                        </select>
+                    </div>
+                    <div style="flex:1">
+                        <label class="form-label">Model</label>
+                        <select class="form-select ollama-model-select" id="ais-model-select"></select>
+                    </div>
+                </div>
+
+                <!-- Prompt preview -->
+                <div class="mb-3" id="ais-prompt-preview-wrap" style="display:none">
+                    <textarea class="form-control prompt-text-area" id="ais-prompt-text" rows="3"
+                              style="font-size:11px;line-height:1.4" readonly></textarea>
+                </div>
+
+                    <div class="ps-ai-actions">
+                        <a href="#" class="ps-ai-toggle" id="ais-toggle-prompt">show prompt</a>
+                        <span class="ollama-model-status" aria-live="polite"></span>
+                        <button type="button" class="btn btn-primary-ps ps-ai-run" id="ps-ai-run">
+                            <i class="bi bi-stars" aria-hidden="true"></i> Search with AI
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="ps-query-chips" id="ps-query-chips" aria-label="Search terms"></div>
+        <div class="ps-search-notes" id="ps-search-notes" aria-live="polite"></div>
+
         <!-- Folder metadata stats -->
         <div id="folder-meta-stats" class="folder-meta-stats" style="display:none"></div>
 
@@ -1295,351 +1353,6 @@
         </div>
 
 
-        <!-- ================================================================== -->
-        <!-- Standalone Search EXIF / IPTC                                       -->
-        <!-- ================================================================== -->
-        <div class="search-panel">
-            <div class="search-panel-header">
-                <h5><i class="bi bi-search"></i> Search</h5>
-                <i class="bi bi-book step-docs-link search-docs-link" data-doc="search_exif_iptc" title="Full documentation"></i>
-                <!-- Tab navigation -->
-                <ul class="nav nav-tabs search-tabs" role="tablist">
-                    <li class="nav-item" role="presentation">
-                        <button class="nav-link active" id="tab-structured" data-bs-toggle="tab"
-                                data-bs-target="#panel-structured" type="button" role="tab"
-                                aria-controls="panel-structured" aria-selected="true">
-                            <i class="bi bi-funnel"></i> Structured
-                        </button>
-                    </li>
-                    <li class="nav-item" role="presentation">
-                        <button class="nav-link" id="tab-text" data-bs-toggle="tab"
-                                data-bs-target="#panel-text" type="button" role="tab"
-                                aria-controls="panel-text" aria-selected="false">
-                            <i class="bi bi-search"></i> Text Search
-                        </button>
-                    </li>
-                    <li class="nav-item" role="presentation">
-                        <button class="nav-link" id="tab-catalog" data-bs-toggle="tab"
-                                data-bs-target="#panel-catalog" type="button" role="tab"
-                                aria-controls="panel-catalog" aria-selected="false">
-                            <i class="bi bi-database"></i> Catalog
-                        </button>
-                    </li>
-                    <li class="nav-item" role="presentation">
-                        <button class="nav-link" id="tab-ai-search" data-bs-toggle="tab"
-                                data-bs-target="#panel-ai-search" type="button" role="tab"
-                                aria-controls="panel-ai-search" aria-selected="false">
-                            <i class="bi bi-stars"></i> AI Search
-                        </button>
-                    </li>
-                </ul>
-            </div>
-
-            <!-- Shared directory input (above tabs) -->
-            <div class="search-panel-body" style="border-bottom:1px solid var(--ps-border)">
-                <div class="field-row">
-                    <div style="flex:3">
-                        <label class="form-label">Directory</label>
-                        <div class="input-group">
-                            <input type="text" class="form-control" id="search-dir"
-                                   placeholder="Photo directory (uses workflow dir if empty)">
-                            <button class="btn btn-outline-secondary" type="button" id="btn-search-browse-dir"
-                                    title="Browse folders"><i class="bi bi-folder2-open"></i></button>
-                            <button class="btn btn-outline-secondary" type="button" id="btn-search-validate-dir"
-                                    title="Validate folder"><i class="bi bi-check-circle"></i></button>
-                        </div>
-                        <div id="search-dir-status" style="font-size:12px"></div>
-                    </div>
-                    <div class="d-flex align-items-end gap-3 pb-1">
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" id="search-recursive" checked>
-                            <label class="form-check-label" for="search-recursive">Recursive</label>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="tab-content">
-                <!-- Structured Search Tab -->
-                <div class="tab-pane fade show active" id="panel-structured" role="tabpanel">
-                    <div class="search-panel-body">
-                        <div class="d-flex align-items-center gap-2 mb-3">
-                            <button type="button" class="btn btn-sm btn-photoshell" id="btn-discover-fields">
-                                <i class="bi bi-lightning"></i> Discover Fields
-                            </button>
-                            <span id="discover-status" class="field-help"></span>
-                        </div>
-
-                        <div id="structured-fields" style="display:none">
-                            <!-- EXIF Fields section -->
-                            <div class="structured-field-section">
-                                <div class="structured-section-label">EXIF Fields</div>
-                                <div id="exif-filter-list"></div>
-                            </div>
-
-                            <!-- IPTC Fields section -->
-                            <div class="structured-field-section mt-2">
-                                <div class="structured-section-label">IPTC Fields</div>
-                                <div id="iptc-filter-list"></div>
-                            </div>
-
-                            <!-- Add field + Search -->
-                            <div class="d-flex gap-2 mt-3 align-items-center">
-                                <select class="form-select form-select-sm" id="add-field-select" style="max-width:200px">
-                                    <option value="">+ Add field...</option>
-                                </select>
-                                <button type="button" class="btn btn-sm btn-primary-ps" id="btn-structured-search" style="width:auto;padding:6px 20px">
-                                    <i class="bi bi-search"></i> Search
-                                </button>
-                                <button type="button" class="btn btn-sm btn-cancel" id="btn-structured-cancel" style="display:none;width:auto;padding:6px 16px">
-                                    <i class="bi bi-x-circle"></i> Cancel
-                                </button>
-                                <span id="structured-search-status" class="field-help"></span>
-                            </div>
-                        </div>
-
-                        <!-- Structured results count + grid -->
-                        <div id="structured-results-header" class="search-results-header" style="display:none"></div>
-                        <div id="search-results" style="display:none"></div>
-                    </div>
-                </div>
-
-                <!-- Text Search Tab -->
-                <div class="tab-pane fade" id="panel-text" role="tabpanel">
-                    <div class="search-panel-body">
-                        <div class="field-row">
-                            <div style="flex:2">
-                                <label class="form-label">Search Query</label>
-                                <input type="text" class="form-control" id="search-query" placeholder="e.g. sunset">
-                            </div>
-                            <div>
-                                <label class="form-label">Fields</label>
-                                <select class="form-select" id="search-fields">
-                                    <option value="">all</option>
-                                    <option value="exif">exif only</option>
-                                    <option value="iptc">iptc only</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label class="form-label">Media Types</label>
-                                <select class="form-select" id="search-media-types">
-                                    <option value="">all</option>
-                                    <option value="image">image</option>
-                                    <option value="raw">raw</option>
-                                    <option value="video">video</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="field-row mt-2">
-                            <div>
-                                <label class="form-label">Copy matches to (optional)</label>
-                                <div class="input-group">
-                                    <input type="text" class="form-control" id="search-copy-to"
-                                           placeholder="Directory path">
-                                    <button class="btn btn-outline-secondary" type="button" id="btn-search-browse-copy"
-                                            title="Browse folders"><i class="bi bi-folder2-open"></i></button>
-                                    <button class="btn btn-outline-secondary" type="button" id="btn-search-validate-copy"
-                                            title="Validate folder"><i class="bi bi-check-circle"></i></button>
-                                </div>
-                                <div id="search-copy-status" style="font-size:12px"></div>
-                            </div>
-                            <div class="d-flex align-items-end gap-3 pb-1">
-                                <div class="form-check">
-                                    <input class="form-check-input" type="checkbox" id="search-fzf">
-                                    <label class="form-check-label" for="search-fzf">Fuzzy matching</label>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="d-flex gap-2 mt-3">
-                            <button type="button" class="btn btn-photoshell" id="btn-search">
-                                <i class="bi bi-search"></i> Search
-                            </button>
-                            <button type="button" class="btn btn-cancel" id="btn-search-cancel" style="display:none">
-                                <i class="bi bi-x-circle"></i> Cancel
-                            </button>
-                        </div>
-                        <!-- Text search results -->
-                        <div id="text-search-results" style="display:none"></div>
-                    </div>
-                </div>
-
-                <!-- Catalog Tab -->
-                <div class="tab-pane fade" id="panel-catalog" role="tabpanel">
-                    <div class="search-panel-body">
-                        <!-- Catalog status -->
-                        <div id="catalog-status" class="mb-3" style="font-size:12px;color:var(--ps-text-muted)">
-                            Enter a directory above to check for an existing catalog.
-                        </div>
-
-                        <!-- Catalog management -->
-                        <div class="d-flex flex-wrap gap-2 mb-3">
-                            <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-build" title="Full scan — build or rebuild the catalog">
-                                <i class="bi bi-database-add"></i> Build
-                            </button>
-                            <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-update" title="Scan only new files">
-                                <i class="bi bi-arrow-repeat"></i> Update
-                            </button>
-                            <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-prune" title="Remove entries for deleted files">
-                                <i class="bi bi-scissors"></i> Prune
-                            </button>
-                            <button type="button" class="btn btn-sm" id="btn-catalog-remove" title="Delete the catalog database" style="color:var(--ps-danger)">
-                                <i class="bi bi-trash"></i> Remove
-                            </button>
-                        </div>
-
-                        <!-- Build options (collapsible) -->
-                        <details id="catalog-build-options" class="mb-3" style="font-size:12px">
-                            <summary style="cursor:pointer;color:var(--ps-text-muted);font-weight:600">Build Options</summary>
-                            <div class="mt-2" style="display:flex;flex-wrap:wrap;gap:8px">
-                                <div style="flex:1;min-width:140px">
-                                    <label class="form-label" style="font-size:11px">File Types</label>
-                                    <input type="text" class="form-control form-control-sm" id="catalog-file-types"
-                                           placeholder="jpg,cr3,nef,..." value="">
-                                </div>
-                                <div style="flex:1;min-width:100px">
-                                    <label class="form-label" style="font-size:11px">Max Depth</label>
-                                    <input type="number" class="form-control form-control-sm" id="catalog-depth"
-                                           placeholder="0 = unlimited" value="" min="0">
-                                </div>
-                                <div style="flex:1;min-width:140px">
-                                    <label class="form-label" style="font-size:11px">File Pattern</label>
-                                    <input type="text" class="form-control form-control-sm" id="catalog-file-pattern"
-                                           placeholder="e.g. DSC*.jpg">
-                                </div>
-                                <div style="flex:1;min-width:140px">
-                                    <label class="form-label" style="font-size:11px">Folder Pattern</label>
-                                    <input type="text" class="form-control form-control-sm" id="catalog-folder-pattern"
-                                           placeholder="e.g. 2025-*">
-                                </div>
-                            </div>
-                        </details>
-
-                        <!-- Build progress -->
-                        <div id="catalog-progress" style="display:none;margin-bottom:8px">
-                            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ps-text-muted);margin-bottom:4px">
-                                <span id="catalog-progress-text">Indexing...</span>
-                                <span id="catalog-progress-pct">0%</span>
-                            </div>
-                            <div style="height:4px;background:var(--ps-surface2);border-radius:2px;overflow:hidden">
-                                <div id="catalog-progress-bar" style="height:100%;background:var(--ps-accent);width:0%;transition:width 300ms ease"></div>
-                            </div>
-                        </div>
-                        <pre class="log-panel catalog-log" id="catalog-log" style="display:none;max-height:200px;min-height:0"></pre>
-
-                        <!-- Catalog search -->
-                        <div class="mt-3" style="border-top:1px solid var(--ps-border);padding-top:12px">
-                            <label class="form-label" style="font-size:11px;font-weight:600;text-transform:uppercase;color:var(--ps-text-muted)">Search Catalog</label>
-                            <!-- Quick search -->
-                            <div class="d-flex gap-2">
-                                <input type="text" class="form-control form-control-sm" id="catalog-search-query"
-                                       placeholder="Quick search across all fields...">
-                                <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-search" aria-label="Search the catalog">
-                                    <i class="bi bi-search"></i>
-                                </button>
-                            </div>
-
-                            <!-- Structured filters (same layout as Structured tab) -->
-                            <div class="mt-3" style="border-top:1px solid var(--ps-border);padding-top:12px">
-                                <div class="d-flex align-items-center gap-2 mb-3">
-                                    <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-discover">
-                                        <i class="bi bi-lightning"></i> Discover Fields
-                                    </button>
-                                    <span id="catalog-discover-status" class="field-help"></span>
-                                </div>
-
-                                <div id="catalog-structured-fields" style="display:none">
-                                    <div class="structured-field-section">
-                                        <div class="structured-section-label">EXIF Fields</div>
-                                        <div id="catalog-exif-filter-list"></div>
-                                    </div>
-
-                                    <div class="structured-field-section mt-2">
-                                        <div class="structured-section-label">IPTC Fields</div>
-                                        <div id="catalog-iptc-filter-list"></div>
-                                    </div>
-
-                                    <div class="d-flex gap-2 mt-3 align-items-center">
-                                        <select class="form-select form-select-sm" id="catalog-add-field" style="max-width:200px">
-                                            <option value="">+ Add field...</option>
-                                        </select>
-                                        <button type="button" class="btn btn-sm btn-primary-ps" id="btn-catalog-structured-search" style="width:auto;padding:6px 20px">
-                                            <i class="bi bi-search"></i> Search
-                                        </button>
-                                        <span id="catalog-structured-status" class="field-help"></span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Catalog search results -->
-                        <div id="catalog-results" style="display:none;margin-top:12px">
-                            <div id="catalog-results-header" style="font-size:11px;color:var(--ps-text-muted);margin-bottom:8px"></div>
-                            <div id="catalog-results-grid" class="search-results-grid"></div>
-                            <div id="catalog-results-pagination" class="d-flex justify-content-center gap-2 mt-2"></div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- AI Search tab panel -->
-                <div class="tab-pane fade" id="panel-ai-search" role="tabpanel">
-                    <div class="search-panel-body">
-                        <div id="ai-search-no-catalog" style="color:var(--ps-text-muted);font-size:12px;padding:8px 0">
-                            <i class="bi bi-info-circle"></i> Build a catalog first (Catalog tab) to enable AI search.
-                        </div>
-
-                        <div id="ai-search-controls" style="display:none">
-                            <!-- Query input -->
-                            <div class="mb-3">
-                                <label class="form-label">Describe what you're looking for</label>
-                                <textarea class="form-control" id="ai-search-query" rows="2"
-                                          placeholder="e.g. photos of children playing on a beach at sunset"></textarea>
-                            </div>
-
-                            <!-- Prompt & model selectors -->
-                            <div class="field-row mb-3">
-                                <div style="flex:2">
-                                    <label class="form-label">Search mode</label>
-                                    <select class="form-select prompt-select" id="ais-prompt-select" data-workflow="ai_search">
-                                        <option value="1" selected>1 — (loading...)</option>
-                                    </select>
-                                </div>
-                                <div style="flex:1">
-                                    <label class="form-label">Model</label>
-                                    <select class="form-select ollama-model-select" id="ais-model-select"></select>
-                                </div>
-                            </div>
-
-                            <!-- Prompt preview -->
-                            <div class="mb-3" id="ais-prompt-preview-wrap" style="display:none">
-                                <textarea class="form-control prompt-text-area" id="ais-prompt-text" rows="3"
-                                          style="font-size:11px;line-height:1.4" readonly></textarea>
-                            </div>
-
-                            <!-- Search / cancel -->
-                            <div class="d-flex gap-2 align-items-center">
-                                <button type="button" class="btn btn-sm btn-primary-ps" id="btn-ai-search" style="padding:6px 20px">
-                                    <i class="bi bi-stars"></i> Search
-                                </button>
-                                <button type="button" class="btn btn-sm btn-cancel" id="btn-ai-search-cancel" style="display:none;padding:6px 16px">
-                                    <i class="bi bi-x-circle"></i> Cancel
-                                </button>
-                                <span id="ai-search-status" class="field-help"></span>
-                                <a href="#" id="ais-toggle-prompt" style="font-size:11px;color:var(--ps-text-dim);margin-left:auto">show prompt</a>
-                            </div>
-                        </div>
-
-                        <!-- AI search results -->
-                        <div id="ai-search-results" style="display:none;margin-top:12px">
-                            <div id="ai-search-results-header" style="font-size:11px;color:var(--ps-text-muted);margin-bottom:8px"></div>
-                            <div id="ai-search-results-grid" class="search-results-grid"></div>
-                            <div id="ai-search-results-pagination" class="d-flex justify-content-center gap-2 mt-2"></div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <pre class="log-panel search-log" id="search-log" style="display:none"></pre>
-        </div>
 
     </main>
 
@@ -1742,6 +1455,95 @@
         </div>
     </section>
 </div>
+
+<!-- Settings: the library folder and its catalog -->
+<dialog class="ps-dialog" id="ps-settings" aria-labelledby="ps-settings-title">
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-settings-title"><i class="bi bi-gear" aria-hidden="true"></i> Settings</h2>
+        <button type="button" class="ps-icon-button" id="ps-settings-close" aria-label="Close settings" title="Close">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </div>
+    <section class="ps-dialog-section" aria-labelledby="ps-library-title">
+        <h3 class="ps-dialog-subtitle" id="ps-library-title">Library</h3>
+        <p class="ps-dialog-help">The folder that holds all your shoots. Its catalog lets "Library" search across them.</p>
+        <label class="form-label" for="search-dir">Library folder</label>
+        <div class="input-group input-group-sm">
+            <input type="text" class="form-control" id="search-dir" placeholder="/path/to/Photos" autocomplete="off">
+            <button class="btn btn-outline-secondary" type="button" id="btn-search-browse-dir"
+                    title="Browse folders" aria-label="Browse folders"><i class="bi bi-folder2-open" aria-hidden="true"></i></button>
+            <button class="btn btn-outline-secondary" type="button" id="btn-search-validate-dir"
+                    title="Check the folder" aria-label="Check the folder"><i class="bi bi-check-circle" aria-hidden="true"></i></button>
+        </div>
+        <div id="search-dir-status" class="ps-dialog-status"></div>
+    </section>
+    <section class="ps-dialog-section" aria-labelledby="ps-catalog-title">
+        <h3 class="ps-dialog-subtitle" id="ps-catalog-title">Library catalog</h3>
+        <!-- Catalog status -->
+        <div id="catalog-status" class="mb-3" style="font-size:12px;color:var(--ps-text-muted)">
+            Choose the library folder to see its catalog.
+        </div>
+
+        <!-- Catalog management -->
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-build" title="Full scan — build or rebuild the catalog">
+                <i class="bi bi-database-add"></i> Build
+            </button>
+            <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-update" title="Scan only new files">
+                <i class="bi bi-arrow-repeat"></i> Update
+            </button>
+            <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-prune" title="Remove entries for deleted files">
+                <i class="bi bi-scissors"></i> Prune
+            </button>
+            <button type="button" class="btn btn-sm" id="btn-catalog-remove" title="Delete the catalog database" style="color:var(--ps-danger)">
+                <i class="bi bi-trash"></i> Remove
+            </button>
+        </div>
+
+        <!-- Build options (collapsible) -->
+        <details id="catalog-build-options" class="mb-3" style="font-size:12px">
+            <summary style="cursor:pointer;color:var(--ps-text-muted);font-weight:600">Build Options</summary>
+            <div class="mt-2" style="display:flex;flex-wrap:wrap;gap:8px">
+                <div style="flex:1;min-width:140px">
+                    <label class="form-label" style="font-size:11px">File Types</label>
+                    <input type="text" class="form-control form-control-sm" id="catalog-file-types"
+                           placeholder="jpg,cr3,nef,..." value="">
+                </div>
+                <div style="flex:1;min-width:100px">
+                    <label class="form-label" style="font-size:11px">Max Depth</label>
+                    <input type="number" class="form-control form-control-sm" id="catalog-depth"
+                           placeholder="0 = unlimited" value="" min="0">
+                </div>
+                <div style="flex:1;min-width:140px">
+                    <label class="form-label" style="font-size:11px">File Pattern</label>
+                    <input type="text" class="form-control form-control-sm" id="catalog-file-pattern"
+                           placeholder="e.g. DSC*.jpg">
+                </div>
+                <div style="flex:1;min-width:140px">
+                    <label class="form-label" style="font-size:11px">Folder Pattern</label>
+                    <input type="text" class="form-control form-control-sm" id="catalog-folder-pattern"
+                           placeholder="e.g. 2025-*">
+                </div>
+            </div>
+        </details>
+
+        <!-- Build progress -->
+        <div id="catalog-progress" style="display:none;margin-bottom:8px">
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ps-text-muted);margin-bottom:4px">
+                <span id="catalog-progress-text">Indexing...</span>
+                <span id="catalog-progress-pct">0%</span>
+            </div>
+            <div style="height:4px;background:var(--ps-surface2);border-radius:2px;overflow:hidden">
+                <div id="catalog-progress-bar" style="height:100%;background:var(--ps-accent);width:0%;transition:width 300ms ease"></div>
+            </div>
+        </div>
+        <pre class="log-panel catalog-log" id="catalog-log" style="display:none;max-height:200px;min-height:0"></pre>
+
+    </section>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-primary-ps" id="ps-settings-done">Done</button>
+    </div>
+</dialog>
 
 <!-- Photo Preview Modal -->
 <div class="modal fade" id="photoPreviewModal" tabindex="-1">
