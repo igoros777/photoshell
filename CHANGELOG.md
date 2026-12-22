@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.9.0 — 2026-12-22
+
+Every change is now previewable before it happens and reversible after it happens, and each folder keeps a history of its runs.
+
+### Upgrading from 1.8.0
+- **Runs leave a `.photoshell/runs/` folder** in each photo folder they work on: the run's log and what it changed (metadata only, never pixels). It is pruned after 90 days or 50 runs; Sync's kept exports after 14 days.
+- **Runs made before 1.9.0 can't be undone** (they have no record).
+- **A second run on a busy folder is refused** (also a preview or undo, and a run in a folder being backed up). The UI shows a "Show" link to the running one.
+- `/api/undo` and `/api/undo/check` (the old exiftool `_original` restore) are gone, and `/api/log` takes `since=<line>` instead of a byte offset.
+
+### Preview
+- **Preview** dry-runs the selected steps and shows each photo's field: now → would become, and renames. Nothing is written and no model is called. Untick photos, then **Apply to N photos** runs the same steps on the ticked ones only.
+
+### Runs and undo
+- **Runs panel:** every run for the folder (and a project folder's subfolders), its log, and exactly what it changed. It survives reloads and restarts; a run still working after a reload is picked up again.
+- **Undo this run** puts back every changed field and reverses renames; anything edited since is left alone and listed. Undo can be undone. Sync's undo is byte-exact (it keeps the exports it replaced).
+- **Interrupted runs** (the app stopped mid-run) are listed as such and can still be undone.
+- **Delete** a run's record from the panel.
+
+### Faster and steadier
+- **Thumbnails are cached on disk** (`~/.cache/photoshell/thumbs/`, 2 GB cap) and revalidated with ETags, and metadata reads go through a small pool of long-running exiftool processes.
+- **Logs are sent as lines**, not re-sent whole every second.
+- **Every step shows progress** now, including Geo Rename, Sync, Contact Sheet, Consistency, Stock Compliance and Catalog.
+
+### Scripts
+- Dry runs print `@@plan` lines and renaming scripts `@@rename` lines (only for the web UI); the command line is unchanged.
+- `--files-from` for GPS Gap Fill (only listed photos are tagged), Geo Rename and GoPro Rename.
+- Blur and Sync handle file names with line breaks again; scripts find their helper without `readlink -f`, so macOS shows the install hint instead of an error; Search and Catalog check the environment too.
+- File lists ignore a UTF-8 byte-order mark and duplicate lines; `--types` needs at least one type; the geocode cache forgets "no address" answers after 180 days and handles backslashes.
+- Annotate's dry run ends "planned=N".
+
 ## 1.8.0 — 2026-12-22
 
 The scripts now share one helper and behave the same way, which prepares the web UI for previews and running on selected photos.

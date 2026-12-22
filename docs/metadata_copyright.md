@@ -16,7 +16,7 @@ For each matching photo file:
 
 1. Checks which target fields are currently empty (unless `--force` is used).
 2. Writes the provided values to the appropriate IPTC and EXIF tags.
-3. Preserves `_original` backup files by default.
+3. Writes in place (no `_original` backup files); in the web UI every run can be undone from the Runs panel.
 
 ## Fields Written
 
@@ -71,7 +71,6 @@ metadata_copyright.sh -a "Igor Oseledko" -c "© %Y Igor Oseledko" -n /photos
 | `-f, --force` | Overwrite existing values | fill empty only |
 | `-r, --recursive` | Include subfolders | off |
 | `-t, --types EXT,...` | File extensions to process | all image types |
-| `--no-backup` | Skip creating `_original` backup files | backup enabled |
 | `-n, --dry-run` | Preview changes without writing | off |
 
 ## Year Substitution

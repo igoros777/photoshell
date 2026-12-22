@@ -184,14 +184,14 @@ The server listens on `127.0.0.1` only. Under WSL, a browser on the same Windows
 - **Structured search** — discover available EXIF/IPTC fields from your photos, then search by numeric ranges (aperture, focal length, ISO), date ranges, camera model, lens, file type, keywords, and captions with PCRE regex support. Parallel exiftool processing for large collections. Paginated results with thumbnail prefetching.
 - **Text search** — grep-style metadata search across files with field and media type filters, results shown as thumbnail grid with photo preview modal
 - **Photo thumbnails** — browse photos as a lazy-loaded thumbnail grid with "Load more" pagination, click to preview full-size images
-- **Streaming logs** — offset-based log streaming with line numbers, step header highlighting, and scroll-lock indicator
+- **Streaming logs** — line-based log streaming with line numbers, step header highlighting, and scroll-lock indicator
 - **Metadata coverage** — shows GPS, Caption, UserComment, Keywords coverage, camera model breakdown, and date range with option to scan all files
 - **Set GPS location** — geocode a place name via Geocod.io and write GPS coordinates to photos, with optional randomized spread within a radius (miles, km, yards, meters) for natural distribution
 - **GPS map** — interactive Leaflet.js map with clustered markers colored by camera model, click markers for thumbnail + metadata popup (OpenStreetMap tiles, darkened to match the theme; set `PHOTOSHELL_TILE_URL` for another XYZ tile source)
 - **Blur comparison** — before/after slider comparing blurriest vs sharpest photos per scene, with filmstrip navigation and blur score badges
 - **Content view tabs** — toggle between Thumbnails, Map, and Blur Comparison views
 - **Workflow presets** — save, load, and delete named workflow configurations as JSON presets
-- **Undo/revert** — temporarily hidden: the metadata scripts no longer leave exiftool `_original` backups, so per-run snapshots are being added before Undo returns
+- **Preview, undo and run history** — see what the selected steps would change before running them (and untick photos to leave out); every run is kept per folder with exactly what it changed, and can be undone (see below)
 - **Multi-folder project mode** — auto-detect subfolders with photos, run the full pipeline across all subfolders sequentially, skip failures and continue
 - **Photo catalog** — index EXIF/IPTC metadata from large photo collections into SQLite for instant searching. Build, update, prune, and remove catalogs from the UI. Structured filters (numeric ranges, date ranges, camera model dropdowns, keyword search) plus free-text search across all fields. Parallel exiftool workers with real-time progress bar. Now also indexes ImageDescription and UserComment fields.
 - **AI search** — describe what you're looking for in plain language and Ollama generates search keywords + synonyms, then SQL matches them against your catalog metadata (descriptions, captions, headlines, keywords, locations). Four search modes: General, Mood/Atmosphere, Subject/Activity, and Location/Setting.
@@ -208,6 +208,16 @@ The server listens on `127.0.0.1` only. Under WSL, a browser on the same Windows
 - **Keyboard shortcuts** — `R` (run), `Esc` (cancel), `/` (focus path), `V` (validate), `?` (help)
 - **Completion sounds** — audio notification on pipeline success or failure
 - **Responsive** — works on desktop and mobile viewports
+
+### Preview, undo and run history
+
+- **Preview** (next to Run) dry-runs the selected steps and shows, per step, each photo's field: *now* → *would become*, plus renames. Nothing is written and no AI model is called (AI fields show "written by the model"). Untick photos to leave them out, then **Apply to N photos** runs the same steps on the ticked photos only. Later steps are previewed against the photos as they are now.
+- **Runs panel** (under the log) lists every run for the folder, newest first, and survives page reloads and app restarts. **Changes** shows photo / field / before / after and renames; **Log** shows the run's log; a run still working after a reload is picked up again.
+- **Undo this run** puts back every field the run changed and reverses its renames. A field changed again since the run (by hand, by another run or another app) is left alone and listed as skipped. Undo is itself a run, so it can be undone ("redone"). Sync EXIF & Rename keeps the exports it replaces for 14 days, so its undo restores them byte for byte; after that it restores fields and names only.
+- **What isn't undone:** files a run creates (contact sheets, Blur's `analyzed`/`selected` folders, backups, catalog and Stock Compliance results). Runs made before 1.9.0 have no record.
+- **Where it's kept:** `<photo folder>/.photoshell/runs/<run id>/` holds the run's log and what it changed (metadata only, never pixels). Runs are kept 90 days and at most 50 per folder; **Delete** removes one (it can't be undone after that).
+- **One run per folder:** a second run, preview or undo on a folder (or a parent or subfolder of it) that already has one running is refused with a "Show" link to the running one. Backups block runs in the folder they're archiving.
+- If a folder can't hold run records (read-only), the app asks before running without undo.
 
 ### Design
 
@@ -229,7 +239,9 @@ The photo-processing scripts share one helper, [`scripts/lib/common.sh`](scripts
 
 - **Exit status:** `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed. In the web UI, a step that exits `3` turns yellow instead of green.
 - **Progress:** with `PHOTOSHELL_PROGRESS=1` (the web UI sets it), scripts print `@@progress {"i":N,"n":M,"file":"name"}` lines; the pipeline strip shows `Step · N/M`.
-- **Geocoding cache:** Geocod.io lookups are cached in `~/.cache/photoshell/`. Set `PHOTOSHELL_CACHE_DIR` to move it, or `PHOTOSHELL_GEOCODE_CACHE=0` to turn it off. Failed requests are never cached.
+- **Preview and undo lines:** with `PHOTOSHELL_PROGRESS=1`, a dry run also prints `@@plan {"file":...,"tag":...,"new":...}` for each field it would write, and the renaming scripts print `@@rename {"from":...,"to":...}`. The web UI sets `PHOTOSHELL_RUN_DIR` to the run's record folder; Sync then keeps the exports it replaces there. From the command line nothing changes.
+- **Geocoding cache:** Geocod.io lookups are cached in `~/.cache/photoshell/` (`geocode-reverse.tsv`, `geocode-forward.tsv`). Positions are rounded to 4 decimals (about 11 m), so nearby photos share one lookup. Found addresses never expire; "no address here" answers expire after 180 days; failed requests are never cached. Set `PHOTOSHELL_CACHE_DIR` to move it or `PHOTOSHELL_GEOCODE_CACHE=0` to turn it off; to clear it, delete those two files.
+- **Thumbnail cache:** the web UI keeps generated thumbnails in `~/.cache/photoshell/thumbs/` (same `PHOTOSHELL_CACHE_DIR`), capped at 2 GB (`PHOTOSHELL_THUMB_CACHE_MB`), least recently used first. Deleting the folder is safe.
 - **Requirements:** bash 4.4+ and GNU coreutils. The scripts check this at startup. On macOS: `brew install bash coreutils gawk` and put Homebrew's `gnubin` folder first in `PATH`.
 
 - [`scripts/photofolders.bat`](scripts/photofolders.bat): Create a standardized photo project folder tree (originals + processed) for multi-camera workflows.

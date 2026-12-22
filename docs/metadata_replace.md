@@ -16,7 +16,7 @@ Manual exiftool commands for search/replace are error-prone, especially with key
 2. Matches the search pattern against each field value (plain text, whole word, or regex).
 3. For Keywords: splits the list, replaces within individual keywords, removes empty entries.
 4. For other fields: replaces within the string value.
-5. Writes changes with `exiftool`, preserving `_original` backup files by default.
+5. Writes changes in place with `exiftool` (no `_original` backup files); in the web UI the run can be undone from the Runs panel.
 
 ## Requirements
 
@@ -61,7 +61,6 @@ metadata_replace.sh -s "old tag" -R "new tag" -r -t jpg,cr3 /photos
 | `-x, --regex` | Treat search as Python regex | off |
 | `-r, --recursive` | Include subfolders | off |
 | `-t, --types EXT,...` | File extensions to process | all image types |
-| `--no-backup` | Skip creating `_original` backup files | backup enabled |
 | `-n, --dry-run` | Preview changes without writing | off |
 
 ## Supported Fields

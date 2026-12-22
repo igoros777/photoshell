@@ -124,5 +124,6 @@ flowchart TD
 This script follows the shared PhotoShell conventions (see the README, "Script conventions").
 
 - `-n`, `--dry-run`: show what would change without writing anything.
+- Run from the web UI, Sync keeps each export it replaces in the run's record folder (14 days), so the run can be undone byte for byte; from the command line it doesn't.
 - `--files-from FILE`: sync only the exports listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

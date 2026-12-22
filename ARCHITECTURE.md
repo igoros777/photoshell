@@ -30,13 +30,14 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 │  /api/search/discover → field discovery with sampling        │
 │  /api/search/structured → structured search (async job)      │
 │  /api/search/count  → fast photo file count                  │
-│  /api/thumbnail   → in-memory thumbnail generation           │
+│  /api/thumbnail   → thumbnails, disk-cached (ETag/304)       │
 │  /api/photos      → paginated photo file listing             │
-│  /api/log         → offset-based streaming log               │
+│  /api/log         → log lines since N (line-based)           │
 │  /api/gps_data    → per-file GPS coordinates for map         │
 │  /api/blur_results → blur detection output (scenes/scores)   │
 │  /api/presets     → CRUD for workflow presets (JSON files)    │
-│  /api/undo        → restore exiftool _original backups       │
+│  /api/runs        → run history, changes, undo, delete       │
+│  /api/preview     → dry-run table of planned changes         │
 │  /api/backup      → estimate + run .tar.gz archive           │
 │  /api/docs        → serves markdown docs for in-app reading  │
 │  /api/file_metadata → full EXIF or IPTC data for one file    │
@@ -47,7 +48,10 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 │  structured_search.py   → field discovery + filtering engine │
 │  catalog.py             → SQLite catalog search + discovery  │
 │                                                              │
-│  In-memory: jobs{} (with TTL cleanup)                        │
+│  jobs.py: JobManager (line logs, folder locks, TTL)          │
+│  runs.py / run_recorder.py / snapshots.py: run records, undo │
+│  exiftool_service.py: pooled exiftool -stay_open reads       │
+│  thumbs.py: disk thumbnail cache                             │
 │  On-disk:   .photoshell/catalog.db, presets/, operations.jsonl│
 └──────────────────────────┬──────────────────────────────────┘
                            │ subprocess.Popen (list args, no shell)
@@ -76,7 +80,7 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 **No shell interpolation in subprocess calls.** The Flask app passes user input as list arguments to `subprocess.Popen`, never through `bash -c` with string interpolation. This eliminates command injection.
 
-**Single-threaded job execution.** One pipeline runs at a time per job. Steps execute sequentially within a pipeline. This avoids race conditions on photo files.
+**One run per folder.** Steps execute sequentially within a pipeline, and the JobManager (`jobs.py`) gives each pipeline, preview, undo and catalog build an exclusive lock on its folder (covering parent and subfolders); backups take a shared lock. A second job on a locked folder gets HTTP 409 with who holds it.
 
 **Shared script helper.** `scripts/lib/common.sh` owns the environment check (bash 4.4+, GNU tools), the common options (`-r`, `-t`, `-n`, `--files-from`), file discovery, ok/skipped/failed counting and the exit code, `@@progress` lines, the UTF-8 IPTC write and the cached Geocod.io lookups. Each script still works on its own from the command line.
 
@@ -84,7 +88,11 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 **Cancel and timeouts.** Each step runs in its own process group. Cancel, or `PHOTOSHELL_STEP_IDLE_TIMEOUT` seconds without output (default 1800), stops the whole group; runners stop before the next step or folder.
 
-**In-memory job store with TTL.** Jobs are stored in a Python dict with a threading lock. Completed jobs are cleaned up after 1 hour. No database needed for a local tool.
+**Jobs in memory, runs on disk.** Live jobs are kept by the JobManager with their logs as line lists (pollers ask for "lines since N"; memory is capped). Finished jobs are dropped after 1 hour. What lasts is the run record: `<photo folder>/.photoshell/runs/<run id>/` with `run.json` (steps, status, counts), `log.txt`, `changes.json.gz` (per file: each changed tag's before/after value, renames, Sync's kept exports), and while a run is going `before.json.gz`, `renames.jsonl` and `files.txt`. A run left "running" by a stopped app is listed as interrupted and its changes are worked out on the next listing.
+
+**Undo by metadata snapshot.** Before a run's first writing step the runner snapshots the target photos' EXIF, IPTC and XMP with exiftool (`-n -G1 -a -struct`, writable tags only); when the run ends it snapshots again and stores only the difference. Undo writes a tag back only if the photo still holds the run's value, so later edits are never overwritten. Renames come from the scripts' `@@rename` lines; previews from their dry runs' `@@plan` lines.
+
+**One exiftool for reads.** `exiftool_service.py` keeps a small pool of `exiftool -stay_open` processes (`PHOTOSHELL_EXIFTOOL_POOL`, default 2) for thumbnails, the metadata panel, snapshots and preview values; the scripts run their own exiftool.
 
 ## Directory Structure
 
@@ -97,6 +105,12 @@ photoshell/
 │   └── *.prompts.txt           # Ollama prompt templates
 ├── ui/flask/                   # Web UI (optional)
 │   ├── app.py                  # Flask application + API routes
+│   ├── jobs.py                 # JobManager: job state, line logs, folder locks
+│   ├── runs.py                 # Run records in <photo folder>/.photoshell/runs/
+│   ├── run_recorder.py         # Snapshot before / changes after a run
+│   ├── snapshots.py            # Metadata snapshot, diff and undo
+│   ├── exiftool_service.py     # Pooled exiftool -stay_open for reads
+│   ├── thumbs.py               # Disk thumbnail cache
 │   ├── requirements.txt        # Python dependencies (flask>=3.0)
 │   ├── functions/
 │   │   ├── constants.py        # Shared constants (extensions, labels)
@@ -120,7 +134,7 @@ photoshell/
 - **Host allowlist:** requests whose `Host` is not loopback (or the bind address / `PHOTOSHELL_ALLOWED_HOSTS`) get 403, which blocks DNS-rebinding attacks from web pages
 - **CSRF:** Origin/Referer header validation on all POST/PUT/DELETE requests
 - **Debugger:** the Werkzeug debugger runs only with `--debug`, and only on loopback
-- **Destructive endpoints:** undo, catalog build/remove and backup require an exact folder path (no prefix matching)
+- **Destructive endpoints:** catalog build/remove and backup require an exact folder path (no prefix matching); run ids are validated before any run folder is opened, and Apply's file lists must stay inside their folder
 - **exiftool arguments:** paths with line breaks are rejected (paths are passed one per line via `-@ -`); structured-search fields must be plain tag names
 - **Config files sourced by bash** (`photofolders.config.sh`) are written with shell-quoted values
 - **Path traversal:** All file-serving endpoints validate paths stay within the project directory

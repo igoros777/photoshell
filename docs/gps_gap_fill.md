@@ -121,5 +121,6 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 
 - `FOLDER`: the folder to process (default: the current folder).
 - `-n`, `--dry-run`: show what would change without writing anything.
-- No `-r` and no `--files-from`: donor GPS comes from the whole folder.
+- `--files-from FILE`: tag only the photos listed in FILE (one per line, relative to the list's folder). GPS can still come from any photo in the folder. Missing entries count as failures.
+- No `-r`.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

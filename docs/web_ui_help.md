@@ -131,9 +131,19 @@ Save your current step configuration as a named preset for reuse:
 
 Presets are stored as JSON files in `.photoshell/presets/`.
 
-## Undo / Revert
+## Preview
 
-The **Undo** button is temporarily hidden. The metadata scripts write in place (no exiftool `_original` backups), so there is nothing recent to restore, and restoring old backups would discard newer edits. Undo will return with per-run metadata snapshots. Until then, use **Backup** before large edits.
+**Preview** (next to Run) shows what the selected steps would change without changing anything: for each step, each photo's field as it is *now* and what it *would become*, and any renames. AI steps show "written by the model" (no model is called). Consistency Audit can't be previewed (it needs the model). Untick photos to leave them out, then click **Apply to N photos** to run the same steps on the ticked photos only. Later steps are previewed against the photos as they are now, not as earlier steps would leave them.
+
+## Runs and Undo
+
+The **Runs** panel under the log lists every run for the folder (for a project folder, also its subfolders' runs). It opens while a run is active and survives reloads; a run still working after a reload is picked up again.
+
+- **Log** shows the run's saved log; **Changes** shows photo, field, before and after, and renames.
+- **Undo** puts back every field the run changed and reverses its renames. Anything changed again since (by hand or by another run) is left as it is and listed as skipped. An undo can itself be undone.
+- **Delete** removes a run's record; it can't be undone after that.
+
+Undo doesn't delete files a run created (contact sheets, Blur's folders, backups). Records live in the photo folder's hidden `.photoshell/runs/` folder for 90 days (at most 50 per folder). Only one run, preview or undo can work on a folder at a time.
 
 ## Search
 

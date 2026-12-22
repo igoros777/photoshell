@@ -161,4 +161,5 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 
 - `FOLDER`: the folder to process (default: the current folder).
 - `-n`, `--dry-run`: show what would change without writing anything.
+- `--files-from FILE`: only the photos listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). They must be in FOLDER; missing entries count as failures.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).
