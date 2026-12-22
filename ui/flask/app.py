@@ -3,6 +3,7 @@
 
 import argparse
 import glob
+import io
 import hashlib
 import json
 import logging
@@ -36,6 +37,7 @@ from functions.catalog import catalog_exists, catalog_stats, catalog_search, cat
 from functions.structured_search import count_photo_files, discover_fields, is_valid_field_name, structured_search
 from exiftool_service import ExifToolError, get_service
 from jobs import FolderBusy, JobManager
+import thumbs
 
 logging.basicConfig(
     level=logging.INFO,
@@ -2050,21 +2052,22 @@ def api_blur_results():
 
 @app.route("/api/thumbnail")
 def api_thumbnail():
-    """Serve a photo image at the requested size, generated in-memory.
+    """Serve a photo image at the requested size.
 
     Uses a tiered strategy based on requested size:
-    - Small (≤400px): exiftool -b -ThumbnailImage (tiny embedded JPEG, ~50ms)
+    - Small (≤400px): exiftool -b -ThumbnailImage (tiny embedded JPEG)
     - Medium (≤1600px): exiftool -b -PreviewImage (camera's larger preview,
-      typically 1200-1600px, ~100ms) or Pillow resize
+      typically 1200-1600px) or Pillow resize
     - Large (>1600px): Pillow reads the full file and resizes
-
-    No temp files are written to disk.
+    JPEGs under 5 MB with no embedded image are sent as they are.
 
     Query params:
       path - absolute path to the photo file (required)
       size - max dimension in pixels (default: 200, max: 2400)
+
+    Generated thumbnails are cached on disk (thumbs.py); the ETag is the
+    cache key, so an unchanged photo answers If-None-Match with 304.
     """
-    import io
     filepath = request.args.get("path", "").strip()
     if not filepath:
         return jsonify({"error": "path is required"}), 400
@@ -2082,64 +2085,41 @@ def api_thumbnail():
         size = 200
     size = max(32, min(size, 2400))
 
-    # For small sizes (grid thumbnails), use the tiny embedded thumbnail
-    if size <= 400:
-        try:
-            proc = subprocess.run(
-                ["exiftool", "-b", "-ThumbnailImage", filepath],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
-            )
-            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 100:
-                return send_file(
-                    io.BytesIO(proc.stdout),
-                    mimetype="image/jpeg",
-                    max_age=3600,
-                )
-        except Exception:
-            pass
-
-    # For medium sizes (preview modal), try the camera's larger preview image
-    # Most cameras embed a 1200-1600px JPEG preview alongside the full RAW
-    if size <= 1600:
-        try:
-            proc = subprocess.run(
-                ["exiftool", "-b", "-PreviewImage", filepath],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15,
-            )
-            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 1000:
-                return send_file(
-                    io.BytesIO(proc.stdout),
-                    mimetype="image/jpeg",
-                    max_age=3600,
-                )
-        except Exception:
-            pass
-
-    # For JPEGs, serve the file directly if it's not too large, or resize
-    ext = os.path.splitext(filepath)[1].lower()
-    if ext in (".jpg", ".jpeg"):
-        try:
-            file_size = os.path.getsize(filepath)
-            # If under 5MB, serve directly (it's already a JPEG)
-            if file_size < 5 * 1024 * 1024:
-                return send_file(filepath, mimetype="image/jpeg", max_age=3600)
-        except OSError:
-            pass
-
-    # Pillow resize — works for all formats including RAW (if Pillow supports it)
     try:
-        from PIL import Image
-        img = Image.open(filepath)
-        img.thumbnail((size, size))
-        quality = 85 if size > 400 else 75
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=quality)
-        buf.seek(0)
-        return send_file(buf, mimetype="image/jpeg", max_age=3600)
-    except Exception:
-        pass
+        st = os.stat(filepath)
+    except OSError:
+        return jsonify({"error": "File not found"}), 404
+    cache = thumbs.default_cache()
+    key = cache.key(filepath, st, size)
+    if key in request.if_none_match:
+        resp = app.response_class(status=304)
+        resp.set_etag(key)
+        return resp
 
-    # Last resort: return a 1x1 transparent pixel
+    def _send(source, mimetype):
+        resp = send_file(source, mimetype=mimetype, max_age=3600, etag=False, conditional=False)
+        resp.set_etag(key)
+        return resp
+
+    cached = cache.get(key)
+    if cached:
+        return _send(cached, "image/jpeg")
+
+    data = _thumbnail_bytes(filepath, size)
+    if data is None:
+        # JPEGs under 5 MB are served as they are (no copy in the cache)
+        ext = os.path.splitext(filepath)[1].lower()
+        if ext in (".jpg", ".jpeg") and st.st_size < 5 * 1024 * 1024:
+            return _send(filepath, "image/jpeg")
+        data = _pillow_thumbnail(filepath, size)
+    if data is not None:
+        try:
+            cache.put(key, data)
+        except OSError:
+            pass            # a full or read-only cache only costs speed
+        return _send(io.BytesIO(data), "image/jpeg")
+
+    # Last resort: a 1x1 transparent pixel (not cached, so the next view retries)
     return send_file(
         io.BytesIO(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01'
                     b'\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89'
@@ -2147,6 +2127,42 @@ def api_thumbnail():
                     b'\r\n\xb4\x00\x00\x00\x00IEND\xaeB`\x82'),
         mimetype="image/png",
     )
+
+
+def _thumbnail_bytes(filepath, size):
+    """The camera's embedded JPEG for this size, through the exiftool service, or None.
+
+    Grid sizes (<= 400 px) use the tiny ThumbnailImage; preview sizes
+    (<= 1600 px) the larger PreviewImage most cameras embed.
+    """
+    tiers = []
+    if size <= 400:
+        tiers.append(("-ThumbnailImage", 100, 10))
+    if size <= 1600:
+        tiers.append(("-PreviewImage", 1000, 15))
+    for tag, min_bytes, timeout in tiers:
+        try:
+            data = get_service().run(["-b", tag, filepath], timeout=timeout)
+        except ExifToolError:
+            continue
+        if data and len(data) > min_bytes:
+            return data
+    return None
+
+
+def _pillow_thumbnail(filepath, size):
+    """Resize with Pillow (any format Pillow reads); JPEG bytes or None."""
+    try:
+        from PIL import Image
+        with Image.open(filepath) as img:
+            img.thumbnail((size, size))
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=85 if size > 400 else 75)
+            return buf.getvalue()
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------
