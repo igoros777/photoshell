@@ -1084,16 +1084,33 @@ document.addEventListener("DOMContentLoaded", function() {
     });
 
     function applyPreset(config) {
-        // Fill form fields from preset config
+        // Settings first; then the steps, through the change path a click takes
+        // (step numbers, exclusivity and order warnings update), in the saved order
         Object.keys(config).forEach(function(key) {
+            if (key === "step_order") return;
             var el = document.querySelector('[name="' + key + '"]');
-            if (!el) return;
+            if (!el || el.classList.contains("section-toggle")) return;
             if (el.type === "checkbox") {
                 el.checked = !!config[key];
             } else {
                 el.value = config[key] || "";
             }
         });
+        var canonical = (window.PS_CONFIG && window.PS_CONFIG.stepOrder) || [];
+        var wanted = window.PS_BUILDER
+            ? window.PS_BUILDER.restoreOrder(config, canonical)
+            : canonical.filter(function(key) { return config[key]; });
+        document.querySelectorAll("input.section-toggle").forEach(function(cb) {
+            if (wanted.indexOf(cb.name) < 0) setStepEnabled(cb.name, false);
+        });
+        var missing = [];
+        wanted.forEach(function(key) {
+            if (!setStepEnabled(key, true)) missing.push(STEP_LABELS[key] || key);
+        });
+        setStepOrder(wanted);
+        if (missing.length) {
+            showToast("Left out (not available here): " + missing.join(", "), "warning");
+        }
     }
 
     btnPresetSave.addEventListener("click", function() {
@@ -1105,8 +1122,7 @@ document.addEventListener("DOMContentLoaded", function() {
             return;
         }
         var config = collectFormData();
-        delete config.photo_dir;
-        delete config.step_order;
+        delete config.photo_dir;          // the pipeline's order (step_order) is saved with it
 
         fetch("/api/presets", {
             method: "POST",
@@ -4885,6 +4901,28 @@ document.addEventListener("DOMContentLoaded", function() {
         }
     });
 
+    // The run order: ``keys`` (ticked steps only); any ticked step missing keeps its place at the end
+    function setStepOrder(keys) {
+        var next = keys.filter(function(key) {
+            var cb = document.querySelector('input.section-toggle[name="' + key + '"]');
+            return cb && cb.checked;
+        });
+        selectionOrder.forEach(function(key) { if (next.indexOf(key) < 0) next.push(key); });
+        selectionOrder = next;
+        updateStepSequencing();
+    }
+
+    // Tick or untick a step the way a click does (the same change path)
+    function setStepEnabled(key, on) {
+        var cb = document.querySelector('input.section-toggle[name="' + key + '"]');
+        if (!cb || (on && cb.disabled)) return false;
+        if (cb.checked !== !!on) {
+            cb.checked = !!on;
+            cb.dispatchEvent(new Event("change", {bubbles: true}));
+        }
+        return true;
+    }
+
     // ---- Bridge for the workspace modules (static/js/main.js) ----
     // This script announces what happens as DOM events ("ps:folder",
     // "ps:job-started", "ps:job-finished", "ps:folder-menu"); the modules
@@ -4958,26 +4996,8 @@ document.addEventListener("DOMContentLoaded", function() {
             });
             return out;
         },
-        // The run order: ``keys`` (ticked steps only); any ticked step missing keeps its place at the end
-        setStepOrder: function(keys) {
-            var next = keys.filter(function(key) {
-                var cb = document.querySelector('input.section-toggle[name="' + key + '"]');
-                return cb && cb.checked;
-            });
-            selectionOrder.forEach(function(key) { if (next.indexOf(key) < 0) next.push(key); });
-            selectionOrder = next;
-            updateStepSequencing();
-        },
-        // Tick or untick a step the way a click does (the same change path)
-        setStepEnabled: function(key, on) {
-            var cb = document.querySelector('input.section-toggle[name="' + key + '"]');
-            if (!cb || (on && cb.disabled)) return false;
-            if (cb.checked !== !!on) {
-                cb.checked = !!on;
-                cb.dispatchEvent(new Event("change", {bubbles: true}));
-            }
-            return true;
-        },
+        setStepOrder: setStepOrder,
+        setStepEnabled: setStepEnabled,
         openDocs: function(docKey) { openDocsModal(docKey); },
         activeStep: function() { return activeStepKey; },
         closeInspector: closeInspector,

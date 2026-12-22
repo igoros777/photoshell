@@ -120,6 +120,14 @@ class TestPresets:
         data = r.get_json()
         assert "presets" in data
 
+    def test_preset_round_trip_keeps_order(self, client):
+        config = {"enable_blur": True, "enable_sync_exif": True, "step_order": ["enable_blur", "enable_sync_exif"]}
+        r = client.post("/api/presets", data=json.dumps({"name": "ordered", "config": config}),
+                        content_type="application/json")
+        assert r.get_json().get("ok") is True
+        assert client.get("/api/presets/ordered").get_json()["config"]["step_order"] == ["enable_blur",
+                                                                                         "enable_sync_exif"]
+
     def test_save_and_load(self, client):
         # Save
         r = client.post("/api/presets",

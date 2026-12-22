@@ -27,3 +27,18 @@ test("moveStep moves one step and keeps the rest in order", () => {
   assert.deepEqual(moveStep(["a", "b", "c"], 5, 0), ["a", "b", "c"]);
   assert.deepEqual(moveStep(["a", "b", "c"], 1, -1), ["b", "a", "c"]);
 });
+
+import { restoreOrder } from "../../ui/flask/static/js/modules/builder.js";
+
+test("restoreOrder: a preset's saved order, then any other enabled step in its place", () => {
+  // an old preset (no step_order): the canonical order of its steps
+  assert.deepEqual(restoreOrder({ gps: true, sync: true, blur: false }, CANON), ["sync", "gps"]);
+  // the saved order wins; a step it doesn't name goes in canonically
+  assert.deepEqual(restoreOrder({ step_order: ["blur", "sync"], sync: true, blur: true, gps: true }, CANON),
+                   ["gps", "blur", "sync"]);
+  // a name in the order that isn't enabled (or not a step at all) is dropped; no duplicates
+  assert.deepEqual(restoreOrder({ step_order: ["scrub", "geo", "geo", "nope"], geo: true, scrub: true, desc: false }, CANON),
+                   ["scrub", "geo"]);
+  assert.deepEqual(restoreOrder({ step_order: ["desc"], desc: false }, CANON), []);
+  assert.deepEqual(restoreOrder({}, CANON), []);
+});

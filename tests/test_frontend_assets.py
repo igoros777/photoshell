@@ -351,3 +351,12 @@ def test_pipeline_builder_markup(client):
     assert config["stepOrder"] == DEFAULT_STEP_ORDER
     main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
     assert "initBuilder" in main
+
+
+def test_presets_keep_the_order():
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    save = app_js[app_js.index('btnPresetSave.addEventListener("click"'):][:1200]
+    assert "delete config.step_order" not in save
+    apply = app_js[app_js.index("function applyPreset(config)"):][:3000]
+    # steps go through the click's change path, then the saved order
+    assert "setStepEnabled(" in apply and "restoreOrder(" in apply and "setStepOrder(" in apply

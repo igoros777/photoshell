@@ -4,7 +4,7 @@
 // clicking its name opens its settings. app.js keeps the hidden checklist as
 // the form state and the order (and its warnings); this list draws them.
 //
-// insertCanonical() and moveStep() are pure and unit-tested.
+// insertCanonical(), moveStep() and restoreOrder() are pure and unit-tested.
 
 import { escapeHtml } from "./util.js";
 
@@ -31,6 +31,21 @@ export function moveStep(order, from, to) {
   const [key] = out.splice(from, 1);
   out.splice(Math.max(0, Math.min(to, out.length)), 0, key);
   return out;
+}
+
+// The steps a preset enables, in its saved order (``step_order``); an
+// enabled step the order doesn't name goes in at its canonical place, and an
+// older preset without an order gets the canonical one.
+export function restoreOrder(config, canonical) {
+  const enabled = canonical.filter((k) => config[k]);
+  let order = [];
+  for (const key of config.step_order || []) {
+    if (enabled.includes(key) && !order.includes(key)) order.push(key);
+  }
+  for (const key of enabled) {
+    if (!order.includes(key)) order = insertCanonical(order, key, canonical);
+  }
+  return order;
 }
 
 export function initBuilder({ legacy, doc = document, config = window.PS_CONFIG || {} }) {
