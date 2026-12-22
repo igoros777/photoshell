@@ -1428,7 +1428,9 @@ document.addEventListener("DOMContentLoaded", function() {
             (c.changed || 0) + " photo(s) changed, " + (c.renamed || 0) + " renamed.\n\n" +
             "Anything edited since the run is left as it is and listed in the log.";
         if (!confirm(msg)) return;
-        postJson("/api/runs/" + run.id + "/undo", {dir: run.folder || lastResolvedPath})
+        runFolders = [run.folder || lastResolvedPath];
+        postJson("/api/runs/" + run.id + "/undo", {dir: run.folder || lastResolvedPath,
+                                                   library: window.PS_STORE ? window.PS_STORE.get().library : ""})
             .then(function(r) {
                 if (r.status === 202) {
                     attachToJob(r.body.job_id, ["Undo"], "Undoing run " + run.id + "...\n");
@@ -1489,11 +1491,12 @@ document.addEventListener("DOMContentLoaded", function() {
             showToast("Wait for the current run to finish", "warning");
             return;
         }
-        var data = collectFormData();
-        if (detectedSubfolders.length > 0 && detectedPhotoCount === 0) {
-            data.project_folders = detectedSubfolders.map(function(f) { return f.path; });
-        }
+        shapeRequest(collectFormData()).then(startPreview);
+    });
+
+    function startPreview(data) {
         previewRequest = JSON.parse(JSON.stringify(data));
+        runFolders = [];
         closePreview();
         postJson("/api/preview", data)
             .then(function(r) {
@@ -1509,7 +1512,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
             })
             .catch(function() { showToast("Preview request failed", "danger"); });
-    });
+    }
 
     document.getElementById("btn-preview-close").addEventListener("click", closePreview);
 
@@ -3373,7 +3376,7 @@ document.addEventListener("DOMContentLoaded", function() {
             }
 
             // All clear
-            startPipeline(collectFormData());
+            runFromForm();
         });
     }
 
@@ -3399,7 +3402,7 @@ document.addEventListener("DOMContentLoaded", function() {
             lines.push("");
             lines.push("Proceed anyway?");
             if (confirm(lines.join("\n"))) {
-                startPipeline(collectFormData());
+                runFromForm();
             }
         } else {
             alert(lines.join("\n"));
@@ -3409,7 +3412,27 @@ document.addEventListener("DOMContentLoaded", function() {
     // Track pipeline step labels for strip visualization
     var pipelineStepLabels = [];
 
+    // What Run and Preview act on: the selected photos, or every photo folder
+    // below the open folder (static/js/modules/pipeline.js); without the
+    // modules, as 1.9.0 did (a project root's immediate subfolders).
+    function shapeRequest(data) {
+        if (window.PS_UI && window.PS_UI.pipeline) return window.PS_UI.pipeline.shapeRequest(data);
+        if (detectedSubfolders.length > 0 && detectedPhotoCount === 0) {
+            data.project_folders = detectedSubfolders.map(function(f) { return f.path; });
+        }
+        return Promise.resolve(data);
+    }
+
+    function runFromForm() {
+        shapeRequest(collectFormData()).then(startPipeline, function() {
+            showToast("Couldn't prepare the run", "danger");
+        });
+    }
+
+    var runFolders = [];    // the folders the running job works on (grid refresh)
+
     function startPipeline(data) {
+        runFolders = [data.photo_dir].concat(data.project_folders || []).filter(Boolean);
         psEmit("ps:job-started", {kind: "run"});
         btnRun.disabled = true;
         btnCancel.style.display = "inline-flex";
@@ -3434,11 +3457,12 @@ document.addEventListener("DOMContentLoaded", function() {
         }
         appendLogLines(header);
 
-        // Project mode: only if the target folder has NO photos of its own
-        // (i.e. it is a project root containing subfolders with photos)
-        if (detectedSubfolders.length > 0 && detectedPhotoCount === 0) {
-            data.project_folders = detectedSubfolders.map(function(f) { return f.path; });
-            appendLogLines("Project mode: " + detectedSubfolders.length + " subfolders\n");
+        if (data.files) {
+            var nFiles = 0, nFolders = 0;
+            for (var fk in data.files) { nFolders += 1; nFiles += data.files[fk].length; }
+            appendLogLines("Selected photos: " + nFiles + (nFolders > 1 ? " in " + nFolders + " folders" : "") + "\n");
+        } else if (data.project_folders) {
+            appendLogLines("Project mode: " + data.project_folders.length + " folders\n");
         }
 
         postJson("/api/run", data)
@@ -3447,6 +3471,7 @@ document.addEventListener("DOMContentLoaded", function() {
             if (r.status === 409 && body.needs_confirm) {
                 btnRun.disabled = false;
                 btnCancel.style.display = "none";
+                psEmit("ps:job-aborted", {});
                 if (confirm("This folder can't store undo information (it may be read-only).\n\n" +
                             "Run anyway, without undo?")) {
                     data.no_undo = true;
@@ -3459,6 +3484,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 appendLogLines("Error: " + body.error + "\n");
                 btnRun.disabled = false;
                 btnCancel.style.display = "none";
+                psEmit("ps:job-aborted", {error: body.error});
                 if (r.status === 409 && body.busy) showBusyToast(body);
                 return;
             }
@@ -3477,6 +3503,7 @@ document.addEventListener("DOMContentLoaded", function() {
             appendLogLines("Request failed: " + err + "\n");
             btnRun.disabled = false;
             btnCancel.style.display = "none";
+            psEmit("ps:job-aborted", {error: String(err)});
         });
     }
 
@@ -3539,7 +3566,7 @@ document.addEventListener("DOMContentLoaded", function() {
                         var finishedJobId = currentJobId;
                         if (finishedJobId) finishedJobIds[finishedJobId] = true;
                         psEmit("ps:job-finished", {jobId: finishedJobId, status: data.status,
-                                                   warnings: !!data.warnings,
+                                                   warnings: !!data.warnings, folders: runFolders.slice(),
                                                    preview: !!finishedJobId && finishedJobId === previewJobId});
                         clearInterval(pollTimer);
                         btnRun.disabled = false;
@@ -3558,7 +3585,6 @@ document.addEventListener("DOMContentLoaded", function() {
                         if (lastResolvedPath) {
                             checkBlurResultsAvailable(lastResolvedPath);
                             fetchStockComplianceResults(lastResolvedPath);
-                            psEmit("ps:grid-refresh", {path: lastResolvedPath});
                             refreshRuns();
                         }
                     }
@@ -3726,7 +3752,8 @@ document.addEventListener("DOMContentLoaded", function() {
                         ' | GPS: ' + s.with_gps +
                         ' | Keywords: ' + s.with_keywords +
                         (s.earliest_date ? ' | ' + s.earliest_date.split(' ')[0] + ' \u2013 ' + s.latest_date.split(' ')[0] : '') +
-                        ' <small style="color:var(--ps-text-dim)">(' + (s.db_size / 1024 / 1024).toFixed(1) + ' MB)</small>';
+                        ' <small style="color:var(--ps-text-dim)">(' + (s.db_size / 1024 / 1024).toFixed(1) + ' MB' +
+                        (data.modified ? ', updated ' + relativeTime(data.modified) : '') + ')</small>';
                 } else {
                     catalogStatus.innerHTML =
                         '<i class="bi bi-database-x" style="color:var(--ps-text-dim)"></i> ' +

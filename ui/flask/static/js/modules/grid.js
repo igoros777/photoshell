@@ -520,15 +520,31 @@ export function initGrid({ store, legacy, doc = document }) {
     showFolder(path);
   });
 
-  // After a run: reload what's shown, keeping the selection
-  doc.addEventListener("ps:grid-refresh", () => {
+  // Whether a run in ``folders`` may have changed what's on screen
+  function shows(folders) {
+    const source = state.source;
+    if (!source) return false;
+    if (source.kind !== "folder" || !folders.length) return true;
+    const near = (a, b) => a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+    return folders.some((f) => near(f, source.path));
+  }
+
+  function refresh() {
     blurScores.clear();
     if (state.source) load(state.source, { keepSelection: true });
+    doc.dispatchEvent(new CustomEvent("ps:content-changed"));
+  }
+
+  // After a run: reload what's shown (keeping the selection) only if the run touched it
+  doc.addEventListener("ps:job-finished", (e) => {
+    if (!e.detail.preview && shows(e.detail.folders || [])) refresh();
   });
+  doc.addEventListener("ps:grid-refresh", refresh);
 
   return {
     load,
-    refresh: () => state.source && load(state.source, { keepSelection: true }),
+    refresh,
+    shows,
     selection,
     confirmLeave,
     showQuery: (body, { library = false, onResult } = {}) => load({ kind: "query", body, library, onResult }),

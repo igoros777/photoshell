@@ -500,7 +500,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
   }
 
   doc.addEventListener("ps:folder", refreshCoverage);
-  doc.addEventListener("ps:grid-refresh", refreshCoverage);
+  doc.addEventListener("ps:content-changed", refreshCoverage);
   store.subscribe(["scope", "thisLevelOnly", "library"], refreshCoverage);
   input.addEventListener("input", () => {
     coverage.querySelectorAll(".ps-cov-chip").forEach((b, i) => {

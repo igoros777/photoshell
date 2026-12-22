@@ -71,7 +71,7 @@ legacy().then((bridge) => {
     grid,
     settings,
     filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
-    pipeline: initPipeline({ legacy: bridge }),
+    pipeline: initPipeline({ store, legacy: bridge, grid }),
     inspector: initInspector({ store, legacy: bridge }),
     drawer: initDrawer({ store, legacy: bridge }),
     header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder

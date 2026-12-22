@@ -108,6 +108,10 @@ export function initDrawer({ store, legacy, doc = document, win = window }) {
     openDrawer("log");
   });
 
+  doc.addEventListener("ps:job-aborted", (e) => {
+    status.textContent = "Not started" + (e.detail.error ? ": " + e.detail.error : "");
+  });
+
   doc.addEventListener("ps:job-finished", (e) => {
     const msg = jobMessage(e.detail);
     status.textContent = msg.text;

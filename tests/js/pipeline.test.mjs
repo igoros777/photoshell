@@ -40,3 +40,57 @@ test("gpsText rounds to 5 places and names the hemisphere", () => {
   assert.equal(gpsText(-33.9, 18.4), "33.90000° S, 18.40000° E");
   assert.equal(gpsText(undefined, 1), "");
 });
+
+import { buildRunRequest } from "../../ui/flask/static/js/modules/pipeline.js";
+
+const FORM = { enable_metadata_copyright: true, mc_credit: "Jane", photo_dir: "/typed/path",
+               step_order: ["enable_metadata_copyright"], project_folders: ["/stale"], files: { "/stale": [] } };
+const sel = (...paths) => paths.map((p) => ({ path: p, folder: p.slice(0, p.lastIndexOf("/")) }));
+const base = { enable_metadata_copyright: true, mc_credit: "Jane", step_order: ["enable_metadata_copyright"] };
+
+test("buildRunRequest: a selection inside one folder runs on that folder's listed files", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: sel("/p/shoot/day1/a.jpg", "/p/shoot/day1/b.jpg"), photoFolders: [] }),
+                   { ...base, photo_dir: "/p/shoot/day1", files: { "/p/shoot/day1": ["/p/shoot/day1/a.jpg", "/p/shoot/day1/b.jpg"] } });
+});
+
+test("buildRunRequest: a selection across folders runs per folder under the open folder", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "/p", scope: "folder", recursive: true,
+                                     selected: sel("/p/shoot/day1/a.jpg", "/p/shoot/day2/c.jpg", "/p/shoot/day1/b.jpg"),
+                                     photoFolders: [] }),
+                   { ...base, library: "/p", photo_dir: "/p/shoot", project_folders: ["/p/shoot/day1", "/p/shoot/day2"],
+                     files: { "/p/shoot/day1": ["/p/shoot/day1/a.jpg", "/p/shoot/day1/b.jpg"],
+                              "/p/shoot/day2": ["/p/shoot/day2/c.jpg"] } });
+});
+
+test("buildRunRequest: a library selection runs per folder under the library", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/2021 Lewes", library: "/p", scope: "library", recursive: true,
+                                     selected: sel("/p/2025 Longwood/x.jpg", "/p/2025 Beach/y.jpg"), photoFolders: [] }),
+                   { ...base, library: "/p", photo_dir: "/p", project_folders: ["/p/2025 Longwood", "/p/2025 Beach"],
+                     files: { "/p/2025 Longwood": ["/p/2025 Longwood/x.jpg"], "/p/2025 Beach": ["/p/2025 Beach/y.jpg"] } });
+});
+
+test("buildRunRequest: no selection, photos in several folders below: every photo-holding folder", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: [], photoFolders: ["/p/shoot", "/p/shoot/raw/day1"] }),
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot", "/p/shoot/raw/day1"] });
+  // photos only in one subfolder: that folder, as a project of one (as 1.9.0 did for one subfolder)
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: [], photoFolders: ["/p/shoot/day1"] }),
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot/day1"] });
+});
+
+test("buildRunRequest: no selection otherwise runs on the folder as before", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: [], photoFolders: ["/p/shoot"] }),
+                   { ...base, photo_dir: "/p/shoot" });
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: false,
+                                     selected: [], photoFolders: ["/p/shoot", "/p/shoot/a"] }),
+                   { ...base, photo_dir: "/p/shoot" });
+});
+
+test("runLabel in Library scope needs a selection", () => {
+  assert.equal(runLabel({ steps: 1, selected: 0, folderTotal: 21, needsSelection: true }), "Select photos to run on");
+  assert.equal(runLabel({ steps: 1, selected: 2, folderTotal: 21, needsSelection: true }), "Run 1 step on 2 photos");
+  assert.equal(runLabel({ steps: 0, selected: 2, needsSelection: true }), "Select a step to run");
+});

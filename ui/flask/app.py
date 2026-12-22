@@ -571,17 +571,67 @@ def _child_recorder(job_id, project_run, folder, steps, files=None, file_list=No
     return _new_recorder(job_id, child, folder, steps, files, file_list)
 
 
+# Steps about a folder as a whole: in a project run they run once, on the
+# project folder itself (Create Project Folders before the photo folders, the
+# others after them), never once per photo folder. None of them changes photos.
+ROOT_ONLY_STEPS = {"enable_photofolders": "before", "enable_contact_sheet": "after",
+                   "enable_catalog_update": "after"}
+
+
+def _split_root_steps(data):
+    """(data for each photo folder, data for the project folder) of a project run."""
+    folder_data, root_data = dict(data), dict(data)
+    for key in DEFAULT_STEP_ORDER:
+        if key in ROOT_ONLY_STEPS:
+            folder_data[key] = False
+        else:
+            root_data[key] = False
+    root_data["cs_recursive"] = True        # one contact sheet of the whole project
+    return folder_data, root_data
+
+
+def _root_steps(data, when):
+    """The project folder's steps that run ``when`` ("before"/"after") the photo folders."""
+    photo_dir = data.get("photo_dir")
+    if not photo_dir:
+        return []
+    _, root_data = _split_root_steps(data)
+    return [s for s in build_pipeline(root_data) if ROOT_ONLY_STEPS.get(s["key"]) == when]
+
+
+def _run_root_steps(job_id, data, when):
+    """Run the project folder's own steps; their outcome ("done" when there are none)."""
+    steps = _root_steps(data, when)
+    if not steps:
+        return "done"
+    photo_dir = data["photo_dir"]
+    job_manager.append(job_id, "\n" + "#" * 60 + "\n# Project folder: %s\n" % os.path.basename(photo_dir)
+                       + "#" * 60 + "\n")
+    outcome, failed_at = _run_recorded(job_id, steps, photo_dir, None, os.path.basename(photo_dir), None)
+    if outcome == "failed":
+        job_manager.append(job_id, "\n*** %s failed on the project folder ***\n" % failed_at)
+    return outcome
+
+
 def _run_project_pipeline(job_id, data, folders, project_run=None, files_by_folder=None):
     """Run the full pipeline for each folder in sequence.
 
     Skips failed folders and continues with the next; stops entirely on
     cancel. Updates job["folders"] with per-folder status. With a project
     run record, each folder gets its own run record (undoable on its own).
+    Steps about the project folder as a whole (ROOT_ONLY_STEPS) run once on it.
     """
     total = len(folders)
     failed_folders = []
     cancelled = False
-    for fi, folder in enumerate(folders):
+    folder_base, _ = _split_root_steps(data)
+    has_folder_steps = bool(build_pipeline(dict(folder_base, photo_dir=folders[0]))) if folders else False
+    before = _run_root_steps(job_id, data, "before")
+    if before == "cancelled":
+        cancelled = True
+    elif before == "failed":
+        failed_folders.append(os.path.basename(data.get("photo_dir") or ""))
+    for fi, folder in enumerate(folders if has_folder_steps and not cancelled else []):
         if _cancel_requested(job_id):
             cancelled = True
             break
@@ -593,7 +643,7 @@ def _run_project_pipeline(job_id, data, folders, project_run=None, files_by_fold
                            + "#" * 60 + "\n")
 
         # Build pipeline for this folder
-        folder_data = dict(data)
+        folder_data = dict(folder_base)
         folder_data["photo_dir"] = folder
         steps = build_pipeline(folder_data)
         if not steps:
@@ -635,6 +685,12 @@ def _run_project_pipeline(job_id, data, folders, project_run=None, files_by_fold
             with job_manager.edit(job_id) as job:
                 job["folders"][fi]["status"] = "done"
 
+    if not has_folder_steps:
+        with job_manager.edit(job_id) as job:
+            for info in job["folders"]:
+                info["status"] = "done"
+    if not cancelled and _run_root_steps(job_id, data, "after") == "cancelled":
+        cancelled = True
     if project_run is not None:
         _finish_project_run(project_run, "cancelled" if cancelled else "done", failed_folders)
     if cancelled:
@@ -2444,7 +2500,11 @@ def api_catalog_status():
         return jsonify({"exists": False, "path": target})
 
     stats = catalog_stats(db_path)
-    return jsonify({"exists": True, "path": target, "stats": stats})
+    try:
+        modified = os.path.getmtime(db_path)
+    except OSError:
+        modified = None
+    return jsonify({"exists": True, "path": target, "stats": stats, "modified": modified})
 
 
 @app.route("/api/catalog/subcatalogs")
@@ -3924,10 +3984,24 @@ def _preview_rows(folder, step_label, plans, renames):
     return kept
 
 
-def _preview_folder(job_id, folder, data, sections, rows):
+def _preview_folder(job_id, folder, data, sections, rows, files=None, steps=None):
+    """Dry-run the steps on one folder (only ``files`` when given)."""
     folder_data = dict(data)
     folder_data["photo_dir"] = folder
-    for i, step in enumerate(build_pipeline(folder_data)):
+    steps = build_pipeline(folder_data) if steps is None else steps
+    list_path = _write_file_list(files) if files is not None else None
+    try:
+        _preview_steps(job_id, folder, _with_file_list(steps, list_path) if list_path else steps, sections, rows)
+    finally:
+        if list_path:
+            try:
+                os.unlink(list_path)
+            except OSError:
+                pass
+
+
+def _preview_steps(job_id, folder, steps, sections, rows):
+    for i, step in enumerate(steps):
         if _cancel_requested(job_id):
             return
         section = {"folder": folder, "step": step["label"], "note": None, "rows_total": 0}
@@ -3953,15 +4027,29 @@ def _preview_folder(job_id, folder, data, sections, rows):
             job["preview"] = {"sections": list(sections), "rows": rows}
 
 
-def _run_preview(job_id, data, folders):
+def _run_preview(job_id, data, folders, files_by_folder=None, project=False):
     sections, rows = [], []
     job_manager.update(job_id, preview={"sections": sections, "rows": rows})
+    folder_data = _split_root_steps(data)[0] if project else data
+    if project:
+        before = _root_steps(data, "before")
+        if before:
+            _preview_folder(job_id, data["photo_dir"], data, sections, rows, steps=before)
     for folder in folders:
         if _cancel_requested(job_id):
             return
+        files = None
+        if files_by_folder is not None:
+            files = files_by_folder.get(os.path.realpath(folder))
+            if not files:
+                continue
         if len(folders) > 1:
             job_manager.append(job_id, "\n# Folder %s\n" % os.path.basename(folder))
-        _preview_folder(job_id, folder, data, sections, rows)
+        _preview_folder(job_id, folder, folder_data, sections, rows, files=files)
+    if project and not _cancel_requested(job_id):
+        after = _root_steps(data, "after")
+        if after:
+            _preview_folder(job_id, data["photo_dir"], data, sections, rows, steps=after)
     job_manager.append(job_id, "\n*** Preview ready: %d change(s) ***\n" % len(rows))
     job_manager.update(job_id, status="done")
 
@@ -3991,11 +4079,18 @@ def api_preview():
         if not folders:
             return jsonify({"error": "No valid subfolders found"}), 400
     try:
+        files_by_folder = _parse_ticked_files(data, folders)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if files_by_folder is not None and not any(files_by_folder.values()):
+        return jsonify({"error": "No photos are ticked"}), 400
+    try:
         job_id = job_manager.create("preview", [s["label"] for s in steps], folder=photo_dir,
                                     lock="exclusive", log="Preview (dry run): nothing is changed\n")
     except FolderBusy as busy:
         return _busy_response(busy)
-    job_manager.start_thread(job_id, _run_preview, job_id, data, folders)
+    job_manager.start_thread(job_id, _run_preview, job_id, data, folders, files_by_folder,
+                             bool(project_folders and isinstance(project_folders, list)))
     return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps]})
 
 

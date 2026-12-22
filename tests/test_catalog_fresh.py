@@ -148,3 +148,11 @@ def test_run_end_reindexes_library_folders(client, tmp_path):
     rows = _rows(db)
     assert rows["x.jpg"][3] == "Jane" and rows["y.jpg"][3] == "Jane"
     assert rows["z.jpg"][3] in ("", None)
+
+
+def test_catalog_status_says_when_it_was_last_written(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    before = time.time()
+    _build(lib)
+    data = client.get("/api/catalog/status", query_string={"path": str(lib)}).get_json()
+    assert data["exists"] and before - 2 <= data["modified"] <= time.time() + 2

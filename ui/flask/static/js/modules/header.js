@@ -154,18 +154,24 @@ export function initHeader({ store, legacy, doc = document }) {
   }
   updateBadge();
 
-  // ---- Library catalog state ----
+  // ---- Library catalog state (and keeping it fresh) ----
+
+  let catalogExists = false;
+  let updating = false;
 
   async function updateCatalogState() {
     const { library } = store.get();
     if (!library) {
       catalogState.hidden = true;
+      catalogExists = false;
       return;
     }
     catalogState.hidden = false;
+    if (updating) return;
     try {
       const res = await fetch("/api/catalog/status?path=" + encodeURIComponent(library));
       const data = await res.json();
+      catalogExists = !!data.exists;
       if (data.exists && data.stats) {
         catalogState.innerHTML = `<i class="bi bi-check-circle-fill" aria-hidden="true"></i> Library · ${formatCount(data.stats.total_files || 0)} photos`;
         catalogState.title = `Library catalog of ${library}`;
@@ -178,7 +184,40 @@ export function initHeader({ store, legacy, doc = document }) {
     }
   }
   store.subscribe(["library"], updateCatalogState);
-  updateCatalogState();
+  const catalogReady = updateCatalogState();
+
+  // Opening a folder inside the library brings its catalog rows up to date
+  // (new, changed and deleted photos) in the background.
+  async function freshen(folder) {
+    const { library } = store.get();
+    if (!library || !(folder === library || folder.startsWith(library.replace(/\/+$/, "") + "/"))) return;
+    await catalogReady;
+    if (!catalogExists || updating) return;
+    let res;
+    try {
+      res = await fetch("/api/catalog/update", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ library, folder }),
+      });
+    } catch (e) {
+      return;
+    }
+    if (res.status !== 202) return;               // busy or not indexable: nothing to show
+    const { job_id: jobId } = await res.json();
+    updating = true;
+    catalogState.innerHTML = '<i class="bi bi-arrow-repeat" aria-hidden="true"></i> Library \u00b7 updating\u2026';
+    for (let i = 0; i < 600; i += 1) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try {
+        const job = await (await fetch("/api/status/" + encodeURIComponent(jobId))).json();
+        if (job.status !== "running") break;
+      } catch (e) {
+        break;
+      }
+    }
+    updating = false;
+    updateCatalogState();
+  }
 
   // ---- The open folder ----
 
@@ -209,6 +248,7 @@ export function initHeader({ store, legacy, doc = document }) {
     button.title = path + " (/ to change)";
     store.set({ folder: path, recent: addRecent(store.get().recent, path) });
     if (!menu.hidden) renderRecent();
+    freshen(path);
   });
 
   // Reopen the last folder
