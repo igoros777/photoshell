@@ -428,10 +428,45 @@ export function initGrid({ store, legacy, doc = document }) {
     }
   }, true);
 
+  async function selectedItems() {
+    const loaded = new Set(list().map((it) => it.id));
+    const items = selection.ids().some((id) => !loaded.has(id)) ? await allMatching() : list();
+    return items.filter((it) => selection.has(it.id));
+  }
+
+  // Copies only (never overwrites), so there's nothing to undo.
+  async function copySelected() {
+    const items = (await selectedItems()).filter((it) => !it.missing);
+    if (!items.length) return;
+    const start = state.source && state.source.kind === "folder" ? state.source.path : undefined;
+    const dest = await legacy.pickFolder(start);
+    if (!dest) return;
+    try {
+      const res = await fetch("/api/copy_files", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files: items.map((it) => it.path), dest }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        legacy.showToast(data.error || "Couldn't copy the photos", "danger");
+        return;
+      }
+      const skipped = (data.skipped || []).length;
+      const where = dest.replace(/\/+$/, "").split("/").pop() || dest;
+      legacy.showToast(`Copied ${formatCount(data.copied)} photo${data.copied === 1 ? "" : "s"} to ${where}` +
+                       (skipped ? ` · ${formatCount(skipped)} skipped` : ""), skipped ? "warning" : "success");
+      const shown = state.source && state.source.kind === "folder" && state.source.path;
+      if (shown && (dest === shown || dest.startsWith(shown + "/"))) load(state.source, { keepSelection: true });
+    } catch (e) {
+      legacy.showToast("Couldn't copy the photos", "danger");
+    }
+  }
+
   bar.addEventListener("click", (e) => {
     const action = e.target.closest("[data-action]");
     if (!action) return;
-    if (action.dataset.action === "all") selectAll();
+    if (action.dataset.action === "copy") copySelected();
+    else if (action.dataset.action === "all") selectAll();
     else if (action.dataset.action === "none") selection.clear();
     else if (action.dataset.action === "invert") {
       allMatching().then((items) => selection.invert(items));
@@ -454,7 +489,7 @@ export function initGrid({ store, legacy, doc = document }) {
   }
 
   function showFolder(path) {
-    load({ kind: "folder", path, recursive: !store.get().thisLevelOnly });
+    return load({ kind: "folder", path, recursive: !store.get().thisLevelOnly });
   }
 
   thisLevel.checked = store.get().thisLevelOnly;
@@ -502,10 +537,7 @@ export function initGrid({ store, legacy, doc = document }) {
     showFolder,
     current: () => state.source,
     // The selected photos (all of them, also ones not loaded), in visible order
-    selectedItems: async () => {
-      const loaded = new Set(list().map((it) => it.id));
-      const items = selection.ids().some((id) => !loaded.has(id)) ? await allMatching() : list();
-      return items.filter((it) => selection.has(it.id));
-    },
+    selectedItems,
+    selectAll,
   };
 }

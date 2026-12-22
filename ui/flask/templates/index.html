@@ -1287,8 +1287,8 @@
         <div class="ps-query-chips" id="ps-query-chips" aria-label="Search terms"></div>
         <div class="ps-search-notes" id="ps-search-notes" aria-live="polite"></div>
 
-        <!-- Folder metadata stats -->
-        <div id="folder-meta-stats" class="folder-meta-stats" style="display:none"></div>
+        <!-- Coverage: what share of the photos has GPS, a caption, keywords, a headline -->
+        <div class="ps-coverage" id="ps-coverage" aria-label="Metadata coverage"></div>
 
         <!-- Photo content views (tabs + grid/map/blur) -->
         <div id="photo-thumbs" class="photo-thumbs-container" style="display:none">
@@ -1313,6 +1313,7 @@
                     <button type="button" class="ps-link-button" data-action="all" title="Select every matching photo (Ctrl+A)">All</button>
                     <button type="button" class="ps-link-button" data-action="none" title="Clear the selection (Esc)">None</button>
                     <button type="button" class="ps-link-button" data-action="invert">Invert</button>
+                    <button type="button" class="ps-link-button" data-action="copy" title="Copy the selected photos into another folder (makes copies; nothing to undo)">Copy selected to…</button>
                 </div>
             </div>
             <div class="photo-thumbs-grid ps-grid" id="photo-thumbs-grid" role="listbox" aria-multiselectable="true"

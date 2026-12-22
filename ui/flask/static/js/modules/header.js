@@ -5,6 +5,7 @@
 // The pure helpers at the top are unit-tested; initHeader() wires the DOM.
 
 import { escapeHtml, formatCount } from "./util.js";
+import { headerParts } from "./chips.js";
 
 export const MAX_RECENT = 10;
 
@@ -181,11 +182,27 @@ export function initHeader({ store, legacy, doc = document }) {
 
   // ---- The open folder ----
 
+  // The folder's photo count, GPS share and dates (from the coverage summary)
+  const meta = $("header-meta");
+  doc.addEventListener("ps:summary", (e) => {
+    if (e.detail.scope !== "folder") return;           // in Library scope the header still describes the folder
+    meta.textContent = "";
+    if (!e.detail.summary) return;
+    for (const part of headerParts(e.detail.summary)) {
+      const span = doc.createElement("span");
+      span.className = "header-meta-item";
+      span.textContent = part;
+      meta.appendChild(span);
+    }
+  });
+
   doc.addEventListener("ps:folder", (e) => {
     const path = e.detail.path;
     if (!path) {
       label.textContent = "Choose a folder";
       button.title = "Open a folder (/)";
+      meta.textContent = "";
+      if (e.detail.cleared) store.set({ folder: "" });
       return;
     }
     label.textContent = folderName(path);

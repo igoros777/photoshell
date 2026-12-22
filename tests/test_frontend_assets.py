@@ -117,7 +117,7 @@ LEGACY_IDS = [
     "workflow-form", "photo_dir", "btn-browse", "btn-validate", "folder-status", "location_override",
     "preset-select", "btn-run", "btn-preview", "btn-cancel", "btn-validate-workflow", "btn-reset",
     "pipeline-strip", "inspector-panel", "inspector-title", "inspector-content", "order-warning",
-    "validation-result", "advisory-panel", "folder-meta-stats", "photo-thumbs", "photo-thumbs-grid",
+    "validation-result", "advisory-panel", "photo-thumbs", "photo-thumbs-grid",   # folder-meta-stats -> ps-coverage
     "map-view", "blur-view", "pipeline-progress", "log-panel", "preview-panel", "runs-panel",
     "runs-list", "header-meta", "photoPreviewModal", "folderBrowserModal",
 ]
@@ -287,3 +287,16 @@ def test_filterbar_and_moved_controls(client):
     for element_id in ("search-dir", "catalog-status", "btn-catalog-build", "btn-catalog-update",
                        "btn-catalog-prune", "btn-catalog-remove", "catalog-log"):
         assert _inside(tree, element_id, container_id="ps-settings"), element_id
+
+
+def test_coverage_chips_and_copy_action(client):
+    tree = _tree(client)
+    assert _inside(tree, "ps-coverage", container_class="ps-canvas")
+    assert "folder-meta-stats" not in tree.ids
+    html = _index(client)
+    assert re.search(r'<button[^>]*data-action="copy"[^>]*>\s*Copy selected to', html)
+    js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    for name in ("enableStep:", "pickFolder:"):
+        assert name in js, name
+    for gone in ("function fetchFolderMetaStats", "function renderFolderMetaStats", "function updateHeaderMeta"):
+        assert gone not in js, gone

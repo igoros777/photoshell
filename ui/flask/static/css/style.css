@@ -3048,3 +3048,54 @@ body {
 .ps-dialog-subtitle { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
 .ps-dialog-help { margin: 0 0 var(--ps-space-sm); font-size: 12px; color: var(--ps-text-muted); }
 .ps-dialog-status { margin-top: 4px; font-size: 12px; }
+
+/* ---- Coverage chips (2.0) ---- */
+
+.ps-coverage { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ps-space-sm); min-height: 26px; }
+.ps-coverage:empty { display: none; }
+.ps-cov { display: inline-flex; align-items: center; }
+.ps-cov-chip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    height: 26px;
+    padding: 0 10px;
+    overflow: hidden;
+    border: 1px solid var(--ps-border);
+    border-radius: var(--ps-radius-md);
+    background: var(--ps-surface);
+    color: var(--ps-text);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.ps-cov-chip > :not(.ps-cov-bar) { position: relative; }
+.ps-cov-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: var(--ps-cov);
+    background: var(--ps-success);
+}
+.ps-cov-chip:hover { border-color: var(--ps-text-dim); }
+.ps-cov-chip[aria-pressed="true"] { border-color: var(--ps-accent); background: var(--ps-accent-muted); }
+.ps-cov-chip:focus-visible, .ps-cov-fix:focus-visible { outline: 2px solid var(--ps-accent); outline-offset: 1px; }
+.ps-cov-complete { color: var(--ps-text-muted); }
+.ps-cov:has(.ps-cov-fix) .ps-cov-chip { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.ps-cov-fix {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--ps-border);
+    border-left: none;
+    border-radius: 0 var(--ps-radius-md) var(--ps-radius-md) 0;
+    background: transparent;
+    color: var(--ps-accent);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.ps-cov-fix:hover { background: rgba(255, 255, 255, 0.04); color: var(--ps-accent-hover); }
+.ps-coverage-note { font-size: 12px; color: var(--ps-text-muted); }
+/* The photo area scrolls: its rows keep their height (a wrapped chip row must not overlap the grid) */
+.ps-canvas > * { flex-shrink: 0; }

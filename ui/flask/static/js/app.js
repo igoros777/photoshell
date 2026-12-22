@@ -11,7 +11,6 @@ document.addEventListener("DOMContentLoaded", function() {
     var validationResult = document.getElementById("validation-result");
     var advisoryPanel  = document.getElementById("advisory-panel");
     var folderStatus   = document.getElementById("folder-status");
-    var folderMetaStats = document.getElementById("folder-meta-stats");
     var logPanel       = document.getElementById("log-panel");
     var progressBar    = document.getElementById("pipeline-progress");
     var stepsContainer = document.getElementById("pipeline-steps");
@@ -838,34 +837,6 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // ---- Header meta update ----
 
-    function updateHeaderMeta(stats) {
-        var meta = document.getElementById("header-meta");
-        if (!meta) return;
-        if (!stats) { meta.innerHTML = ''; return; }
-        meta.innerHTML = '';
-        // Photo count (the folder itself is on the header's folder button)
-        if (stats.total !== undefined) {
-            var countEl = document.createElement('span');
-            countEl.className = 'header-meta-item';
-            countEl.textContent = stats.total + ' photos';
-            meta.appendChild(countEl);
-        }
-        // GPS %
-        if (stats.pct_gps !== undefined) {
-            var gpsEl = document.createElement('span');
-            gpsEl.className = 'header-meta-item';
-            gpsEl.textContent = stats.pct_gps + '% GPS';
-            meta.appendChild(gpsEl);
-        }
-        // Date range
-        if (stats.date_min && stats.date_max) {
-            var dateEl = document.createElement('span');
-            dateEl.className = 'header-meta-item';
-            dateEl.textContent = formatExifDateRange(stats.date_min, stats.date_max);
-            meta.appendChild(dateEl);
-        }
-    }
-
     // ---- Pipeline strip ----
 
     // warningSteps: indexes of steps that finished with per-file failures
@@ -921,13 +892,12 @@ document.addEventListener("DOMContentLoaded", function() {
         if (!path) {
             lastResolvedPath = "";
             setFolderStatus("");
-            hideFolderMetaStats();
             hidePhotoThumbs();
             hideContentViewTabs();
             hideBackupRow();
             photoDirInput.classList.remove("is-valid", "is-invalid");
             folderValid = false;
-            updateHeaderMeta(null);
+            psEmit("ps:folder", {path: "", cleared: true});
             return;
         }
 
@@ -946,7 +916,6 @@ document.addEventListener("DOMContentLoaded", function() {
                     photoDirInput.classList.add("is-invalid");
                     folderValid = false;
                     psEmit("ps:folder", {path: "", error: data.reason});
-                    updateHeaderMeta(null);
                     hidePhotoThumbs();
                     hideContentViewTabs();
             hideBackupRow();
@@ -996,7 +965,6 @@ document.addEventListener("DOMContentLoaded", function() {
 
                     // Only reload data if the resolved path actually changed
                     if (isNewPath) {
-                        fetchFolderMetaStats(resolvedPath);
                         showPhotoGrid(resolvedPath);
                         resetMapState();
                         checkBlurResultsAvailable(resolvedPath);
@@ -1011,7 +979,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     "text-danger"
                 );
                 folderValid = false;
-                updateHeaderMeta(null);
+                psEmit("ps:folder", {path: "", error: "Could not check the folder"});
                 hidePhotoThumbs();
                 hideContentViewTabs();
             hideBackupRow();
@@ -1025,120 +993,6 @@ document.addEventListener("DOMContentLoaded", function() {
         var current = parseInt(input.value, 10);
         if (current === 0 && photoCount > 60) {
             input.value = "60";
-        }
-    }
-
-    function hideFolderMetaStats() {
-        folderMetaStats.style.display = "none";
-        folderMetaStats.innerHTML = "";
-    }
-
-    function fetchFolderMetaStats(resolvedPath) {
-        lastMetaPath = resolvedPath;
-        folderMetaStats.innerHTML = '<span class="text-muted"><i class="bi bi-hourglass-split"></i> Scanning metadata...</span>';
-        folderMetaStats.style.display = "block";
-
-        fetch("/api/folder_meta?path=" + encodeURIComponent(resolvedPath))
-            .then(function(res) {
-                return res.json().then(function(data) {
-                    return {ok: res.ok, data: data};
-                });
-            })
-            .then(function(result) {
-                if (!result.ok || result.data.error) {
-                    var msg = (result.data && result.data.error) || "HTTP error";
-                    folderMetaStats.innerHTML = '';
-                    var span = document.createElement('span');
-                    span.className = 'text-muted';
-                    var warnIcon = document.createElement('i');
-                    warnIcon.className = 'bi bi-exclamation-triangle';
-                    span.appendChild(warnIcon);
-                    span.appendChild(document.createTextNode(' ' + msg));
-                    folderMetaStats.appendChild(span);
-                    return;
-                }
-                renderFolderMetaStats(result.data);
-                // Update header meta with stats
-                updateHeaderMeta(result.data);
-            })
-            .catch(function(err) {
-                folderMetaStats.innerHTML = '';
-                var span = document.createElement('span');
-                span.className = 'text-muted';
-                var warnIcon = document.createElement('i');
-                warnIcon.className = 'bi bi-exclamation-triangle';
-                span.appendChild(warnIcon);
-                span.appendChild(document.createTextNode(' Metadata scan unavailable: ' + (err.message || err)));
-                folderMetaStats.appendChild(span);
-            });
-    }
-
-    var lastMetaPath = "";  // track resolved path for "scan all" button
-
-    function renderFolderMetaStats(d) {
-        var isSampled = d.sampled < d.total;
-        var sampleNote = isSampled
-            ? " (sampled " + d.sampled + " of " + d.total + ")"
-            : " (" + d.total + " files)";
-
-        folderMetaStats.innerHTML = "";
-        folderMetaStats.style.display = "block";
-
-        var label = document.createElement("span");
-        label.className = "fms-label";
-        label.textContent = "Metadata coverage" + sampleNote + ":";
-        folderMetaStats.appendChild(label);
-
-        var statsHtml =
-            renderMetaStat("bi-geo-alt-fill", "GPS", d.has_gps, d.sampled, d.pct_gps) +
-            renderMetaStat("bi-card-text", "IPTC Caption", d.has_caption, d.sampled, d.pct_caption) +
-            renderMetaStat("bi-chat-square-text", "UserComment", d.has_comment, d.sampled, d.pct_comment) +
-            renderMetaStat("bi-tags-fill", "Keywords", d.has_keywords || 0, d.sampled, d.pct_keywords || 0);
-
-        // Date range
-        if (d.date_min && d.date_max) {
-            var dateStr = formatExifDateRange(d.date_min, d.date_max);
-            statsHtml += '<span class="fms-stat" style="color:var(--ps-text)">'
-                + '<i class="bi bi-calendar-range"></i> ' + dateStr + '</span>';
-        }
-
-        // Camera breakdown
-        if (d.cameras && Object.keys(d.cameras).length > 0) {
-            var cameraStr = formatCameraBreakdown(d.cameras);
-            statsHtml += '<span class="fms-stat" style="color:var(--ps-text)" title="'
-                + formatCameraFull(d.cameras) + '">'
-                + '<i class="bi bi-camera"></i> ' + cameraStr + '</span>';
-        }
-
-        folderMetaStats.insertAdjacentHTML("beforeend", statsHtml);
-
-        // Show "Scan all" button if this was a sample
-        if (isSampled && lastMetaPath) {
-            var scanBtn = document.createElement("button");
-            scanBtn.type = "button";
-            scanBtn.className = "btn btn-sm btn-photoshell";
-            scanBtn.style.marginLeft = "auto";
-            scanBtn.style.fontSize = "11px";
-            scanBtn.style.padding = "2px 8px";
-            scanBtn.innerHTML = '<i class="bi bi-arrow-repeat"></i> Scan all ' + d.total;
-            scanBtn.addEventListener("click", function() {
-                scanBtn.disabled = true;
-                scanBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Scanning...';
-                fetch("/api/folder_meta?path=" + encodeURIComponent(lastMetaPath) + "&limit=0")
-                    .then(function(res) { return res.json(); })
-                    .then(function(data) {
-                        if (data.error) {
-                            scanBtn.textContent = "Error: " + data.error;
-                            return;
-                        }
-                        renderFolderMetaStats(data);
-                        updateHeaderMeta(data);
-                    })
-                    .catch(function() {
-                        scanBtn.textContent = "Scan failed";
-                    });
-            });
-            folderMetaStats.appendChild(scanBtn);
         }
     }
 
@@ -1171,23 +1025,6 @@ document.addEventListener("DOMContentLoaded", function() {
         return formatExifDate(dmin) + " \u2013 " + formatExifDate(dmax);
     }
 
-    function formatCameraBreakdown(cameras) {
-        var sorted = Object.keys(cameras).sort(function(a, b) { return cameras[b] - cameras[a]; });
-        var parts = [];
-        var shown = Math.min(sorted.length, 2);
-        for (var i = 0; i < shown; i++) {
-            parts.push(sorted[i] + " (" + cameras[sorted[i]] + ")");
-        }
-        if (sorted.length > shown) {
-            parts.push("+" + (sorted.length - shown) + " more");
-        }
-        return parts.join(", ");
-    }
-
-    function formatCameraFull(cameras) {
-        var sorted = Object.keys(cameras).sort(function(a, b) { return cameras[b] - cameras[a]; });
-        return sorted.map(function(m) { return m + ": " + cameras[m]; }).join(", ");
-    }
 
     function renderMetaStat(icon, label, count, total, pct) {
         var cls = "fms-none";
@@ -2682,13 +2519,12 @@ document.addEventListener("DOMContentLoaded", function() {
         var val = photoDirInput.value.trim();
         if (!val) {
             setFolderStatus("");
-            hideFolderMetaStats();
             hidePhotoThumbs();
             hideContentViewTabs();
             hideBackupRow();
             photoDirInput.classList.remove("is-valid", "is-invalid");
             folderValid = false;
-            updateHeaderMeta(null);
+            psEmit("ps:folder", {path: "", cleared: true});
             return;
         }
         validateTimer = setTimeout(function() {
@@ -2890,9 +2726,28 @@ document.addEventListener("DOMContentLoaded", function() {
     // Track which input the folder browser was opened for.
     var browserTarget = null;
 
+    var browserPick = null;     // resolve() of pickFolder(), while it's open
+
+    function pickFolder(startPath) {
+        return new Promise(function(resolve) {
+            browserTarget = "pick";
+            browserPick = resolve;
+            browseToPath(startPath || lastResolvedPath || "/");
+            browserModal.show();
+        });
+    }
+
+    document.getElementById("folderBrowserModal").addEventListener("hidden.bs.modal", function() {
+        if (browserPick) { var done = browserPick; browserPick = null; done(null); }
+    });
+
     browserSelectBtn.addEventListener("click", function() {
         var selected = browserPathInput.value.trim();
-        if (selected) {
+        if (selected && browserTarget === "pick" && browserPick) {
+            var done = browserPick;
+            browserPick = null;
+            done(selected);
+        } else if (selected) {
             if (browserTarget === "backup-dest") {
                 document.getElementById("backup-dest").value = selected;
             } else if (browserTarget === "search-dir") {
@@ -3703,7 +3558,6 @@ document.addEventListener("DOMContentLoaded", function() {
                         if (lastResolvedPath) {
                             checkBlurResultsAvailable(lastResolvedPath);
                             fetchStockComplianceResults(lastResolvedPath);
-                            fetchFolderMetaStats(lastResolvedPath);
                             psEmit("ps:grid-refresh", {path: lastResolvedPath});
                             refreshRuns();
                         }
@@ -4275,11 +4129,10 @@ document.addEventListener("DOMContentLoaded", function() {
         folderValid = false;
         photoDirInput.classList.remove("is-valid", "is-invalid");
         setFolderStatus("");
-        hideFolderMetaStats();
         hidePhotoThumbs();
         hideContentViewTabs();
-        updateHeaderMeta(null);
         lastResolvedPath = "";
+        psEmit("ps:folder", {path: "", cleared: true});
     });
 
     // ---- Drag-and-Drop folder selection ----
@@ -4945,6 +4798,15 @@ document.addEventListener("DOMContentLoaded", function() {
             thumbFiles = paths.map(function(p) { return {path: p, name: p.split("/").pop()}; });
             openThumbPreview(index || 0);
         },
+        enableStep: function(enableKey) {
+            var cb = document.querySelector('input.section-toggle[name="' + enableKey + '"]');
+            if (!cb || cb.disabled) return false;
+            if (!cb.checked) cb.click();
+            var step = cb.closest(".sidebar-step");
+            if (step && activeStepKey !== step.dataset.step) step.click();
+            return true;
+        },
+        pickFolder: pickFolder,
         fetchPrompts: fetchPrompts,
         fetchOllamaModels: fetchOllamaModels,
         checkCatalogStatus: checkCatalogStatus,

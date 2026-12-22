@@ -6,7 +6,8 @@
 // The pure helpers at the top are unit-tested; initFilterbar() wires the DOM.
 
 import { describeQuery, parseQuery, removeToken } from "./query.js";
-import { escapeHtml } from "./util.js";
+import { camerasLabel, chipsFromSummary, dateRangeLabel } from "./chips.js";
+import { escapeHtml, formatCount } from "./util.js";
 
 const DEBOUNCE_MS = 300;
 const MAX_SUGGESTIONS = 12;
@@ -156,17 +157,15 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
       if (!library) {
         showNotes([{ text: "Choose your library folder to search across shoots.", kind: "warning",
                      action: { label: "Choose\u2026", onClick: () => settings.open() } }]);
-        return;
+        return Promise.resolve();
       }
       showNotes(parseNotes);
-      grid.showQuery(requestBody(q), { library: true, onResult });
-      return;
+      return grid.showQuery(requestBody(q), { library: true, onResult });
     }
     const folder = legacy.currentFolder();
     showNotes(parseNotes);
-    if (!folder) return;
-    if (isEmptyQuery(q)) grid.showFolder(folder);
-    else grid.showQuery(requestBody(q), { library: false, onResult });
+    if (!folder) return Promise.resolve();
+    return isEmptyQuery(q) ? grid.showFolder(folder) : grid.showQuery(requestBody(q), { library: false, onResult });
   }
 
   input.addEventListener("input", () => {
@@ -410,6 +409,104 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     } finally {
       aiRun.disabled = false;
     }
+  });
+
+  // ---- Coverage chips: filter to the photos missing something; set up the fixing step ----
+
+  const coverage = $("ps-coverage");
+  let coverageRequest = 0;
+
+  function hasToken(token) {
+    return input.value.split(/\s+/).includes(token);
+  }
+
+  function toggleToken(token) {
+    setQuery(hasToken(token) ? removeToken(input.value, token) : (input.value.trim() + " " + token).trim());
+    return run();
+  }
+
+  async function fix(chip) {
+    if (!legacy.enableStep(chip.step)) {
+      legacy.showToast("That step can't be turned on with the steps already ticked", "warning");
+      return;
+    }
+    if (!hasToken(chip.token)) await toggleToken(chip.token);
+    await grid.selectAll();
+    store.set({ inspectorOpen: true });
+  }
+
+  function renderCoverage(summary) {
+    coverage.textContent = "";
+    if (summary.error) {
+      coverage.innerHTML = `<span class="ps-coverage-note">${escapeHtml(summary.error)}</span>`;
+      return;
+    }
+    for (const chip of chipsFromSummary(summary)) {
+      const group = doc.createElement("span");
+      group.className = "ps-cov";
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "ps-cov-chip" + (chip.count === chip.total ? " ps-cov-complete" : "");
+      button.setAttribute("aria-pressed", hasToken(chip.token) ? "true" : "false");
+      button.title = chip.count === chip.total ? `Every photo has ${chip.key}` : `Show the photos without ${chip.key}`;
+      button.innerHTML = `<span class="ps-cov-bar" style="--ps-cov:${Math.round((100 * chip.count) / chip.total)}%"></span>${escapeHtml(chip.label)}`;
+      button.addEventListener("click", () => toggleToken(chip.token).then(() => renderCoverage(summary)));
+      group.appendChild(button);
+      if (chip.count < chip.total) {
+        const action = doc.createElement("button");
+        action.type = "button";
+        action.className = "ps-cov-fix";
+        action.textContent = "\u25b8 " + chip.action;
+        action.title = `Tick the step that fills in ${chip.key}, select the photos without it and open the step`;
+        // app.js closes a step's settings on any click in the photo area: this click opens one
+        action.addEventListener("click", (e) => { e.stopPropagation(); fix(chip); });
+        group.appendChild(action);
+      }
+      coverage.appendChild(group);
+    }
+    const extra = [dateRangeLabel(summary.date_min, summary.date_max), camerasLabel(summary.cameras)].filter(Boolean);
+    if (summary.source === "catalog" && summary.indexed < summary.total) {
+      extra.push(`catalog covers ${formatCount(summary.indexed)} of ${formatCount(summary.total)}`);
+    }
+    if (extra.length) {
+      const span = doc.createElement("span");
+      span.className = "ps-coverage-note";
+      span.textContent = extra.join(" \u00b7 ");
+      coverage.appendChild(span);
+    }
+  }
+
+  async function refreshCoverage() {
+    const { scope, library, thisLevelOnly } = store.get();
+    const path = scope === "library" ? library : legacy.currentFolder();
+    const mine = ++coverageRequest;
+    if (!path) {
+      coverage.textContent = "";
+      doc.dispatchEvent(new CustomEvent("ps:summary", { detail: { summary: null, scope } }));
+      return;
+    }
+    const params = new URLSearchParams({ path, recursive: scope === "library" || !thisLevelOnly ? "1" : "0" });
+    if (library) params.set("library", library);
+    coverage.innerHTML = '<span class="ps-coverage-note">Reading the photos\u2026</span>';
+    let summary;
+    try {
+      summary = await (await fetch("/api/folder_summary?" + params.toString())).json();
+    } catch (e) {
+      summary = { error: "Couldn't read the photos" };
+    }
+    if (mine !== coverageRequest) return;
+    renderCoverage(summary);
+    if (!summary.error) doc.dispatchEvent(new CustomEvent("ps:summary", { detail: { summary, scope } }));
+  }
+
+  doc.addEventListener("ps:folder", refreshCoverage);
+  doc.addEventListener("ps:grid-refresh", refreshCoverage);
+  store.subscribe(["scope", "thisLevelOnly", "library"], refreshCoverage);
+  input.addEventListener("input", () => {
+    coverage.querySelectorAll(".ps-cov-chip").forEach((b, i) => {
+      const chip = ["!gps", "!caption", "!keywords", "!headline"][i];
+      b.setAttribute("aria-pressed", hasToken(chip) ? "true" : "false");
+    });
   });
 
   // ---- Start: restore the scope and query ----
