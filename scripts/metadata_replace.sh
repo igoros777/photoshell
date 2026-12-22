@@ -140,6 +140,7 @@ except re.error as e:
 # Check each field for matches
 changes = []
 exif_args = []
+plan = []   # (field, full new value) for the UI preview
 
 for field in fields:
     # exiftool may return the tag without the group prefix
@@ -174,6 +175,7 @@ for field in fields:
             old_str = ', '.join(kw_list)
             new_str = ', '.join(new_kw_list)
             changes.append((field, old_str, new_str))
+            plan.append((field, new_kw_list or None))
             # Build exiftool args for keywords. Repeating -Keywords=VALUE
             # replaces the list; an empty -Keywords= followed by -Keywords+=
             # appends to the old list instead (it duplicated every keyword).
@@ -189,6 +191,7 @@ for field in fields:
         new_val = compiled.sub(replace, val_str)
         if new_val != val_str:
             changes.append((field, val_str, new_val))
+            plan.append((field, new_val if new_val != '' else None))
             exif_args.append(f'-{field}={new_val}')
 
 if not changes:
@@ -203,6 +206,11 @@ for field, old, new in changes:
     print(f'  MATCH  {fname}  {field}: \"{old}\" -> \"{new}\"', flush=True)
 
 if dry_run:
+    # The UI's preview reads these (see scripts/lib/common.sh ps_plan)
+    if os.environ.get('PHOTOSHELL_PROGRESS') == '1':
+        for field, new in plan:
+            row = {'file': os.path.abspath(file), 'tag': field, 'new': new}
+            print('@@plan ' + json.dumps(row, ensure_ascii=False), flush=True)
     sys.exit(0)
 
 def ensure_iptc_utf8(path):

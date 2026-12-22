@@ -291,6 +291,27 @@ ps_plan_note() {
     "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")"
 }
 
+# ps_plan_args FILE ARGS...: one plan line per exiftool "-TAG=VALUE" argument
+# (an empty VALUE plans a deletion). Other arguments (options, "-TAG<SRC"
+# copies, "+=" or "-=" edits, -codedcharacterset) are ignored.
+ps_plan_args() {
+  _ps_machine_lines || return 0
+  local file="$1" arg tag value
+  shift
+  for arg in "$@"; do
+    [[ "${arg}" == -?*=* ]] || continue
+    tag="${arg%%=*}"
+    tag="${tag#-}"
+    value="${arg#*=}"
+    [[ "${tag}" == *[\<\>+-] || "${tag,,}" == "codedcharacterset" ]] && continue
+    if [[ -z "${value}" ]]; then
+      ps_plan_delete "${file}" "${tag}"
+    else
+      ps_plan "${file}" "${tag}" "${value}"
+    fi
+  done
+}
+
 ps_renamed() {
   _ps_machine_lines || return 0
   printf '@@rename {"from":%s,"to":%s}\n' \

@@ -166,6 +166,8 @@ write_gps() {
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log "  [plan] Would set GPS: ${lat}, ${lng} (${lat_ref}, ${lng_ref})"
+    ps_plan_args "${file}" "-GPSLatitude=${abs_lat}" "-GPSLongitude=${abs_lng}" \
+      "-GPSLatitudeRef=${lat_ref}" "-GPSLongitudeRef=${lng_ref}"
     return 0
   fi
 

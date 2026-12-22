@@ -290,8 +290,9 @@ while IFS= read -r -d '' jpg; do
   echo "  source: $rel_source"
   echo "  candidates found: ${#candidates[@]} (picked: $(basename "$pick"))"
   echo "  rename: $base -> $new_name"
-  if [[ $DRY_RUN -eq 1 && "$jpg" != "$new_path" ]]; then
-    ps_renamed "$jpg" "$new_path"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    ps_plan_note "$jpg" "metadata copied from $orig_base"
+    [[ "$jpg" != "$new_path" ]] && ps_renamed "$jpg" "$new_path"
   fi
 
   if [[ $DRY_RUN -eq 0 ]]; then

@@ -34,7 +34,8 @@ def test_sync_copies_source_tags_keeps_orientation(tmp_path):
 def test_sync_failed_copy_keeps_metadata(tmp_path):
     processed, originals = _layout(tmp_path)
     export = make_jpeg(processed / "DSCF0002-Edit.jpg", {"Artist": "Editor"})
-    (originals / "DSCF0002.RAF").write_bytes(os.urandom(2048))
+    # Fixed bytes no format matches (random bytes are recognised as MP3 ~1% of the time)
+    (originals / "DSCF0002.RAF").write_bytes(bytes([0x8E, 0x13, 0x07, 0x91]) * 512)
     proc = run_script("sync_exif_and_rename.sh", [processed, "--orig-dir", originals], cwd=tmp_path)
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert export.exists()

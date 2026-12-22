@@ -168,6 +168,7 @@ process_file() {
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "  [plan] ${fname}  (${fields_written} field(s) would be written, ${fields_skipped} skipped)"
+    ps_plan_args "${file}" "${exif_args[@]}"
     return 0
   fi
 

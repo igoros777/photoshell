@@ -351,3 +351,14 @@ def test_geocode_forward_backslash_query_hits_cache(tmp_path):
         proc = run_probe(tmp_path, body, env=env, args=(r"Oak Bluffs\Vineyard",))
         assert "rc=0 out=41.39 -70.61 place" in proc.stdout, proc.stderr
     assert len(curl_calls(tmp_path)) == 1
+
+
+def test_lib_plan_args_turns_assignments_into_rows(tmp_path):
+    body = 'ps_plan_args a.jpg -overwrite_original -codedcharacterset=utf8 "-IPTC:By-line=Jane = Doe" -EXIF:Artist= "-Keywords+=x" "-XMP:Title<Headline" -n'
+    proc = run_probe(tmp_path, body, env=PROG)
+    assert proc.returncode == 0, proc.stderr
+    d = str(tmp_path)
+    assert _at_lines(proc.stdout, "plan") == [
+        {"file": d + "/a.jpg", "tag": "IPTC:By-line", "new": "Jane = Doe"},
+        {"file": d + "/a.jpg", "tag": "EXIF:Artist", "new": None},
+    ]

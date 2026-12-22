@@ -245,6 +245,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "[DRY-RUN] IPTC tags: ${SELECTED_IPTC_FIELDS[*]:-(none)}"
   for file in "${FILES[@]}"; do
     echo "[DRY-RUN] ${file}"
+    ps_plan_args "${file}" "${TAG_ARGS[@]}"
   done
   ps_exit_status
 fi

@@ -596,6 +596,15 @@ append_keywords_metadata() {
   fi
 }
 
+# The tag each workflow writes (for the UI preview's @@plan lines)
+workflow_tag() {
+  case "${WORKFLOW}" in
+    keywords) echo "IPTC:Keywords" ;;
+    headline) echo "IPTC:Headline" ;;
+    *) echo "IPTC:Caption-Abstract" ;;
+  esac
+}
+
 workflow_field_label() {
   case "${WORKFLOW}" in
     keywords) echo "IPTC Keywords" ;;
@@ -630,6 +639,7 @@ process_description_workflow() {
 
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       log "  PLAN  ${base}: would write $(workflow_field_label)"
+      ps_plan_ai "${file}" "$(workflow_tag)"
       OK_COUNT=$((OK_COUNT + 1))
       continue
     fi
@@ -679,6 +689,7 @@ process_keywords_workflow() {
 
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       log "  PLAN  ${base}: would write $(workflow_field_label)"
+      ps_plan_ai "${file}" "$(workflow_tag)"
       OK_COUNT=$((OK_COUNT + 1))
       continue
     fi
@@ -763,6 +774,7 @@ process_headline_workflow() {
 
     if [[ "${DRY_RUN}" -eq 1 ]]; then
       log "  PLAN  ${base}: would write $(workflow_field_label)"
+      ps_plan_ai "${file}" "$(workflow_tag)"
       OK_COUNT=$((OK_COUNT + 1))
       continue
     fi

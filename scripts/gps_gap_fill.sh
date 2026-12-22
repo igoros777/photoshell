@@ -268,15 +268,20 @@ fill_missing_gps() {
 
       echo "TAG  $(basename "${FNAMES[j]}") <- ${donor_name} (${gap_min}m ${gap_sec}s apart) [${donor_lat}, ${donor_lon}]"
 
+      # Determine ref tags from sign
+      local lat_ref="N" lon_ref="E"
+      if echo "${donor_lat}" | grep -q '^-'; then
+        lat_ref="S"
+      fi
+      if echo "${donor_lon}" | grep -q '^-'; then
+        lon_ref="W"
+      fi
+      if [[ ${DRY_RUN} -eq 1 ]]; then
+        ps_plan_args "${PWD}/${FNAMES[j]#./}" "-GPSLatitude=${donor_lat#-}" "-GPSLongitude=${donor_lon#-}" \
+          "-GPSLatitudeRef=${lat_ref}" "-GPSLongitudeRef=${lon_ref}"
+      fi
+
       if [[ ${DRY_RUN} -eq 0 ]]; then
-        # Determine ref tags from sign
-        local lat_ref="N" lon_ref="E"
-        if echo "${donor_lat}" | grep -q '^-'; then
-          lat_ref="S"
-        fi
-        if echo "${donor_lon}" | grep -q '^-'; then
-          lon_ref="W"
-        fi
 
         if ! exiftool -overwrite_original -n \
           "-GPSLatitude=${donor_lat}" \

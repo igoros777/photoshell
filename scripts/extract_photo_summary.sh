@@ -364,6 +364,8 @@ for input_file in "${FILES[@]}"; do
   photo_summary="$(extract_metadata)"
   if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
     echo "PLAN ${input_file##*/}: ${photo_summary}"
+    ps_plan "${input_file}" EXIF:ImageDescription "${photo_summary}"
+    ps_plan "${input_file}" EXIF:UserComment "${photo_summary}"
     ps_ok
   elif echo "${photo_summary}" && write_comment; then
     ps_ok
