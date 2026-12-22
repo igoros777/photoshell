@@ -213,3 +213,118 @@ ps_progress() {
   name="${name//[[:cntrl:]]/ }"
   printf '@@progress {"i":%d,"n":%d,"file":"%s"}\n' "$1" "$2" "${name}"
 }
+
+# ---------------------------------------------------------------------------
+# Metadata writes
+#   ps_iptc_utf8 FILE             recode existing IPTC to UTF-8 (no-op if already)
+#   ps_exiftool_write FILE ARGS   IPTC-aware write: recode, then write with
+#                                 CodedCharacterSet=UTF8; one retry with -m.
+#                                 Use it for writes that touch IPTC; pure EXIF or
+#                                 XMP writes can call exiftool directly.
+# ---------------------------------------------------------------------------
+
+# Without the recode, Latin-1 values written by older versions or other tools
+# (a copyright sign, accented names) would be relabelled as UTF-8 and garbled.
+ps_iptc_utf8() {
+  local file="$1"
+  [[ "$(exiftool -s3 -IPTC:CodedCharacterSet "${file}" 2>/dev/null)" == "UTF8" ]] && return 0
+  exiftool -q -q -m -overwrite_original -tagsfromfile @ -iptc:all -codedcharacterset=utf8 \
+    "${file}" >/dev/null 2>&1
+}
+
+ps_exiftool_write() {
+  local file="$1"
+  shift
+  ps_iptc_utf8 "${file}" || return 1
+  exiftool -q -q -overwrite_original -codedcharacterset=utf8 "$@" "${file}" >/dev/null 2>&1 \
+    && return 0
+  exiftool -q -q -m -overwrite_original -codedcharacterset=utf8 "$@" "${file}" >/dev/null 2>&1
+}
+
+# ---------------------------------------------------------------------------
+# Geocod.io lookups with a local cache
+#   ps_geocode_reverse LAT LON   prints the address
+#   ps_geocode_forward QUERY     prints "lat lng accuracy"
+#   Return: 0 found, 1 nothing there, 2 request failed, 3 no API key.
+#   Cache: $PHOTOSHELL_CACHE_DIR (default ~/.cache/photoshell), tab-separated;
+#   PHOTOSHELL_GEOCODE_CACHE=0 disables it. Failed requests are never cached.
+# ---------------------------------------------------------------------------
+
+PS_GEOCODIO_BASE="https://api.geocod.io/v1.7"
+PS_CACHE_DIR="${PHOTOSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/photoshell}"
+
+# Prints the API key; fails when it is unset or the documentation placeholder.
+_ps_geocodio_key() {
+  local key="${GEOCODIO_API_KEY:-}"
+  [[ -z "${key}" || "${key}" == *geocod.io* || "${key}" == *"Get your"* ]] && return 1
+  printf '%s' "${key}"
+}
+
+_ps_cache_enabled() { [[ "${PHOTOSHELL_GEOCODE_CACHE:-1}" != "0" ]]; }
+
+# Prints the cached value for KEY (possibly empty = "nothing there").
+# Only well-formed "key<TAB>value" lines count; the last match wins.
+_ps_cache_get() {
+  local file="$1" key="$2"
+  [[ -f "${file}" ]] || return 1
+  LC_ALL=C awk -F'\t' -v k="${key}" \
+    'NF == 2 && $1 == k { v = $2; found = 1 } END { if (!found) exit 1; printf "%s", v }' "${file}"
+}
+
+_ps_cache_put() {
+  local file="$1" key="$2" value="$3"
+  value="${value//[$'\t\r\n']/ }"
+  mkdir -p "$(dirname "${file}")" 2>/dev/null || return 0
+  printf '%s\t%s\n' "${key}" "${value}" >> "${file}" 2>/dev/null || true
+}
+
+ps_geocode_reverse() {
+  local lat="$1" lon="$2" api_key key response address query
+  local cache="${PS_CACHE_DIR}/geocode-reverse.tsv"
+  api_key="$(_ps_geocodio_key)" || return 3
+  # ~11 m precision: nearby photos share one lookup
+  key="$(LC_ALL=C printf '%.4f,%.4f' "${lat}" "${lon}" 2>/dev/null)" || return 1
+  if _ps_cache_enabled && address="$(_ps_cache_get "${cache}" "${key}")"; then
+    [[ -n "${address}" ]] || return 1
+    printf '%s\n' "${address}"
+    return 0
+  fi
+  # Retry once with one decimal less when there is no address at full precision
+  for query in "${key}" "$(LC_ALL=C printf '%.3f,%.3f' "${lat}" "${lon}")"; do
+    response="$(curl -sS --fail --max-time 15 \
+      "${PS_GEOCODIO_BASE}/reverse?q=${query}&api_key=${api_key}&limit=1")" || return 2
+    address="$(printf '%s' "${response}" | jq -r '.results[0].formatted_address // empty')" \
+      || return 2
+    [[ -n "${address}" ]] && break
+  done
+  _ps_cache_enabled && _ps_cache_put "${cache}" "${key}" "${address}"
+  [[ -n "${address}" ]] || return 1
+  printf '%s\n' "${address}"
+}
+
+ps_geocode_forward() {
+  local query="$1" api_key key encoded response result
+  local cache="${PS_CACHE_DIR}/geocode-forward.tsv"
+  api_key="$(_ps_geocodio_key)" || return 3
+  key="${query,,}"
+  key="${key//[$'\t\r\n']/ }"
+  if _ps_cache_enabled && result="$(_ps_cache_get "${cache}" "${key}")"; then
+    [[ -n "${result}" ]] || return 1
+    printf '%s\n' "${result}"
+    return 0
+  fi
+  encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${query}")" \
+    || return 2
+  response="$(curl -sS --fail --max-time 20 \
+    "${PS_GEOCODIO_BASE}/geocode?q=${encoded}&api_key=${api_key}&limit=1")" || return 2
+  result="$(printf '%s' "${response}" | python3 -c '
+import json, sys
+results = json.load(sys.stdin).get("results") or []
+if results:
+    r = results[0]
+    print("%s %s %s" % (r["location"]["lat"], r["location"]["lng"], r.get("accuracy_type", "unknown")))
+')" || return 2
+  _ps_cache_enabled && _ps_cache_put "${cache}" "${key}" "${result}"
+  [[ -n "${result}" ]] || return 1
+  printf '%s\n' "${result}"
+}

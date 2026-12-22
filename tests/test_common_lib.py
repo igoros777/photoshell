@@ -140,3 +140,99 @@ def test_lib_found_via_symlinked_script(tmp_path):
     proc = subprocess.run(["bash", str(other / "link.sh")], cwd=str(third), capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.startswith("loaded jpg,jpeg,jpe,png,")
+
+
+# ---- Task 2: metadata and geocoding helpers ----
+
+import pytest  # noqa: E402
+
+from script_helpers import make_jpeg, needs_tools, read_tag, write_stub, write_tags_latin1  # noqa: E402
+
+CURL_STUB = 'echo "$*" >> "$CURL_LOG"; [[ -n "${CURL_FAIL:-}" ]] && exit 22; printf "%s" "$CURL_REPLY"'
+LEWES = '{"results":[{"formatted_address":"Lewes, DE 19958"}]}'
+NOTHING = '{"results":[]}'
+VINEYARD = '{"results":[{"location":{"lat":41.39,"lng":-70.61},"accuracy_type":"place"}]}'
+
+
+def geo_env(tmp_path, reply=LEWES, key="k", fail=False):
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "curl", CURL_STUB)
+    env = {"PATH": "%s:%s" % (bin_dir, os.environ["PATH"]), "CURL_LOG": str(tmp_path / "curl.log"),
+           "CURL_REPLY": reply, "GEOCODIO_API_KEY": key, "PHOTOSHELL_CACHE_DIR": str(tmp_path / "cache")}
+    if fail:
+        env["CURL_FAIL"] = "1"
+    return env
+
+
+def curl_calls(tmp_path):
+    log = tmp_path / "curl.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+REVERSE = 'rc=0; out="$(ps_geocode_reverse "$1" "$2")" || rc=$?; echo "rc=$rc out=$out"'
+
+
+@needs_tools("convert", "exiftool")
+def test_iptc_utf8_recodes_latin1(tmp_path):
+    jpg = make_jpeg(tmp_path / "a.jpg")
+    write_tags_latin1(jpg, {"IPTC:CopyrightNotice": "© 2025 Zoë"})
+    proc = run_probe(tmp_path, 'ps_exiftool_write "$1" "-IPTC:Credit=Ж" && echo WROTE', args=(jpg,))
+    assert "WROTE" in proc.stdout, proc.stderr
+    assert read_tag(jpg, "IPTC:CopyrightNotice") == "© 2025 Zoë"
+    assert read_tag(jpg, "IPTC:Credit") == "Ж"
+
+
+@needs_tools("jq")
+def test_geocode_reverse_caches_hits(tmp_path):
+    env = geo_env(tmp_path)
+    for lat, lon in (("38.77001", "-75.14001"), ("38.77004", "-75.14004")):
+        proc = run_probe(tmp_path, REVERSE, env=env, args=(lat, lon))
+        assert "rc=0 out=Lewes, DE 19958" in proc.stdout, proc.stderr
+    calls = curl_calls(tmp_path)
+    assert len(calls) == 1
+    assert "--max-time" in calls[0] and " -k " not in " %s " % calls[0]
+
+
+@needs_tools("jq")
+def test_geocode_reverse_failure_not_cached(tmp_path):
+    proc = run_probe(tmp_path, REVERSE, env=geo_env(tmp_path, fail=True), args=("38.77", "-75.14"))
+    assert "rc=2 out=" in proc.stdout
+    proc = run_probe(tmp_path, REVERSE, env=geo_env(tmp_path), args=("38.77", "-75.14"))
+    assert "rc=0 out=Lewes" in proc.stdout
+    assert len(curl_calls(tmp_path)) == 2
+
+
+@needs_tools("jq")
+def test_geocode_reverse_no_address_cached(tmp_path):
+    env = geo_env(tmp_path, reply=NOTHING)
+    assert "rc=1 out=" in run_probe(tmp_path, REVERSE, env=env, args=("0.5", "-30.5")).stdout
+    first = len(curl_calls(tmp_path))
+    assert "rc=1 out=" in run_probe(tmp_path, REVERSE, env=env, args=("0.5", "-30.5")).stdout
+    assert len(curl_calls(tmp_path)) == first
+
+
+@pytest.mark.parametrize("key", ["", "Get your API key from https://www.geocod.io"])
+def test_geocode_no_key_or_placeholder(tmp_path, key):
+    proc = run_probe(tmp_path, REVERSE, env=geo_env(tmp_path, key=key), args=("38.77", "-75.14"))
+    assert "rc=3 out=" in proc.stdout
+    assert curl_calls(tmp_path) == []
+
+
+@needs_tools("jq")
+def test_geocode_cache_ignores_malformed_lines(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "geocode-reverse.tsv").write_bytes(b"38.7700\n\xff\xfe\x00garbage\n38.7700,-75.14\n")
+    proc = run_probe(tmp_path, REVERSE, env=geo_env(tmp_path), args=("38.77", "-75.14"))
+    assert "rc=0 out=Lewes, DE 19958" in proc.stdout
+    assert len(curl_calls(tmp_path)) == 1
+
+
+def test_geocode_forward_cached_and_encoded(tmp_path):
+    body = 'rc=0; out="$(ps_geocode_forward "$1")" || rc=$?; echo "rc=$rc out=$out"'
+    env = geo_env(tmp_path, reply=VINEYARD)
+    for _ in range(2):
+        proc = run_probe(tmp_path, body, env=env, args=("Martha's Vineyard",))
+        assert "rc=0 out=41.39 -70.61 place" in proc.stdout, proc.stderr
+    calls = curl_calls(tmp_path)
+    assert len(calls) == 1 and "Martha%27s%20Vineyard" in calls[0]
