@@ -48,9 +48,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // Thumbnail grid state
     var currentThumbPath = "";
-    var currentThumbPage = 1;
-    var thumbFiles = [];   // all loaded file objects for preview modal
-    var thumbObserver = null;
+    var thumbFiles = [];   // the photos the preview modal steps through
 
     // Streaming log state
     var logOffset = 0;
@@ -999,7 +997,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     // Only reload data if the resolved path actually changed
                     if (isNewPath) {
                         fetchFolderMetaStats(resolvedPath);
-                        fetchPhotoThumbs(resolvedPath, 1);
+                        showPhotoGrid(resolvedPath);
                         resetMapState();
                         checkBlurResultsAvailable(resolvedPath);
                         refreshRuns();
@@ -2120,130 +2118,18 @@ document.addEventListener("DOMContentLoaded", function() {
         });
     }
 
-    // ---- Photo thumbnail grid ----
-
-    var RAW_EXTENSIONS = [".dng",".nef",".cr2",".cr3",".arw",".orf",".rw2",".srw",".raf",".pef",".x3f"];
-
-    function initThumbObserver() {
-        if (thumbObserver) return;
-        thumbObserver = new IntersectionObserver(function(entries) {
-            entries.forEach(function(entry) {
-                if (entry.isIntersecting) {
-                    var img = entry.target;
-                    img.src = img.dataset.src;
-                    thumbObserver.unobserve(img);
-                }
-            });
-        }, { rootMargin: "200px" });
-    }
+    // ---- Photo grid (static/js/modules/grid.js renders it) ----
 
     function hidePhotoThumbs() {
         photoThumbsContainer.style.display = "none";
-        photoThumbsGrid.innerHTML = "";
-        photoThumbsFooter.innerHTML = "";
-        thumbFiles = [];
         currentThumbPath = "";
-        currentThumbPage = 1;
     }
 
-    function fetchPhotoThumbs(resolvedPath, page) {
-        if (!page) page = 1;
+    // Show the photo area for a folder; grid.js loads the photos when it
+    // hears "ps:folder", and reloads them on "ps:grid-refresh".
+    function showPhotoGrid(resolvedPath) {
         currentThumbPath = resolvedPath;
-        currentThumbPage = page;
-
-        if (page === 1) {
-            photoThumbsGrid.innerHTML = "";
-            photoThumbsFooter.innerHTML = "";
-            thumbFiles = [];
-            photoThumbsHeader.textContent = "Loading thumbnails\u2026";
-            photoThumbsContainer.style.display = "block";
-        }
-
-        fetch("/api/photos?path=" + encodeURIComponent(resolvedPath) + "&page=" + page + "&per_page=60")
-            .then(function(res) { return res.json(); })
-            .then(function(data) {
-                if (data.error) {
-                    photoThumbsHeader.textContent = data.error;
-                    return;
-                }
-                photoThumbsHeader.textContent = "Photos (" + data.total + ")";
-                renderPhotoThumbGrid(data.files, page > 1);
-                thumbFiles = thumbFiles.concat(data.files);
-
-                // Enrich thumbnails with catalog metadata (if catalog exists)
-                enrichThumbsFromCatalog(resolvedPath, data.files);
-
-                // Overlay stock compliance tags (if results exist)
-                fetchStockComplianceResults(resolvedPath);
-
-                // Load more button
-                photoThumbsFooter.innerHTML = "";
-                if (data.has_more) {
-                    var btn = document.createElement("button");
-                    btn.type = "button";
-                    btn.className = "btn-load-more";
-                    btn.textContent = "Load more (" + (data.total - thumbFiles.length) + " remaining)";
-                    btn.addEventListener("click", function() {
-                        fetchPhotoThumbs(resolvedPath, page + 1);
-                    });
-                    photoThumbsFooter.appendChild(btn);
-                }
-            })
-            .catch(function(err) {
-                photoThumbsHeader.textContent = "Failed to load photos";
-            });
-    }
-
-    function renderPhotoThumbGrid(files, append) {
-        initThumbObserver();
-        var frag = document.createDocumentFragment();
-        var startIdx = thumbFiles.length;  // index offset for preview modal
-
-        files.forEach(function(file, i) {
-            var item = document.createElement("div");
-            item.className = "photo-thumb-item";
-            item.dataset.idx = startIdx + i;
-            item.dataset.filepath = file.path;
-            item.title = file.name;
-
-            var isRaw = RAW_EXTENSIONS.indexOf(file.ext) !== -1;
-            var img = document.createElement("img");
-            img.alt = file.name;
-            img.dataset.src = "/api/thumbnail?path=" + encodeURIComponent(file.path) + "&size=200";
-            img.src = "";
-            img.loading = "lazy";
-            item.appendChild(img);
-            thumbObserver.observe(img);
-
-            if (isRaw) {
-                var badge = document.createElement("span");
-                badge.className = "thumb-badge";
-                badge.textContent = file.ext.substring(1).toUpperCase();
-                item.appendChild(badge);
-            }
-
-            // Always show filename under thumbnail
-            var metaDiv = document.createElement("div");
-            metaDiv.className = "thumb-meta";
-            var fnDiv = document.createElement("div");
-            fnDiv.className = "thumb-meta-filename";
-            fnDiv.textContent = file.name;
-            metaDiv.appendChild(fnDiv);
-            item.appendChild(metaDiv);
-
-            item.addEventListener("click", function() {
-                var idx = parseInt(item.dataset.idx, 10);
-                psEmit("ps:photo", {path: file.path, name: file.name, ext: file.ext,
-                                    list: thumbFiles.map(function(f) { return f.path; }), index: idx});
-            });
-            item.addEventListener("dblclick", function() {
-                openThumbPreview(parseInt(item.dataset.idx, 10));
-            });
-
-            frag.appendChild(item);
-        });
-
-        photoThumbsGrid.appendChild(frag);
+        photoThumbsContainer.style.display = "block";
     }
 
     // Pick the best photo summary from EXIF fields.
@@ -2260,98 +2146,6 @@ document.addEventListener("DOMContentLoaded", function() {
         if (descPipes >= commentPipes && descPipes > 1) return desc;
         if (commentPipes > 1) return comment;
         return desc || comment;
-    }
-
-    function _applyThumbSummaries(itemSelector, resultMap, keyFn) {
-        document.querySelectorAll(itemSelector).forEach(function(item) {
-            if (item.querySelector(".thumb-meta-summary")) return;
-            var key = keyFn(item);
-            var meta = key ? resultMap[key] : null;
-            if (!meta) return;
-
-            var metaDiv = item.querySelector(".thumb-meta");
-            if (!metaDiv) {
-                metaDiv = document.createElement("div");
-                metaDiv.className = "thumb-meta";
-                item.appendChild(metaDiv);
-            }
-
-            var summary = _bestSummary(meta);
-            if (summary) {
-                var sumDiv = document.createElement("div");
-                sumDiv.className = "thumb-meta-summary";
-                sumDiv.textContent = summary;
-                metaDiv.appendChild(sumDiv);
-            } else {
-                var parts = [];
-                if (meta.model) parts.push(meta.model);
-                if (meta.date_time_original) parts.push(meta.date_time_original.split(" ")[0]);
-                if (meta.focal_length) parts.push(meta.focal_length + "mm");
-                if (meta.f_number) parts.push("f/" + meta.f_number);
-                if (meta.iso) parts.push("ISO " + meta.iso);
-                if (parts.length > 0) {
-                    var sumDiv2 = document.createElement("div");
-                    sumDiv2.className = "thumb-meta-summary";
-                    sumDiv2.textContent = parts.join(" \u00b7 ");
-                    metaDiv.appendChild(sumDiv2);
-                }
-            }
-
-            var tooltip = meta.caption || meta.headline || "";
-            if (tooltip) item.title = tooltip;
-        });
-    }
-
-    function enrichThumbsFromCatalog(resolvedPath, files) {
-        var paths = files.map(function(f) { return f.path; });
-
-        // Try catalog lookup first
-        fetch("/api/catalog/lookup", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({path: resolvedPath, files: paths})
-        })
-        .then(function(res) { return res.json(); })
-        .then(function(data) {
-            if (data.results && Object.keys(data.results).length > 0) {
-                _applyThumbSummaries(".photo-thumb-item", data.results, function(item) {
-                    return item.dataset.filepath;
-                });
-                return;
-            }
-            // No catalog — fall back to reading EXIF directly from files
-            _enrichThumbsFromExif(paths);
-        })
-        .catch(function() {
-            _enrichThumbsFromExif(paths);
-        });
-    }
-
-    function _enrichThumbsFromExif(paths) {
-        if (!paths || paths.length === 0) return;
-        fetch("/api/search_meta", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({files: paths})
-        })
-        .then(function(res) { return res.json(); })
-        .then(function(data) {
-            if (!data.results || data.results.length === 0) return;
-            // Build a map by SourceFile path
-            var byPath = {};
-            data.results.forEach(function(r) {
-                byPath[r.file] = {
-                    image_description: r.description || "",
-                    user_comment: r.comment || "",
-                    caption: r.caption || "",
-                    headline: r.headline || "",
-                };
-            });
-            _applyThumbSummaries(".photo-thumb-item", byPath, function(item) {
-                return item.dataset.filepath;
-            });
-        })
-        .catch(function() {});
     }
 
     function openThumbPreview(idx) {
@@ -3953,7 +3747,7 @@ document.addEventListener("DOMContentLoaded", function() {
                             checkBlurResultsAvailable(lastResolvedPath);
                             fetchStockComplianceResults(lastResolvedPath);
                             fetchFolderMetaStats(lastResolvedPath);
-                            fetchPhotoThumbs(lastResolvedPath, 1);
+                            psEmit("ps:grid-refresh", {path: lastResolvedPath});
                             refreshRuns();
                         }
                     }
@@ -5999,6 +5793,17 @@ document.addEventListener("DOMContentLoaded", function() {
             .catch(function() { _stockComplianceResults = null; });
     }
 
+    // Each page the grid renders gets the tags (results fetched once per folder)
+    var _complianceCheckedFor = "";
+    document.addEventListener("ps:grid-rendered", function() {
+        if (lastResolvedPath && _complianceCheckedFor !== lastResolvedPath) {
+            _complianceCheckedFor = lastResolvedPath;
+            fetchStockComplianceResults(lastResolvedPath);
+        } else if (_stockComplianceResults) {
+            _overlayComplianceTags();
+        }
+    });
+
     function _overlayComplianceTags() {
         if (!_stockComplianceResults) return;
         photoThumbsGrid.querySelectorAll(".photo-thumb-item").forEach(function(item) {
@@ -6845,8 +6650,12 @@ document.addEventListener("DOMContentLoaded", function() {
             if (el && activeStepKey !== key) el.click();
         },
         openPhotoPreview: function(paths, index) {
-            window._searchFiles = paths.slice();
-            openPhotoPreview(index || 0);
+            thumbFiles = paths.map(function(p) { return {path: p, name: p.split("/").pop()}; });
+            openThumbPreview(index || 0);
+        },
+        switchView: function(view) {
+            var tab = document.querySelector('.content-tab[data-view="' + view + '"]');
+            if (tab && !tab.disabled) switchContentView(view);
         },
     };
     window.dispatchEvent(new Event("ps-legacy-ready"));

@@ -6,6 +6,7 @@ import { initHeader } from "./modules/header.js";
 import { initDrawer } from "./modules/drawer.js";
 import { initInspector } from "./modules/inspector.js";
 import { initPipeline } from "./modules/pipeline.js";
+import { initGrid } from "./modules/grid.js";
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -47,8 +48,23 @@ export function legacy() {
 
 window.PS_STORE = store;   // for debugging and the legacy bridge
 
+// The Grid / Map / Blur view is remembered and restored when a folder opens.
+function initViewMemory(bridge) {
+  document.addEventListener("click", (e) => {
+    const tab = e.target.closest(".content-tab");
+    if (tab && !tab.disabled) store.set({ view: tab.dataset.view });
+  });
+  document.addEventListener("ps:folder", (e) => {
+    const { view } = store.get();
+    // the Blur tab is enabled once its results are found: try again shortly
+    if (e.detail.path && view !== "thumbs") [0, 800].forEach((ms) => setTimeout(() => bridge.switchView(view), ms));
+  });
+}
+
 legacy().then((bridge) => {
+  initViewMemory(bridge);
   window.PS_UI = {
+    grid: initGrid({ store, legacy: bridge }),
     pipeline: initPipeline({ legacy: bridge }),
     inspector: initInspector({ store, legacy: bridge }),
     drawer: initDrawer({ store, legacy: bridge }),

@@ -225,3 +225,22 @@ def test_old_cards_left_the_photo_area(client):
     for element_id in ("validation-result", "advisory-panel", "order-warning", "inspector-panel"):
         assert not _inside(tree, element_id, container_class="ps-canvas"), element_id
     assert "ps-inspector-photo" in tree.ids and _inside(tree, "ps-inspector-photo", container_class="ps-inspector")
+
+
+def test_grid_is_an_accessible_listbox(client):
+    html = _index(client)
+    grid = re.search(r'<div[^>]*id="photo-thumbs-grid"[^>]*>', html).group(0)
+    assert 'role="listbox"' in grid and 'aria-multiselectable="true"' in grid and "aria-label=" in grid
+    tree = _tree(client)
+    for element_id in ("ps-this-level", "ps-selection-bar", "ps-selection-count", "ps-grid-count"):
+        assert _inside(tree, element_id, container_id="photo-thumbs"), element_id
+    module = (REPO / "ui" / "flask" / "static" / "js" / "modules" / "grid.js").read_text()
+    assert 'role", "option"' in module or "role=\"option\"" in module
+    assert "aria-selected" in module
+
+
+def test_old_grid_code_moved_to_module():
+    js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    for name in ("function fetchPhotoThumbs", "function renderPhotoThumbGrid", "function initThumbObserver",
+                 "function _applyThumbSummaries", "function enrichThumbsFromCatalog"):
+        assert name not in js, name

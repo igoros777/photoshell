@@ -1245,8 +1245,20 @@
                     <i class="bi bi-eye"></i> Blur Comparison
                 </button>
             </div>
-            <div class="photo-thumbs-header" id="photo-thumbs-header"></div>
-            <div class="photo-thumbs-grid" id="photo-thumbs-grid"></div>
+            <div class="photo-thumbs-header ps-grid-toolbar" id="photo-thumbs-header">
+                <span class="ps-grid-count" id="ps-grid-count"></span>
+                <label class="ps-switch" id="ps-this-level-toggle" title="Show only the photos directly in this folder">
+                    <input type="checkbox" id="ps-this-level"> This level only
+                </label>
+                <div class="ps-selection-bar" id="ps-selection-bar" hidden>
+                    <span class="ps-selection-count" id="ps-selection-count" aria-live="polite"></span>
+                    <button type="button" class="ps-link-button" data-action="all" title="Select every matching photo (Ctrl+A)">All</button>
+                    <button type="button" class="ps-link-button" data-action="none" title="Clear the selection (Esc)">None</button>
+                    <button type="button" class="ps-link-button" data-action="invert">Invert</button>
+                </div>
+            </div>
+            <div class="photo-thumbs-grid ps-grid" id="photo-thumbs-grid" role="listbox" aria-multiselectable="true"
+                 aria-label="Photos" tabindex="0"></div>
             <div class="photo-thumbs-footer" id="photo-thumbs-footer"></div>
 
             <!-- GPS Map View -->

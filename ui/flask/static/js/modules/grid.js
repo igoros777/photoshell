@@ -1,0 +1,497 @@
+// The photo grid: the open folder's photos (and, unless "This level only",
+// every photo below it), or search results. Tiles show the thumbnail, the
+// file name, the subfolder and badges; photos are selected with click,
+// Shift-click, Ctrl/Cmd-click, Ctrl/Cmd-A and Esc, or from the keyboard.
+//
+// Tiles keep the legacy class "photo-thumb-item" and data-filepath so
+// app.js's stock-compliance overlay still finds them.
+//
+// The pure helpers at the top are unit-tested; initGrid() wires the DOM.
+
+import { createSelection } from "./selection.js";
+import { escapeHtml, formatCount, middleEllipsis } from "./util.js";
+
+export const PER_PAGE = 200;
+const NAME_CHARS = 24;
+const CONFIRM_OVER = 20;
+
+export function nextIndex(index, key, columns, count) {
+  if (count <= 0) return -1;
+  if (index < 0) return 0;
+  const last = count - 1;
+  switch (key) {
+    case "ArrowRight": return Math.min(last, index + 1);
+    case "ArrowLeft": return Math.max(0, index - 1);
+    case "ArrowDown": return Math.min(last, index + columns);
+    case "ArrowUp": return index - columns >= 0 ? index - columns : index;
+    case "Home": return 0;
+    case "End": return last;
+    default: return index;
+  }
+}
+
+export function folderOf(path) {
+  const i = path.lastIndexOf("/");
+  return i <= 0 ? "/" : path.slice(0, i);
+}
+
+// Badges for a tile, in a fixed order; ``blurScore`` when Blur has scored it.
+export function badgeList(item, blurScore) {
+  const b = item.badges || {};
+  const out = [];
+  if (b.gps) out.push({ kind: "gps", label: "GPS", text: "" });
+  if (b.caption) out.push({ kind: "caption", label: "Caption", text: "" });
+  if (b.keywords) out.push({ kind: "keywords", label: `${b.keywords} keyword${b.keywords === 1 ? "" : "s"}`, text: String(b.keywords) });
+  if (b.raw) out.push({ kind: "raw", label: "RAW", text: "RAW" });
+  if (b.video) out.push({ kind: "video", label: "Video", text: "" });
+  if (blurScore !== undefined && blurScore !== null) out.push({ kind: "blur", label: `Blur score ${blurScore}`, text: String(blurScore) });
+  return out;
+}
+
+export function countLabel(total, recursive) {
+  const photos = `${formatCount(total)} photo${total === 1 ? "" : "s"}`;
+  return recursive ? `${photos} in this folder and below` : photos;
+}
+
+const BADGE_ICONS = {
+  gps: "bi-geo-alt-fill", caption: "bi-chat-square-text", keywords: "bi-tags",
+  raw: "", video: "bi-camera-video", blur: "bi-eye",
+};
+
+function inField(target) {
+  const tag = target && target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
+}
+
+export function initGrid({ store, legacy, doc = document }) {
+  const $ = (id) => doc.getElementById(id);
+  const container = $("photo-thumbs");
+  const listbox = $("photo-thumbs-grid");
+  const footer = $("photo-thumbs-footer");
+  const countEl = $("ps-grid-count");
+  const thisLevel = $("ps-this-level");
+  const levelToggle = $("ps-this-level-toggle");
+  const bar = $("ps-selection-bar");
+  const barCount = $("ps-selection-count");
+  const scroller = doc.querySelector(".ps-canvas");
+  const selection = createSelection();
+
+  let state = { source: null, items: [], total: 0, page: 0, hasMore: false, loading: false, active: -1, all: null };
+  let generation = 0;
+  const blurScores = new Map();      // folder -> Map(file name -> score) | "pending"
+
+  const thumbObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const img = entry.target;
+      img.src = img.dataset.src;
+      thumbObserver.unobserve(img);
+    }
+  }, { root: scroller, rootMargin: "400px" });
+
+  const moreObserver = new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting)) loadMore();
+  }, { root: scroller, rootMargin: "800px" });
+
+  function list() {
+    return state.items;
+  }
+
+  function columns() {
+    const cols = getComputedStyle(listbox).gridTemplateColumns.split(" ").filter(Boolean).length;
+    return Math.max(1, cols);
+  }
+
+  // ---- Fetching ----
+
+  async function fetchPage(source, page, { badges = true, perPage = PER_PAGE } = {}) {
+    if (source.kind === "folder") {
+      const params = new URLSearchParams({ path: source.path, page: String(page), per_page: String(perPage),
+                                           recursive: source.recursive ? "1" : "0", badges: badges ? "1" : "0" });
+      if (store.get().library) params.set("library", store.get().library);
+      const res = await fetch("/api/photos?" + params.toString());
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      return { items: data.files.map((f) => ({ ...f, id: f.path, folder: folderOf(f.path), label: f.folder })),
+               total: data.total, hasMore: data.has_more };
+    }
+    const res = await fetch("/api/query", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...source.body, page, per_page: perPage }),
+    });
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    if (source.onResult) source.onResult(data);
+    return { items: (data.items || []).map((it) => ({ ...it, id: it.path, folder: folderOf(it.path), label: it.folder })),
+             total: data.total || 0, hasMore: !!data.has_more };
+  }
+
+  async function load(source, { keepSelection = false } = {}) {
+    const mine = ++generation;
+    if (!keepSelection) selection.clear();
+    state = { source, items: [], total: 0, page: 0, hasMore: false, loading: true, active: -1, all: null };
+    listbox.removeAttribute("aria-activedescendant");
+    footer.textContent = "Loading photos\u2026";
+    try {
+      const page = await fetchPage(source, 1);
+      if (mine !== generation) return;
+      listbox.textContent = "";
+      state.total = page.total;
+      state.hasMore = page.hasMore;
+      state.page = 1;
+      append(page.items);
+      if (keepSelection && !state.hasMore) selection.retain(list());
+    } catch (err) {
+      if (mine !== generation) return;
+      listbox.textContent = "";
+      footer.textContent = err.message || "Couldn't load the photos";
+      state.total = 0;
+    } finally {
+      if (mine === generation) {
+        state.loading = false;
+        renderCount();
+        renderFooter();
+      }
+    }
+  }
+
+  async function loadMore() {
+    if (!state.hasMore || state.loading || !state.source) return;
+    const mine = generation;
+    state.loading = true;
+    renderFooter();
+    try {
+      const page = await fetchPage(state.source, state.page + 1);
+      if (mine !== generation) return;
+      state.page += 1;
+      state.hasMore = page.hasMore;
+      append(page.items);
+    } catch (err) {
+      if (mine === generation) footer.textContent = err.message || "Couldn't load more photos";
+    } finally {
+      if (mine === generation) {
+        state.loading = false;
+        renderFooter();
+      }
+    }
+  }
+
+  // Every matching photo (for Ctrl/Cmd-A), without rendering them.
+  async function allMatching() {
+    if (!state.hasMore) return list();
+    if (state.all) return state.all;
+    const source = state.source;
+    let items = [];
+    if (source.kind === "query") {
+      const res = await fetch("/api/query", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...source.body, paths_only: true }),
+      });
+      const data = await res.json();
+      const missing = new Set(data.missing || []);
+      items = (data.paths || []).map((p) => ({ id: p, path: p, folder: folderOf(p), missing: missing.has(p) }));
+      if (data.truncated) legacy.showToast(`Selected the first ${formatCount(items.length)} matches`, "warning");
+    } else {
+      for (let page = 1; ; page += 1) {
+        const got = await fetchPage(source, page, { badges: false });
+        items = items.concat(got.items);
+        if (!got.hasMore) break;
+      }
+    }
+    if (source === state.source) state.all = items;
+    return items;
+  }
+
+  // ---- Rendering ----
+
+  function renderCount() {
+    const source = state.source;
+    if (!source) {
+      countEl.textContent = "";
+      return;
+    }
+    countEl.textContent = source.kind === "folder"
+      ? countLabel(state.total, source.recursive)
+      : `${formatCount(state.total)} match${state.total === 1 ? "" : "es"}`;
+    levelToggle.hidden = source.kind !== "folder";
+  }
+
+  function renderFooter() {
+    footer.textContent = "";
+    if (state.loading) {
+      footer.textContent = "Loading photos\u2026";
+    } else if (state.hasMore) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-load-more";
+      btn.textContent = `Load more (${formatCount(state.total - state.items.length)} remaining)`;
+      btn.addEventListener("click", loadMore);
+      footer.appendChild(btn);
+      moreObserver.observe(footer);
+    } else if (!state.items.length && state.source) {
+      footer.textContent = state.source.kind === "folder" ? "No photos here." : "No photos match.";
+    }
+  }
+
+  function badgesHtml(item) {
+    const scores = blurScores.get(item.folder);
+    const score = scores instanceof Map ? scores.get(item.name) : undefined;
+    return badgeList(item, score).map((b) => {
+      const icon = BADGE_ICONS[b.kind] ? `<i class="bi ${BADGE_ICONS[b.kind]}" aria-hidden="true"></i>` : "";
+      return `<span class="ps-badge ps-badge-${b.kind}" title="${escapeHtml(b.label)}">${icon}${escapeHtml(b.kind === "keywords" || b.kind === "blur" || b.kind === "raw" ? b.text : "")}</span>`;
+    }).join("");
+  }
+
+  function tileLabel(item) {
+    const parts = [item.name];
+    if (item.label) parts.push("in " + item.label);
+    if (item.missing) parts.push("missing");
+    return parts.join(", ");
+  }
+
+  function append(items) {
+    const start = state.items.length;
+    state.items = state.items.concat(items);
+    const frag = doc.createDocumentFragment();
+    const library = state.source && state.source.kind === "query" && state.source.library;
+    items.forEach((item, i) => {
+      const index = start + i;
+      const tile = doc.createElement("div");
+      tile.className = "photo-thumb-item ps-tile" + (item.missing ? " ps-tile-missing" : "");
+      tile.id = "ps-tile-" + index;
+      tile.setAttribute("role", "option");
+      tile.setAttribute("aria-selected", selection.has(item.id) ? "true" : "false");
+      tile.setAttribute("aria-label", tileLabel(item));
+      if (item.missing) tile.setAttribute("aria-disabled", "true");
+      tile.dataset.index = String(index);
+      tile.dataset.filepath = item.path;
+      tile.title = item.path;
+      const folderLabel = item.missing
+        ? '<span class="ps-tile-folder ps-tile-missing-label">missing</span>'
+        : item.label
+          ? (library
+              ? `<button type="button" class="ps-tile-folder ps-tile-folder-link" tabindex="-1" title="Open ${escapeHtml(item.folder)}">${escapeHtml(item.label)}</button>`
+              : `<span class="ps-tile-folder" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}</span>`)
+          : "";
+      tile.innerHTML = `
+        <div class="ps-tile-img"><img alt="" data-src="/api/thumbnail?path=${encodeURIComponent(item.path)}&amp;size=200"></div>
+        <div class="ps-tile-badges">${badgesHtml(item)}</div>
+        <span class="ps-tile-check" aria-hidden="true"><i class="bi bi-check-lg"></i></span>
+        <div class="thumb-meta">
+          <div class="ps-tile-name">${escapeHtml(middleEllipsis(item.name, NAME_CHARS))}</div>
+          ${folderLabel}
+        </div>`;
+      if (selection.has(item.id)) tile.classList.add("ps-tile-selected");
+      thumbObserver.observe(tile.querySelector("img"));
+      frag.appendChild(tile);
+    });
+    listbox.appendChild(frag);
+    fetchBlurScores(items);
+    doc.dispatchEvent(new CustomEvent("ps:grid-rendered", { detail: { path: state.source && state.source.path } }));
+  }
+
+  // Blur scores, once per folder that has Blur results
+  function fetchBlurScores(items) {
+    const folders = [...new Set(items.map((it) => it.folder))].filter((f) => !blurScores.has(f));
+    for (const folder of folders) {
+      blurScores.set(folder, "pending");
+      fetch("/api/blur_results?path=" + encodeURIComponent(folder))
+        .then((res) => res.json())
+        .then((data) => {
+          const map = new Map((data.analyzed || []).map((a) => [a.filename, a.score]));
+          blurScores.set(folder, map);
+          if (!map.size) return;
+          listbox.querySelectorAll(".ps-tile").forEach((tile) => {
+            const item = state.items[Number(tile.dataset.index)];
+            if (item && item.folder === folder && map.has(item.name)) {
+              tile.querySelector(".ps-tile-badges").innerHTML = badgesHtml(item);
+            }
+          });
+        })
+        .catch(() => blurScores.set(folder, new Map()));
+    }
+  }
+
+  function renderSelection() {
+    listbox.querySelectorAll(".ps-tile").forEach((tile) => {
+      const item = state.items[Number(tile.dataset.index)];
+      const on = !!item && selection.has(item.id);
+      tile.setAttribute("aria-selected", on ? "true" : "false");
+      tile.classList.toggle("ps-tile-selected", on);
+    });
+    const n = selection.size();
+    bar.hidden = n === 0;
+    barCount.textContent = `${formatCount(n)} selected`;
+    doc.dispatchEvent(new CustomEvent("ps:selection", { detail: { count: n } }));
+  }
+  selection.onChange(renderSelection);
+
+  function setActive(index, { scroll = true } = {}) {
+    const old = listbox.querySelector(".ps-tile-active");
+    if (old) old.classList.remove("ps-tile-active");
+    state.active = index;
+    const tile = $("ps-tile-" + index);
+    if (!tile) return;
+    tile.classList.add("ps-tile-active");
+    listbox.setAttribute("aria-activedescendant", tile.id);
+    if (scroll) tile.scrollIntoView({ block: "nearest" });
+  }
+
+  function showInInspector(index) {
+    const item = state.items[index];
+    if (!item || item.missing) return;
+    doc.dispatchEvent(new CustomEvent("ps:photo", { detail: {
+      path: item.path, name: item.name, ext: item.ext,
+      list: state.items.filter((it) => !it.missing).map((it) => it.path),
+      index: state.items.filter((it) => !it.missing).indexOf(item),
+    } }));
+  }
+
+  // ---- Interaction ----
+
+  listbox.addEventListener("click", (e) => {
+    const tile = e.target.closest(".ps-tile");
+    if (!tile) return;
+    const index = Number(tile.dataset.index);
+    const item = state.items[index];
+    if (!item) return;
+    if (e.target.closest(".ps-tile-folder-link")) {
+      openFolder(item.folder);
+      return;
+    }
+    listbox.focus({ preventScroll: true });
+    setActive(index, { scroll: false });
+    if (e.shiftKey) selection.click(item.id, list(), { shift: true });
+    else if (e.ctrlKey || e.metaKey) selection.click(item.id, list(), { toggle: true });
+    else {
+      selection.click(item.id, list());
+      showInInspector(index);
+    }
+  });
+
+  listbox.addEventListener("dblclick", (e) => {
+    const tile = e.target.closest(".ps-tile");
+    if (!tile || e.target.closest(".ps-tile-folder-link")) return;
+    const item = state.items[Number(tile.dataset.index)];
+    if (!item || item.missing) return;
+    const paths = state.items.filter((it) => !it.missing).map((it) => it.path);
+    legacy.openPhotoPreview(paths, paths.indexOf(item.path));
+  });
+
+  listbox.addEventListener("keydown", (e) => {
+    const count = state.items.length;
+    if (["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+      e.preventDefault();
+      const index = nextIndex(state.active, e.key, columns(), count);
+      setActive(index);
+      const item = state.items[index];
+      if (e.shiftKey && item) selection.click(item.id, list(), { shift: true });
+      if (index >= count - columns() * 2) loadMore();
+    } else if (e.key === " " && state.active >= 0) {
+      e.preventDefault();
+      const item = state.items[state.active];
+      if (item) selection.click(item.id, list(), { toggle: true });
+    } else if (e.key === "Enter" && state.active >= 0) {
+      e.preventDefault();
+      showInInspector(state.active);
+    }
+  });
+
+  listbox.addEventListener("focus", () => {
+    if (state.active < 0 && state.items.length) setActive(0, { scroll: false });
+  });
+
+  async function selectAll() {
+    const items = await allMatching();
+    selection.selectAll(items);
+  }
+
+  // Ctrl/Cmd-A selects every matching photo; Esc clears a selection (and only
+  // that: it must not also cancel a running pipeline, so it stops here).
+  doc.addEventListener("keydown", (e) => {
+    if (inField(e.target) || container.style.display === "none" || !state.source) return;
+    if (doc.querySelector(".modal.show")) return;
+    if ((e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A")) {
+      e.preventDefault();
+      selectAll();
+    } else if (e.key === "Escape" && selection.size()) {
+      e.preventDefault();
+      e.stopPropagation();
+      selection.clear();
+    }
+  }, true);
+
+  bar.addEventListener("click", (e) => {
+    const action = e.target.closest("[data-action]");
+    if (!action) return;
+    if (action.dataset.action === "all") selectAll();
+    else if (action.dataset.action === "none") selection.clear();
+    else if (action.dataset.action === "invert") {
+      allMatching().then((items) => selection.invert(items));
+    }
+  });
+
+  // ---- Folder, level and refresh ----
+
+  function confirmLeave() {
+    const n = selection.size();
+    return n <= CONFIRM_OVER || window.confirm(`Clear the selection of ${formatCount(n)} photos?`);
+  }
+
+  function openFolder(path) {
+    if (!confirmLeave()) return;
+    legacy.openFolder(path);
+  }
+
+  function showFolder(path) {
+    load({ kind: "folder", path, recursive: !store.get().thisLevelOnly });
+  }
+
+  thisLevel.checked = store.get().thisLevelOnly;
+  thisLevel.addEventListener("change", () => store.set({ thisLevelOnly: thisLevel.checked }));
+  store.subscribe(["thisLevelOnly"], () => {
+    thisLevel.checked = store.get().thisLevelOnly;
+    if (state.source && state.source.kind === "folder") showFolder(state.source.path);
+  });
+
+  doc.addEventListener("ps:folder", (e) => {
+    const path = e.detail.path;
+    if (!path) {
+      generation += 1;
+      selection.clear();
+      state = { source: null, items: [], total: 0, page: 0, hasMore: false, loading: false, active: -1, all: null };
+      listbox.textContent = "";
+      footer.textContent = "";
+      renderCount();
+      return;
+    }
+    if (state.source && state.source.kind === "folder" && state.source.path === path) return;
+    if (selection.size() > CONFIRM_OVER) {
+      legacy.showToast(`Cleared the selection of ${formatCount(selection.size())} photos`, "info");
+    }
+    blurScores.clear();
+    showFolder(path);
+  });
+
+  // After a run: reload what's shown, keeping the selection
+  doc.addEventListener("ps:grid-refresh", () => {
+    blurScores.clear();
+    if (state.source) load(state.source, { keepSelection: true });
+  });
+
+  return {
+    load,
+    refresh: () => state.source && load(state.source, { keepSelection: true }),
+    selection,
+    confirmLeave,
+    showQuery: (body, { library = false, onResult } = {}) => load({ kind: "query", body, library, onResult }),
+    showFolder,
+    current: () => state.source,
+    // The selected photos (all of them, also ones not loaded), in visible order
+    selectedItems: async () => {
+      const loaded = new Set(list().map((it) => it.id));
+      const items = selection.ids().some((id) => !loaded.has(id)) ? await allMatching() : list();
+      return items.filter((it) => selection.has(it.id));
+    },
+  };
+}

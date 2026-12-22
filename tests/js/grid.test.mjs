@@ -1,0 +1,38 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { nextIndex, folderOf, badgeList, countLabel } from "../../ui/flask/static/js/modules/grid.js";
+
+test("nextIndex moves by one sideways and by a row up and down, within bounds", () => {
+  assert.equal(nextIndex(0, "ArrowRight", 4, 10), 1);
+  assert.equal(nextIndex(9, "ArrowRight", 4, 10), 9);
+  assert.equal(nextIndex(0, "ArrowLeft", 4, 10), 0);
+  assert.equal(nextIndex(1, "ArrowDown", 4, 10), 5);
+  assert.equal(nextIndex(7, "ArrowDown", 4, 10), 9);
+  assert.equal(nextIndex(5, "ArrowUp", 4, 10), 1);
+  assert.equal(nextIndex(2, "ArrowUp", 4, 10), 2);
+  assert.equal(nextIndex(4, "Home", 4, 10), 0);
+  assert.equal(nextIndex(4, "End", 4, 10), 9);
+  assert.equal(nextIndex(-1, "ArrowRight", 4, 10), 0);
+  assert.equal(nextIndex(3, "x", 4, 10), 3);
+});
+
+test("folderOf is the folder holding the photo", () => {
+  assert.equal(folderOf("/p/shoot/day1/a.jpg"), "/p/shoot/day1");
+  assert.equal(folderOf("/a.jpg"), "/");
+});
+
+test("badgeList shows what's known, in a fixed order", () => {
+  assert.deepEqual(badgeList({ badges: { gps: true, caption: true, keywords: 3, raw: true, video: false } }, 412),
+    [{ kind: "gps", label: "GPS", text: "" }, { kind: "caption", label: "Caption", text: "" },
+     { kind: "keywords", label: "3 keywords", text: "3" }, { kind: "raw", label: "RAW", text: "RAW" },
+     { kind: "blur", label: "Blur score 412", text: "412" }]);
+  assert.deepEqual(badgeList({ badges: { gps: false, caption: false, keywords: 1, raw: false, video: true } }),
+    [{ kind: "keywords", label: "1 keyword", text: "1" }, { kind: "video", label: "Video", text: "" }]);
+  assert.deepEqual(badgeList({}), []);
+});
+
+test("countLabel", () => {
+  assert.equal(countLabel(1284, false), "1,284 photos");
+  assert.equal(countLabel(1, false), "1 photo");
+  assert.equal(countLabel(63, true), "63 photos in this folder and below");
+});
