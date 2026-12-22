@@ -213,8 +213,8 @@ for field in fields:
             new_str = ', '.join(new_kw_list)
             changes.append((field, old_str, new_str))
             # Build exiftool args for keywords. Repeating -Keywords=VALUE
-            # replaces the list; "-Keywords=" followed by "+=" appends to the
-            # old list instead (it duplicated every keyword).
+            # replaces the list; an empty -Keywords= followed by -Keywords+=
+            # appends to the old list instead (it duplicated every keyword).
             if new_kw_list:
                 for kw in new_kw_list:
                     exif_args.append(f'-Keywords={kw}')
