@@ -17,6 +17,7 @@
 # ****************************************************************************
 
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -76,6 +77,8 @@ Options:
   -j, --jobs N               Parallel workers (default: auto-detect nproc)
   --clean                    Remove output dirs before running
   -n, --dry-run              Print actions without writing files
+      --types LIST           File types to score (comma-separated)
+      --files-from FILE      Only the images listed in FILE (one per line)
   -h, --help                 Show this help
 
 Examples:
@@ -164,17 +167,14 @@ detect_imagemagick() {
   die "ImageMagick not found. Install IM7 (magick) or IM6 (identify + convert)."
 }
 
+BLUR_TYPES="jpg,jpeg,png,tif,tiff,heic,heif,webp,dng,nef,cr2,cr3,arw,orf,rw2,srw,raf,pef"
+
 list_images() {
-  mapfile -d '' -t IMAGES < <(
-    find "${INPUT_DIR}" -maxdepth 1 -mindepth 1 -type f \
-      \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \
-         -o -iname '*.tif' -o -iname '*.tiff' \
-         -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.webp' \
-         -o -iname '*.dng' -o -iname '*.nef' -o -iname '*.cr2' \
-         -o -iname '*.cr3' -o -iname '*.arw' -o -iname '*.orf' \
-         -o -iname '*.rw2' -o -iname '*.srw' -o -iname '*.raf' \
-         -o -iname '*.pef' \) -print0 | sort -z
-  )
+  local list_tmp
+  list_tmp="$(mktemp)"
+  ps_discover_files "${list_tmp}" "${INPUT_DIR}" "${PS_TYPES:-${BLUR_TYPES}}" 0 "${PS_FILES_FROM}"
+  mapfile -t IMAGES < "${list_tmp}"
+  rm -f "${list_tmp}"
 
   if [[ "${#IMAGES[@]}" -eq 0 ]]; then
     die "no supported image files found in ${INPUT_DIR}"
@@ -733,7 +733,11 @@ parse_args() {
         exit 0
         ;;
       *)
-        die "unknown option: $1"
+        if ps_take_common_flag "types files_from" "$@"; then
+          shift "${PS_SHIFT}"
+        else
+          die "unknown option: $1"
+        fi
         ;;
     esac
   done
@@ -801,6 +805,7 @@ main() {
   esac
 
   log
+  SCORE_FAILURES=$((SCORE_FAILURES + PS_FAILED))
   if (( SCORE_FAILURES > 0 )); then
     log "Done. ${SCORE_FAILURES} image(s) could not be scored."
     exit 3

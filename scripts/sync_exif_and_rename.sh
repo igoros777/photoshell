@@ -9,6 +9,7 @@
 #                                 2025-11-02
 # ----------------------------------------------------------------------------
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 # Usage:
 #   ./sync_exif_and_rename.sh /path/to/processed/exports [--orig-dir /path/to/originals] [--dry-run]
@@ -34,14 +35,16 @@ Arguments:
 Options:
   --orig-dir     Explicit originals folder. If omitted, script tries to auto-find
                  an "originals" directory by walking up from <target-dir>.
-  --dry-run      Print planned actions without writing metadata or renaming files.
+  -n, --dry-run  Print planned actions without writing metadata or renaming files.
+  --files-from FILE
+                 Only sync the exports listed in FILE (one per line).
   -h, --help     Show this help text.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dry-run)
+    -n|--dry-run)
       DRY_RUN=1
       shift
       ;;
@@ -59,6 +62,10 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     -*)
+      if ps_take_common_flag "files_from" "$@"; then
+        shift "${PS_SHIFT}"
+        continue
+      fi
       echo "Unknown option: $1"
       usage
       exit 1
@@ -155,6 +162,15 @@ echo "Indexed ${_orig_count} original file(s) from: $ORIG_DIR"
 
 # Files that could not be synced (exit status 3 when > 0)
 FAILED=0
+
+# Exports to sync: the folder's JPEGs, or the ones named in --files-from
+targets_file="$(mktemp)"
+trap 'rm -f "${targets_file}"' EXIT
+if [[ -n "${PS_FILES_FROM}" ]]; then
+  ps_discover_files "${targets_file}" "${TARGET_DIR}" "jpg,jpeg" 0 "${PS_FILES_FROM}"
+else
+  ps_discover_files "${targets_file}" "${TARGET_DIR}" "jpg,jpeg" 0
+fi
 
 # Find JPGs only at this level
 while IFS= read -r -d '' jpg; do
@@ -325,7 +341,8 @@ while IFS= read -r -d '' jpg; do
     fi
   fi
 
-done < <(find "$TARGET_DIR" -maxdepth 1 -type f \( -iname '*.jpg' -o -iname '*.jpeg' \) -print0)
+done < <(tr '\n' '\0' < "${targets_file}")
+FAILED=$((FAILED + PS_FAILED))
 
 if [[ $FAILED -gt 0 ]]; then
   echo "Done with ${FAILED} file(s) not synced (see ERROR lines above)."

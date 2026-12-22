@@ -12,10 +12,12 @@
 # ----------------------------------------------------------------------------
 
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
 SOURCE_DIR="."
+DRY_RUN=0
 RECURSIVE=0
 THUMB_LONG_EDGE=256
 OUTPUT_FILE="contact_sheet.jpg"
@@ -50,7 +52,9 @@ Purpose:
 Options:
   -s, --source DIR           Source folder (default: current folder)
   -r, --recursive            Include subfolders
-  -n, --no-recursive         Current folder only (default)
+      --no-recursive         Current folder only (default)
+  -n, --dry-run              Show the planned sheet(s) without creating them
+      --files-from FILE      Only the images listed in FILE (one per line)
   -t, --thumb-size PX        Thumbnail long-edge size in pixels (default: 256)
   --theme NAME               Color theme: light | dark (default: light)
   -o, --output FILE          Output contact sheet file (default: contact_sheet.jpg)
@@ -220,7 +224,15 @@ collect_images() {
     -print0
   )
 
-  mapfile -d '' -t IMAGE_FILES < <(find "${find_args[@]}" | sort -z)
+  if [[ -n "${PS_FILES_FROM}" ]]; then
+    local list_tmp
+    list_tmp="$(mktemp)"
+    ps_discover_files "${list_tmp}" "${SOURCE_DIR}" "jpg,jpeg,jpe,tif,tiff,png,heic,heif,webp,bmp,gif" 0 "${PS_FILES_FROM}"
+    mapfile -t IMAGE_FILES < "${list_tmp}"
+    rm -f "${list_tmp}"
+  else
+    mapfile -d '' -t IMAGE_FILES < <(find "${find_args[@]}" | sort -z)
+  fi
 
   if [[ "${#IMAGE_FILES[@]}" -eq 0 ]]; then
     die "no supported image files found in ${SOURCE_DIR}"
@@ -336,9 +348,18 @@ while [[ $# -gt 0 ]]; do
       RECURSIVE=1
       shift
       ;;
-    -n|--no-recursive)
+    --no-recursive)
       RECURSIVE=0
       shift
+      ;;
+    -n|--dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --files-from)
+      [[ $# -lt 2 ]] && die "missing value for $1"
+      PS_FILES_FROM="$2"
+      shift 2
       ;;
     -t|--thumb-size)
       [[ $# -lt 2 ]] && die "missing value for $1"
@@ -398,6 +419,25 @@ log "Thumbnail long edge: ${THUMB_LONG_EDGE}px"
 log "Caption font size: ${caption_point_size}pt"
 log "Theme: ${THEME}"
 log "Contact sheet geometry: ${cols} columns x ${rows} rows"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  # Same naming as the real run, without building anything
+  n_images="${#IMAGE_FILES[@]}"
+  if [[ ${MAX_PER_SHEET} -gt 0 && ${n_images} -gt ${MAX_PER_SHEET} ]]; then
+    out_dir="$(dirname "${OUTPUT_FILE}")"
+    out_base="$(basename "${OUTPUT_FILE}")"
+    sheet_count=$(( (n_images + MAX_PER_SHEET - 1) / MAX_PER_SHEET ))
+    for ((s=0; s<sheet_count; s++)); do
+      in_sheet=$(( n_images - s * MAX_PER_SHEET ))
+      (( in_sheet > MAX_PER_SHEET )) && in_sheet=${MAX_PER_SHEET}
+      log "PLAN sheet: ${out_dir}/${out_base%.*}_$((s + 1)).${out_base##*.} (${in_sheet} images)"
+    done
+  else
+    log "PLAN sheet: ${OUTPUT_FILE} (${n_images} images)"
+  fi
+  log "Dry run: no contact sheet written"
+  exit 0
+fi
 
 build_tiles "${temp_dir}" "${caption_point_size}"
 

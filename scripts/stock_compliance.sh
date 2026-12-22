@@ -13,6 +13,7 @@
 # file size, dimensions, format, color space, and metadata.
 # ----------------------------------------------------------------------------
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,6 +49,7 @@ Options:
   -r, --recursive        Include subfolders
   -t, --types EXT,...    File extensions to check (default: jpg,jpeg)
   -n, --dry-run          List files that would be checked without checking
+      --files-from FILE  Only check the files listed in FILE (one per line)
   -h, --help             Show this help
 
 Examples:
@@ -76,6 +78,8 @@ while [[ $# -gt 0 ]]; do
     --types=*)      FILE_TYPES="${1#*=}"; shift ;;
     -n|--dry-run)   DRY_RUN=1; shift ;;
     --)             shift; break ;;
+    --files-from)   [[ $# -ge 2 ]] || die "--files-from requires a value"
+                    PS_FILES_FROM="$2"; shift 2 ;;
     -*)             die "Unknown option: $1" ;;
     *)
       if [[ -z "${INPUT_DIR}" || "${INPUT_DIR}" == "." ]]; then
@@ -97,6 +101,16 @@ fi
 # File discovery
 # ---------------------------------------------------------------------------
 find_photos() {
+  if [[ -n "${PS_FILES_FROM}" ]]; then
+    # NUL-separated like the find branch; the reader's notes go to stderr
+    # because this function's output is the file list itself
+    local list_tmp
+    list_tmp="$(mktemp)"
+    ps_discover_files "${list_tmp}" "${INPUT_DIR}" "${FILE_TYPES// /,}" 0 "${PS_FILES_FROM}" >&2
+    tr '\n' '\0' < "${list_tmp}"
+    rm -f "${list_tmp}"
+    return 0
+  fi
   local IFS=','
   local -a exts=(${FILE_TYPES})
   local -a find_args=("${INPUT_DIR}")
@@ -373,3 +387,6 @@ if results_path:
 # RUNTIME
 # ---------------------------------------------------------------------------
 validate_files
+if [[ "${PS_FAILED}" -gt 0 ]]; then
+  exit 3
+fi

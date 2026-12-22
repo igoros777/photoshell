@@ -104,6 +104,7 @@ RECURSIVE=1
 SEARCH_DIR="."
 JOBS_SPEC=""
 COPY_TO=""
+DRY_RUN=0
 USE_FZF=0
 FZF_CUTOFF=""
 
@@ -127,7 +128,8 @@ Options:
                                 all            (default)
                                 image,raw,video
                                 ext1,ext2,...  (custom extensions)
-  -n, --no-recursive          Search current directory only.
+      --no-recursive          Search current directory only.
+  -n, --dry-run               With --copy-to: list the copies without making them.
   -r, --recursive             Search recursively (default).
   -j, --jobs <n>              Number of parallel workers (default: CPU cores).
   -c, --copy-to <dir>         Copy matching files to this directory.
@@ -344,7 +346,11 @@ while [[ $# -gt 0 ]]; do
       MEDIA_TYPES_SPEC="$2"
       shift 2
       ;;
-    -n|--no-recursive)
+    -n|--dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --no-recursive)
       RECURSIVE=0
       shift
       ;;
@@ -600,8 +606,12 @@ for idx in "${!FILES[@]}"; do
       source_file="${FILES[$idx]}"
       rel_path="$(relative_path_from_search_dir "$source_file")"
       destination_file="$COPY_TO/$rel_path"
-      mkdir -p "$(dirname "$destination_file")"
-      cp -p -- "$source_file" "$destination_file"
+      if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf 'PLAN copy %s -> %s\n' "$source_file" "$destination_file"
+      else
+        mkdir -p "$(dirname "$destination_file")"
+        cp -p -- "$source_file" "$destination_file"
+      fi
       copied_files=$((copied_files + 1))
     fi
   fi
@@ -610,7 +620,11 @@ done
 printf 'Scanned files: %d\n' "$scanned_files"
 printf 'Matched files: %d\n' "$matched_files"
 if [[ -n "$COPY_TO" ]]; then
-  printf 'Copied files: %d\n' "$copied_files"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf 'Files that would be copied: %d (dry run)\n' "$copied_files"
+  else
+    printf 'Copied files: %d\n' "$copied_files"
+  fi
   printf 'Copy destination: %s\n' "$COPY_TO"
 fi
 
