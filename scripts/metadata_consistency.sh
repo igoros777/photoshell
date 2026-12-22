@@ -18,7 +18,15 @@
 # ****************************************************************************
 
 set -euo pipefail
-source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -172,6 +180,9 @@ for batch_start in range(0, len(items), batch_size):
     if total_batches > 1:
         print(f'  Batch {batch_num}/{total_batches} ({len(batch)} descriptions)...')
         sys.stdout.flush()
+    if os.environ.get('PHOTOSHELL_PROGRESS') == '1':
+        done = min(batch_start + batch_size, len(items))
+        print('@@progress ' + json.dumps({'i': done, 'n': len(items), 'file': batch[-1][0]}), flush=True)
 
     # Build the prompt
     desc_list = '\\n'.join([f'{fname}: {info[\"value\"]}' for fname, info in batch])

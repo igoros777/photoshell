@@ -17,6 +17,15 @@
 # ****************************************************************************
 
 set -euo pipefail
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -392,6 +401,8 @@ process_file_list() {
     completed=$((completed + 1))
     local pct=$((completed * 100 / total_batches))
     echo "  [${pct}%] ${processed}/${total} files indexed (batch ${completed}/${total_batches})" >&2
+    # stdout carries the result count; progress lines go to stderr, which the UI also reads
+    ps_progress "${processed}" "${total}" "" >&2
   done
 
   rm -rf "${tmpdir}"

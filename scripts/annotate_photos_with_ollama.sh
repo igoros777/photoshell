@@ -15,7 +15,15 @@
 # ----------------------------------------------------------------------------
 
 set -euo pipefail
-source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -939,7 +947,11 @@ init_stage_dir
 process_images
 FAILED=$((FAILED + PS_FAILED))
 
-log "Done. ok=${OK_COUNT} skipped=${SKIPPED_COUNT} failed=${FAILED}"
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  log "Done. planned=${OK_COUNT} skipped=${SKIPPED_COUNT} failed=${FAILED}"
+else
+  log "Done. ok=${OK_COUNT} skipped=${SKIPPED_COUNT} failed=${FAILED}"
+fi
 if [[ "${FAILED}" -gt 0 ]]; then
   exit 3
 fi

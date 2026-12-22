@@ -17,7 +17,15 @@
 # ****************************************************************************
 
 set -euo pipefail
-source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -173,8 +181,9 @@ BLUR_TYPES="jpg,jpeg,png,tif,tiff,heic,heif,webp,dng,nef,cr2,cr3,arw,orf,rw2,srw
 list_images() {
   local list_tmp
   list_tmp="$(mktemp)"
-  ps_discover_files "${list_tmp}" "${INPUT_DIR}" "${PS_TYPES:-${BLUR_TYPES}}" 0 "${PS_FILES_FROM}"
-  mapfile -t IMAGES < "${list_tmp}"
+  # NUL-separated, so a name containing a line break stays one file
+  ps_discover_files0 "${list_tmp}" "${INPUT_DIR}" "${PS_TYPES:-${BLUR_TYPES}}" 0 "${PS_FILES_FROM}"
+  mapfile -d '' -t IMAGES < "${list_tmp}"
   rm -f "${list_tmp}"
 
   if [[ "${#IMAGES[@]}" -eq 0 ]]; then
@@ -219,10 +228,11 @@ _blur_score_worker() {
   local image="$1"
   local score
   score="$(blur_score "${image}")"
-  printf '%s\t%s\n' "${score}" "${image}"
+  printf '%s\t%s\0' "${score}" "${image}"
 }
 
-# Score images in parallel; appends "score\tfilepath" lines to $1.
+# Score images in parallel; appends NUL-terminated "score\tfilepath" records
+# to $1 (a file name may contain a line break).
 _score_images_parallel() {
   local out_file="$1"
   shift
@@ -239,7 +249,7 @@ _score_images_parallel() {
 _score_images_with_progress() {
   local out_file="$1"
   shift
-  local total="$#" done_count last
+  local total="$#" done_count last printed=-1
   if [[ "${PHOTOSHELL_PROGRESS:-}" != "1" ]]; then
     _score_images_parallel "${out_file}" "$@"
     return
@@ -248,15 +258,19 @@ _score_images_with_progress() {
   local scorer=$!
   while kill -0 "${scorer}" 2>/dev/null; do
     sleep 0.5
-    done_count="$(wc -l < "${out_file}")"
-    if [[ "${done_count// /}" -gt 0 ]]; then
-      last="$(tail -n 1 "${out_file}")"
-      ps_progress "${done_count// /}" "${total}" "${last#*$'\t'}"
+    done_count="$(tr -cd '\0' < "${out_file}" | wc -c)"
+    done_count="${done_count// /}"
+    if [[ "${done_count}" -gt 0 && "${done_count}" -ne "${printed}" ]]; then
+      last="$(tr '\0' '\n' < "${out_file}" | tail -n 1)"
+      ps_progress "${done_count}" "${total}" "${last#*$'\t'}"
+      printed="${done_count}"
     fi
   done
   wait "${scorer}" || true
-  last="$(tail -n 1 "${out_file}" 2>/dev/null)"
-  ps_progress "${total}" "${total}" "${last#*$'\t'}"
+  if [[ "${printed}" -ne "${total}" ]]; then
+    last="$(tr '\0' '\n' < "${out_file}" 2>/dev/null | tail -n 1)"
+    ps_progress "${total}" "${total}" "${last#*$'\t'}"
+  fi
 }
 
 # Note an unscorable image (counted for the exit status).
@@ -448,7 +462,7 @@ run_analyze() {
   _score_images_with_progress "${score_file}" "${IMAGES[@]}"
 
   # Process results
-  while IFS=$'\t' read -r score image; do
+  while IFS=$'\t' read -r -d '' score image; do
     [[ -z "${image}" ]] && continue
     name="$(basename "${image}")"
     if [[ "${score}" == "ERR" ]]; then
@@ -657,7 +671,7 @@ pick_best_per_scene() {
     scene_score_file="$(mktemp)" || die "Failed to create temp file"
     _score_images_parallel "${scene_score_file}" "${scene_images[@]}"
 
-    while IFS=$'\t' read -r score image; do
+    while IFS=$'\t' read -r -d '' score image; do
       [[ -z "${image}" ]] && continue
       image_name="$(basename "${image}")"
       if [[ "${score}" == "ERR" ]]; then

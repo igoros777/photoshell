@@ -13,7 +13,15 @@
 # file size, dimensions, format, color space, and metadata.
 # ----------------------------------------------------------------------------
 set -euo pipefail
-source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_RULES="${SCRIPT_DIR}/stock_compliance.json"
@@ -195,9 +203,11 @@ total_pass = 0
 total_fail = 0
 total_warn = 0
 
-for rec in meta:
+for rec_idx, rec in enumerate(meta, 1):
     src = rec.get('SourceFile', '')
     fname = os.path.basename(src)
+    if os.environ.get('PHOTOSHELL_PROGRESS') == '1':
+        print('@@progress ' + json.dumps({'i': rec_idx, 'n': len(meta), 'file': fname}), flush=True)
     file_size = rec.get('FileSize', 0)
     if isinstance(file_size, str):
         # Parse '1234 bytes' or '1.2 MB' etc

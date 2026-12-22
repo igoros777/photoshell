@@ -9,7 +9,15 @@
 #                                 2025-11-02
 # ----------------------------------------------------------------------------
 set -euo pipefail
-source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
+# Load scripts/lib/common.sh from next to this script, following symlinks
+# (portable: macOS has no readlink -f).
+_ps_self="${BASH_SOURCE[0]}"
+while [[ -L "${_ps_self}" ]]; do
+  _ps_target="$(readlink "${_ps_self}")"
+  [[ "${_ps_target}" == /* ]] || _ps_target="$(dirname "${_ps_self}")/${_ps_target}"
+  _ps_self="${_ps_target}"
+done
+source "$(cd "$(dirname "${_ps_self}")" && pwd)/lib/common.sh"
 
 # Usage:
 #   ./sync_exif_and_rename.sh /path/to/processed/exports [--orig-dir /path/to/originals] [--dry-run]
@@ -143,8 +151,9 @@ PREFERRED_EXTS=(
 shopt -s nullglob
 
 # Build upfront index of originals to avoid per-file find calls (O(n) vs O(n*m))
-# Note: bash variables cannot hold null bytes, so we use newline as the separator.
-# Filenames with literal newlines are unsupported (extremely rare in practice).
+# Bash variables cannot hold NUL bytes, so candidates for one stem are joined
+# with the ASCII unit separator (0x1F), which no real file name contains;
+# file names with line breaks work.
 declare -A ORIG_MAP
 _orig_count=0
 while IFS= read -r -d '' f; do
@@ -152,7 +161,7 @@ while IFS= read -r -d '' f; do
     stem="${stem%.*}"
     key="${stem,,}"
     if [[ -n "${ORIG_MAP[$key]+_}" ]]; then
-        ORIG_MAP["$key"]+=$'\n'"$f"
+        ORIG_MAP["$key"]+=$'\x1f'"$f"
     else
         ORIG_MAP["$key"]="$f"
     fi
@@ -166,14 +175,19 @@ FAILED=0
 # Exports to sync: the folder's JPEGs, or the ones named in --files-from
 targets_file="$(mktemp)"
 trap 'rm -f "${targets_file}"' EXIT
+# NUL-separated, so an export whose name contains a line break stays one file
 if [[ -n "${PS_FILES_FROM}" ]]; then
-  ps_discover_files "${targets_file}" "${TARGET_DIR}" "jpg,jpeg" 0 "${PS_FILES_FROM}"
+  ps_discover_files0 "${targets_file}" "${TARGET_DIR}" "jpg,jpeg" 0 "${PS_FILES_FROM}"
 else
-  ps_discover_files "${targets_file}" "${TARGET_DIR}" "jpg,jpeg" 0
+  ps_discover_files0 "${targets_file}" "${TARGET_DIR}" "jpg,jpeg" 0
 fi
+sync_total="${PS_FOUND}"
+sync_idx=0
 
 # Find JPGs only at this level
 while IFS= read -r -d '' jpg; do
+  sync_idx=$((sync_idx + 1))
+  ps_progress "${sync_idx}" "${sync_total}" "${jpg}"
   base="$(basename "$jpg")"
   dir="$(dirname "$jpg")"
   # stem is the export basename without common editor/upscale suffixes
@@ -225,8 +239,7 @@ while IFS= read -r -d '' jpg; do
     stems_tried+=("$candidate_stem")
     key="${candidate_stem,,}"
     if [[ -n "${ORIG_MAP[$key]+_}" ]]; then
-      # Split newline-separated entries into array
-      mapfile -t candidates <<< "${ORIG_MAP[$key]}"
+      mapfile -t -d $'\x1f' candidates < <(printf '%s' "${ORIG_MAP[$key]}")
     fi
 
     # Fallback: try replacing underscores with hyphens if nothing matched
@@ -236,7 +249,7 @@ while IFS= read -r -d '' jpg; do
         stems_tried+=("$alt_stem")
         alt_key="${alt_stem,,}"
         if [[ -n "${ORIG_MAP[$alt_key]+_}" ]]; then
-          mapfile -t candidates <<< "${ORIG_MAP[$alt_key]}"
+          mapfile -t -d $'\x1f' candidates < <(printf '%s' "${ORIG_MAP[$alt_key]}")
           echo "  fallback stem: $alt_stem"
           candidate_stem="$alt_stem"
         fi
@@ -360,7 +373,7 @@ while IFS= read -r -d '' jpg; do
     fi
   fi
 
-done < <(tr '\n' '\0' < "${targets_file}")
+done < "${targets_file}"
 FAILED=$((FAILED + PS_FAILED))
 
 if [[ $FAILED -gt 0 ]]; then

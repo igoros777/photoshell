@@ -178,10 +178,19 @@ ps_discover_files() {
     return 0
   fi
 
+  _ps_find_args "${dir}" "${types}" "${recursive}"
+  find "${PS_FIND_ARGS[@]}" 2>/dev/null | LC_ALL=C sort >> "${out}" || true
+  PS_FOUND="$(wc -l < "${out}")"
+  PS_FOUND="${PS_FOUND//[[:space:]]/}"
+}
+
+# Sets PS_FIND_ARGS: find arguments for DIR's files of TYPES_CSV (any if empty).
+_ps_find_args() {
+  local dir="$1" types="$2" recursive="${3:-0}"
   [[ "${dir}" == -* ]] && dir="./${dir}"
-  local -a find_args=("${dir}")
-  [[ "${recursive}" -eq 1 ]] || find_args+=(-maxdepth 1)
-  find_args+=(-type f)
+  PS_FIND_ARGS=("${dir}")
+  [[ "${recursive}" -eq 1 ]] || PS_FIND_ARGS+=(-maxdepth 1)
+  PS_FIND_ARGS+=(-type f)
   if [[ -n "${types}" ]]; then
     local -a wanted=() clause=()
     local want
@@ -192,10 +201,27 @@ ps_discover_files() {
       [[ "${#clause[@]}" -gt 0 ]] && clause+=(-o)
       clause+=(-iname "*.${want}")
     done
-    [[ "${#clause[@]}" -gt 0 ]] && find_args+=(\( "${clause[@]}" \))
+    [[ "${#clause[@]}" -gt 0 ]] && PS_FIND_ARGS+=(\( "${clause[@]}" \))
   fi
-  find "${find_args[@]}" 2>/dev/null | LC_ALL=C sort >> "${out}" || true
-  PS_FOUND="$(wc -l < "${out}")"
+}
+
+# ps_discover_files0 OUTFILE DIR TYPES_CSV RECURSIVE [FILES_FROM]: like
+# ps_discover_files, but NUL-separated, so a file name may contain a line
+# break (a --files-from list is line-based and can't name such files).
+ps_discover_files0() {
+  local out="$1" dir="$2" types="$3" recursive="${4:-0}" list="${5:-}"
+  if [[ -n "${list}" ]]; then
+    ps_discover_files "${out}" "${dir}" "${types}" "${recursive}" "${list}"
+    local lines="${out}.lines"
+    mv -f -- "${out}" "${lines}"
+    tr '\n' '\0' < "${lines}" > "${out}"
+    rm -f -- "${lines}"
+    return 0
+  fi
+  : > "${out}"
+  _ps_find_args "${dir}" "${types}" "${recursive}"
+  find "${PS_FIND_ARGS[@]}" -print0 2>/dev/null | LC_ALL=C sort -z >> "${out}" || true
+  PS_FOUND="$(tr -cd '\0' < "${out}" | wc -c)"
   PS_FOUND="${PS_FOUND//[[:space:]]/}"
 }
 
