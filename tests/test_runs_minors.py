@@ -121,3 +121,119 @@ def test_listing_survives_bad_created_at(client, tmp_path):
     assert listed[bad["id"]]["created_at"] == 0 and listed[bad["id"]]["steps"] == []
     assert listed[bad["id"]]["counts"] == {} and good["id"] in listed
     assert runs.prune_runs(str(photos)) == [] or True                    # never raises
+
+
+# ---- Task 12: undo progress and cancel; asking before runs without undo; Sync through symlinks ----
+
+import time  # noqa: E402
+
+
+def test_undo_reports_progress(client, tmp_path, stubs, monkeypatch):
+    folder = tmp_path / "unit"
+    files = [make_jpeg(folder / ("%d.jpg" % i), {"IPTC:Headline": "old"}) for i in range(3)]
+    before, _ = snapshots.snapshot([str(f) for f in files])
+    for f in files:
+        write_tags(f, {"IPTC:Headline": "new"})
+    after, _ = snapshots.snapshot([str(f) for f in files])
+    calls = []
+    snapshots.undo_changes(snapshots.diff(before, after), folder=str(folder), progress=lambda i, n: calls.append((i, n)))
+    assert calls == [(1, 3), (2, 3), (3, 3)]
+    # and the undo job shows it (step 0 of ["Undo"])
+    photos = _shoot(tmp_path / "photos")
+    _run_ok(client, dict(SCRIPT_BODIES["copyright"], photo_dir=str(photos)))
+    run_id = _latest(client, photos)["id"]
+    seen = []
+    real_update = app_module.job_manager.update
+
+    def spy(job_id, **fields):
+        p = fields.get("progress")
+        if p and p.get("step") == 0:
+            seen.append((p["i"], p["n"]))
+        return real_update(job_id, **fields)
+
+    monkeypatch.setattr(app_module.job_manager, "update", spy)
+    assert _undo(client, photos, run_id)["status"] == "done"
+    assert seen and seen[-1] == (seen[-1][1], seen[-1][1]) and seen[-1][1] >= 2
+
+
+def test_undo_can_be_cancelled(client, tmp_path, stubs, monkeypatch):
+    photos = _shoot(tmp_path / "photos")
+    originals = _snapshot_folder(photos)
+    _run_ok(client, dict(SCRIPT_BODIES["copyright"], photo_dir=str(photos)))
+    run_id = _latest(client, photos)["id"]
+    real_write = snapshots._write_tags
+
+    def slow(*args, **kwargs):
+        time.sleep(0.8)
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(snapshots, "_write_tags", slow)
+    r = _post(client, "/api/runs/%s/undo" % run_id, {"dir": str(photos)})
+    assert r.status_code == 202, r.get_json()
+    job_id = r.get_json()["job_id"]
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        p = app_module.job_manager.get(job_id).get("progress") or {}
+        if p.get("step") == 0 and p.get("i", 0) >= 1:
+            break
+        time.sleep(0.05)
+    client.post("/api/cancel/" + job_id)
+    job = _wait(job_id)
+    assert job["status"] == "cancelled", app_module.job_manager.log_text(job_id)
+    assert not runs.load_run(str(photos), run_id).get("undone_by")
+    undo = [x for x in runs.list_runs(str(photos)) if x.get("undo_of") == run_id][0]
+    assert undo["status"] == "cancelled" and undo["has_changes"]           # what it restored is recorded
+    assert 1 <= undo["counts"]["changed"] < 3
+    monkeypatch.setattr(snapshots, "_write_tags", real_write)
+    assert _undo(client, photos, run_id)["status"] == "done"               # undo the rest
+    assert _snapshot_folder(photos) == originals
+
+
+def test_project_subfolder_without_records_asks_first(client, tmp_path, stubs, monkeypatch):
+    root = tmp_path / "project"
+    subs = [_shoot(root / "cam1"), _shoot(root / "cam2")]
+    real = runs.can_record
+    monkeypatch.setattr(runs, "can_record", lambda folder: real(folder) and not str(folder).endswith("cam2"))
+    body = dict(SCRIPT_BODIES["copyright"], photo_dir=str(root), project_folders=[str(s) for s in subs])
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 409, r.get_json()
+    assert r.get_json()["needs_confirm"] is True and r.get_json()["folders"] == [str(subs[1])]
+    assert read_tag(subs[0] / "b.jpg", "EXIF:Artist") == "Old name"       # nothing ran
+    _run_ok(client, dict(body, no_undo=True))
+    assert read_tag(subs[1] / "b.jpg", "EXIF:Artist") == "Jane Doe"
+
+
+def test_create_run_failing_asks_first(client, tmp_path, stubs, monkeypatch):
+    photos = _shoot(tmp_path / "photos")
+
+    def fail(*args, **kwargs):
+        raise runs.RunsNotWritable("no space left")
+
+    monkeypatch.setattr(runs, "create_run", fail)
+    body = dict(SCRIPT_BODIES["copyright"], photo_dir=str(photos))
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 409 and r.get_json()["needs_confirm"] is True, r.get_json()
+    assert not app_module.job_manager.live_jobs(str(photos))               # the folder isn't left locked
+    assert read_tag(photos / "b.jpg", "EXIF:Artist") == "Old name"
+    _run_ok(client, dict(body, no_undo=True))
+    assert read_tag(photos / "b.jpg", "EXIF:Artist") == "Jane Doe"
+
+
+def test_sync_undo_through_symlinked_folder(client, tmp_path):
+    real = tmp_path / "real"
+    export = make_jpeg(real / "processed" / "DSCF0001-Edit.jpg", {"Artist": "Editor"})
+    make_jpeg(real / "originals" / "DSCF0001.jpg", {"Artist": "Camera"})
+    exported = export.read_bytes()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    processed = link / "processed"
+    # with the photos ticked (Apply after Preview, a selection): the list holds real paths
+    body = {"photo_dir": str(processed), "enable_sync_exif": True, "sync_orig_dir": str(link / "originals"),
+            "files": {str(processed): [str(processed / "DSCF0001-Edit.jpg")]}}
+    _run_ok(client, body)
+    run = runs.list_runs(str(processed))[0]
+    assert run["sync_kept"] is True
+    changes = client.get("/api/runs/%s/changes" % run["id"], query_string={"dir": str(processed)}).get_json()["items"]
+    assert changes[0]["kept"] is True
+    assert _undo(client, processed, run["id"])["status"] == "done"
+    assert (real / "processed" / "DSCF0001-Edit.jpg").read_bytes() == exported

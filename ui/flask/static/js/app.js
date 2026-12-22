@@ -3583,8 +3583,12 @@ document.addEventListener("DOMContentLoaded", function() {
                 btnRun.disabled = false;
                 btnCancel.style.display = "none";
                 psEmit("ps:job-aborted", {});
-                if (confirm("This folder can't store undo information (it may be read-only).\n\n" +
-                            "Run anyway, without undo?")) {
+                var where = (body.folders || []).map(function(f) { return "  " + f; }).join("\n");
+                if (confirm((body.folders && body.folders.length > 1
+                                ? "These folders can't store undo information (they may be read-only):\n" + where
+                                : "This folder can't store undo information (it may be read-only)." +
+                                  (where ? "\n" + where : "")) +
+                            "\n\nRun anyway, without undo?")) {
                     data.no_undo = true;
                     startPipeline(data);
                 }

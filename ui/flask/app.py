@@ -167,9 +167,15 @@ def _setup_failed(job_id, exc):
     return jsonify({"error": "Could not start: %s" % exc}), 500
 
 
-def _needs_confirm_response():
-    """HTTP 409: the folder can't hold run records; the UI asks before running without undo."""
-    return jsonify({"error": "This folder can't store undo information", "needs_confirm": True}), 409
+def _needs_confirm_response(folders=None):
+    """HTTP 409: the folder (or these project folders) can't hold run records;
+    the UI asks before running without undo."""
+    body = {"error": "This folder can't store undo information", "needs_confirm": True}
+    if folders:
+        body["folders"] = list(folders)
+        if len(folders) > 1:
+            body["error"] = "These folders can't store undo information"
+    return jsonify(body), 409
 
 
 def _busy_response(busy):
@@ -3882,8 +3888,10 @@ def api_run():
         if files_by_folder is not None and not any(files_by_folder.values()):
             return jsonify({"error": "No photos are ticked"}), 400
         writes = any(s.get("writes") for s in steps)
-        if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
-            return _needs_confirm_response()
+        if photo_dir and writes and not data.get("no_undo"):
+            without = [f for f in [photo_dir] + list(valid_folders) if not runs.can_record(f)]
+            if without:
+                return _needs_confirm_response(without)
         try:
             job_id = job_manager.create(
                 "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
@@ -3899,6 +3907,9 @@ def api_run():
                                                          [s["cmd"] for s in steps])
                 except runs.RunsNotWritable:
                     project_run = None
+                    if writes and not data.get("no_undo"):         # can_record passed, yet it failed: ask
+                        job_manager.finish(job_id, "failed")
+                        return _needs_confirm_response([photo_dir])
             if project_run is not None:
                 runs.prune_runs(photo_dir)
                 job_manager.update(job_id, log_sink=_run_log_sink(project_run))
@@ -3946,6 +3957,9 @@ def api_run():
                                              [s["cmd"] for s in steps])
             except runs.RunsNotWritable:
                 run = None            # confirmed (no_undo), or nothing to undo
+                if writes and not data.get("no_undo"):         # can_record passed, yet it failed: ask
+                    job_manager.finish(job_id, "failed")
+                    return _needs_confirm_response([photo_dir])
             if run is not None:
                 runs.prune_runs(photo_dir)
                 job_manager.update(job_id, log_sink=_run_log_sink(run))
@@ -4734,10 +4748,16 @@ def _undo_one(job_id, run, undo_run):
                 changes, kept_dir=os.path.join(run_path, "replaced"),
                 keep_dir=os.path.join(runs.run_dir(undo_run), "replaced"),
                 folder=run["photo_dir"],
-                keep_base=os.path.realpath(run["photo_dir"]))
+                keep_base=os.path.realpath(run["photo_dir"]),
+                progress=lambda i, n: job_manager.update(job_id, progress={"step": 0, "i": i, "n": n, "file": ""}),
+                cancelled=lambda: _cancel_requested(job_id))
+            job_manager.update(job_id, progress=None)
             for frm, to in result["renames"]:
                 recorder.on_rename(frm, to)
-            if run.get("picks"):
+            if result.get("cancelled"):
+                outcome = "cancelled"
+                job_manager.append(job_id, "Undo cancelled: what was restored so far is recorded (and can be undone)\n")
+            elif run.get("picks"):
                 done, skipped = picks.revert(run["photo_dir"], run["picks"])
                 undo_run["picks"] = done
                 for path in skipped:

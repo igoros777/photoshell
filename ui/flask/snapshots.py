@@ -250,7 +250,8 @@ def _inside(path, folder):
     return real == folder or real.startswith(folder + os.sep)
 
 
-def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=None):
+def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=None,
+                 progress=None, cancelled=None):
     """Undo a run's recorded ``changes``; return counts, the renames made and the skipped items.
 
     Entries are undone newest first: renames in the reverse of the order the
@@ -266,6 +267,9 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
 
     ``folder``: files outside it are never touched (a run record copied with
     its folder still names the original folder's files).
+
+    ``progress(i, n)`` is called after each file; ``cancelled()`` is asked
+    before each one, and a True stops the undo there (``result["cancelled"]``).
     """
     real_folder = os.path.realpath(folder) if folder else None
     result = {"restored_tags": 0, "renamed_back": 0, "restored_files": 0, "skipped": [], "renames": []}
@@ -275,90 +279,98 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
 
     # stable: records without rename order (older ones) keep their order
     ordered = sorted(changes, key=lambda e: e.get("seq", -1) if isinstance(e.get("seq"), int) else -1)
-    for entry in reversed(ordered):
-        old = entry["path"]
-        current = entry.get("new_path") or old
-        start = current
-        if real_folder and not (_inside(old, real_folder) and _inside(current, real_folder)):
-            skip(current, "file", "outside this folder")
-            continue
-        if not os.path.lexists(current):
-            skip(current, "file", "missing")
-            continue
-        now = None
-        if entry.get("id"):
-            now = snapshot([current])[0].get(current, {})
-            if now.get(IDENTITY) and now[IDENTITY] != entry["id"]:
-                skip(current, "file", "a different photo now has this name")
+    total = len(ordered)
+    for index, entry in enumerate(reversed(ordered), 1):
+        if cancelled and cancelled():
+            result["cancelled"] = True
+            break
+        try:
+            old = entry["path"]
+            current = entry.get("new_path") or old
+            start = current
+            if real_folder and not (_inside(old, real_folder) and _inside(current, real_folder)):
+                skip(current, "file", "outside this folder")
                 continue
-        if entry.get("new_path"):
-            if os.path.lexists(old) and not _same_file(old, current):
-                skip(current, "rename", "name taken: %s" % os.path.basename(old))
-            else:
-                try:
-                    _rename_back(current, old)
-                    result["renamed_back"] += 1
-                    result["renames"].append((current, old))
-                    current = old
-                except OSError as exc:
-                    skip(current, "rename", "failed: %s" % exc.strerror)
-
-        if entry.get("kept") and kept_dir and entry.get("kept_rel"):
-            kept = os.path.join(kept_dir, entry["kept_rel"])
-            if os.path.exists(kept):
-                if entry.get("state") and file_state(current) == entry["state"]:
-                    if keep_dir and keep_base:
-                        aside = os.path.join(keep_dir, os.path.relpath(start, keep_base))
-                        os.makedirs(os.path.dirname(aside), exist_ok=True)
-                        os.replace(current, aside)
-                    os.replace(kept, current)
-                    result["restored_files"] += 1
+            if not os.path.lexists(current):
+                skip(current, "file", "missing")
+                continue
+            now = None
+            if entry.get("id"):
+                now = snapshot([current])[0].get(current, {})
+                if now.get(IDENTITY) and now[IDENTITY] != entry["id"]:
+                    skip(current, "file", "a different photo now has this name")
+                    continue
+            if entry.get("new_path"):
+                if os.path.lexists(old) and not _same_file(old, current):
+                    skip(current, "rename", "name taken: %s" % os.path.basename(old))
                 else:
-                    skip(current, "file", "changed since")
-                continue
+                    try:
+                        _rename_back(current, old)
+                        result["renamed_back"] += 1
+                        result["renames"].append((current, old))
+                        current = old
+                    except OSError as exc:
+                        skip(current, "rename", "failed: %s" % exc.strerror)
 
-        thumbnail_lost = "embedded thumbnail" in entry.get("lost", [])
-        if thumbnail_lost:
-            skip(current, "embedded thumbnail", "can't be restored")
-        if not entry["tags"]:
-            continue
-        if now is None:                 # (a rename back doesn't change the content read above)
-            now = snapshot([current])[0].get(current, {})
-        values, deletions = {}, []
-        for tag, (before, after) in entry["tags"].items():
-            if thumbnail_lost and tag.startswith("IFD1:"):
-                continue        # IFD1 describes the thumbnail; without it, leave IFD1 out
-            if now.get(tag) != after:
-                skip(current, tag, "changed since")
-            elif before is None:
-                deletions.append(tag)
-            else:
-                values[tag] = before
-        restoring = len(values) + len(deletions)
-        keep = {}
-        version = "IPTC:ApplicationRecordVersion"
-        if any(t.startswith("IPTC:") for t in deletions) and version in now and version not in entry["tags"]:
-            # Deleting the last field of the IPTC application record makes
-            # exiftool drop the record, version included; restoring the
-            # version afterwards would also add an envelope record the photo
-            # never had. Re-assert it in the same call instead.
-            keep[version] = now[version]
-        if values or deletions:
-            error = _write_tags(current, values, deletions, keep)
-            if error:
-                skip(current, "tags", "write failed: %s" % error)
+            if entry.get("kept") and kept_dir and entry.get("kept_rel"):
+                kept = os.path.join(kept_dir, entry["kept_rel"])
+                if os.path.exists(kept):
+                    if entry.get("state") and file_state(current) == entry["state"]:
+                        if keep_dir and keep_base:
+                            aside = os.path.join(keep_dir, os.path.relpath(start, keep_base))
+                            os.makedirs(os.path.dirname(aside), exist_ok=True)
+                            os.replace(current, aside)
+                        os.replace(kept, current)
+                        result["restored_files"] += 1
+                    else:
+                        skip(current, "file", "changed since")
+                    continue
+
+            thumbnail_lost = "embedded thumbnail" in entry.get("lost", [])
+            if thumbnail_lost:
+                skip(current, "embedded thumbnail", "can't be restored")
+            if not entry["tags"]:
                 continue
-            result["restored_tags"] += restoring
-            if deletions:
-                # Deleting a record's last field makes exiftool drop the whole
-                # record, bookkeeping fields included (e.g. an IPTC record that
-                # held only ApplicationRecordVersion). Put back any field the
-                # run never touched that this write removed.
-                after_write = snapshot([current])[0].get(current, {})
-                lost = {t: v for t, v in now.items()
-                        if t not in entry["tags"] and t not in after_write and not t.startswith("~")}
-                if lost:
-                    error = _write_tags(current, lost, [])
-                    if error:
-                        skip(current, "tags", "could not restore %s: %s" % (", ".join(sorted(lost)), error))
+            if now is None:                 # (a rename back doesn't change the content read above)
+                now = snapshot([current])[0].get(current, {})
+            values, deletions = {}, []
+            for tag, (before, after) in entry["tags"].items():
+                if thumbnail_lost and tag.startswith("IFD1:"):
+                    continue        # IFD1 describes the thumbnail; without it, leave IFD1 out
+                if now.get(tag) != after:
+                    skip(current, tag, "changed since")
+                elif before is None:
+                    deletions.append(tag)
+                else:
+                    values[tag] = before
+            restoring = len(values) + len(deletions)
+            keep = {}
+            version = "IPTC:ApplicationRecordVersion"
+            if any(t.startswith("IPTC:") for t in deletions) and version in now and version not in entry["tags"]:
+                # Deleting the last field of the IPTC application record makes
+                # exiftool drop the record, version included; restoring the
+                # version afterwards would also add an envelope record the photo
+                # never had. Re-assert it in the same call instead.
+                keep[version] = now[version]
+            if values or deletions:
+                error = _write_tags(current, values, deletions, keep)
+                if error:
+                    skip(current, "tags", "write failed: %s" % error)
+                    continue
+                result["restored_tags"] += restoring
+                if deletions:
+                    # Deleting a record's last field makes exiftool drop the whole
+                    # record, bookkeeping fields included (e.g. an IPTC record that
+                    # held only ApplicationRecordVersion). Put back any field the
+                    # run never touched that this write removed.
+                    after_write = snapshot([current])[0].get(current, {})
+                    lost = {t: v for t, v in now.items()
+                            if t not in entry["tags"] and t not in after_write and not t.startswith("~")}
+                    if lost:
+                        error = _write_tags(current, lost, [])
+                        if error:
+                            skip(current, "tags", "could not restore %s: %s" % (", ".join(sorted(lost)), error))
+        finally:
+            if progress:
+                progress(index, total)
     return result

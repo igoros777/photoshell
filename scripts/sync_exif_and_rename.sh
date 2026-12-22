@@ -106,7 +106,9 @@ if [[ ! -d "$TARGET_DIR" ]]; then
   echo "Target directory does not exist: $TARGET_DIR"
   exit 1
 fi
-TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
+# The physical path: listed files (--files-from) are real paths, and the kept
+# copies must sit at the same relative path the run record expects
+TARGET_DIR="$(cd "$TARGET_DIR" && pwd -P)"
 
 if [[ -n "$ORIG_DIR" ]]; then
   if [[ ! -d "$ORIG_DIR" ]]; then
@@ -337,7 +339,12 @@ while IFS= read -r -d '' jpg; do
     # undo can put it back exactly (a move on the same disk, no copy).
     keep=""
     if [[ -n "${PHOTOSHELL_RUN_DIR:-}" ]]; then
-      keep="${PHOTOSHELL_RUN_DIR}/replaced/${jpg#"$TARGET_DIR"/}"
+      rel_keep="${jpg#"$TARGET_DIR"/}"
+      if [[ "$rel_keep" == "$jpg" ]]; then          # listed through a symlink: compare real paths
+        rel_keep="$(realpath -- "$jpg")"
+        rel_keep="${rel_keep#"$TARGET_DIR"/}"
+      fi
+      keep="${PHOTOSHELL_RUN_DIR}/replaced/${rel_keep}"
       if ! mkdir -p -- "$(dirname -- "$keep")" || ! mv -f -- "$jpg" "$keep"; then
         rm -f -- "$tmp"
         echo "  ERROR: Could not keep a copy of $base for undo (export left unchanged)"
