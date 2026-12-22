@@ -54,3 +54,29 @@ def test_gps_set_write_failure_exit_3(tmp_path):
     proc, _ = _run(tmp_path, exiftool_stub=EXIFTOOL_NO_GPS_WRITES)
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert "FAIL" in proc.stdout
+
+
+def test_gps_set_files_from_only_listed(tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg")
+    b = make_jpeg(photos / "b.jpg")
+    (photos / "pick.txt").write_text("b.jpg\n")
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "curl", CURL_STUB)
+    env = {"GEOCODIO_API_KEY": "k", "CURL_REPLY": REPLY, "CURL_LOG": str(tmp_path / "curl.log")}
+    proc = run_script("gps_set_location.sh", ["-l", "Martha's Vineyard", "--files-from", photos / "pick.txt"],
+                      cwd=photos, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(b, "GPSLatitude", numeric=True) != ""
+    assert read_tag(a, "GPSLatitude", numeric=True) == ""
+
+
+def test_gps_set_geocode_cached_across_runs(tmp_path):
+    for run in range(2):
+        proc, _ = _run(tmp_path / ("run%d" % run))
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = []
+    for run in range(2):
+        log = tmp_path / ("run%d" % run) / "curl.log"
+        calls += log.read_text().splitlines() if log.exists() else []
+    assert len(calls) == 1

@@ -34,3 +34,10 @@ def empty_dir(tmp_path):
     d = tmp_path / "empty"
     d.mkdir()
     return str(d)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_photoshell_cache(tmp_path, monkeypatch):
+    """Scripts cache geocoding results; never let a test touch ~/.cache."""
+    monkeypatch.setenv("PHOTOSHELL_CACHE_DIR", str(tmp_path / "photoshell-cache"))
+    monkeypatch.delenv("PHOTOSHELL_PROGRESS", raising=False)

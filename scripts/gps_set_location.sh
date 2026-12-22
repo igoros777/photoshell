@@ -17,6 +17,7 @@
 # ****************************************************************************
 
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -80,34 +81,14 @@ log() {
 # ---------------------------------------------------------------------------
 
 geocode_location() {
-  local location="$1"
-  local api_key="${GEOCODIO_API_KEY:-}"
-
-  if [[ -z "${api_key}" ]]; then
-    die "GEOCODIO_API_KEY environment variable is not set. Get a free key at https://www.geocod.io/"
-  fi
-
-  local encoded
-  # Pass the location as an argument: quoting it into the code broke on
-  # names such as "Martha's Vineyard" (and let them inject Python).
-  encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${location}")"
-
-  local response
-  response="$(curl -sS --fail --max-time 20 "https://api.geocod.io/v1.7/geocode?q=${encoded}&api_key=${api_key}")" || {
-    die "Geocoding API request failed. Check your API key and network connection."
-  }
-
-  # Parse lat/lng from response
-  local lat lng accuracy
-  lat="$(echo "${response}" | python3 -c "import sys,json; r=json.load(sys.stdin); print(r['results'][0]['location']['lat'])" 2>/dev/null)" || {
-    die "Could not parse coordinates from Geocodio response. Location may not be found: ${location}"
-  }
-  lng="$(echo "${response}" | python3 -c "import sys,json; r=json.load(sys.stdin); print(r['results'][0]['location']['lng'])" 2>/dev/null)" || {
-    die "Could not parse coordinates from Geocodio response."
-  }
-  accuracy="$(echo "${response}" | python3 -c "import sys,json; r=json.load(sys.stdin); print(r['results'][0].get('accuracy_type','unknown'))" 2>/dev/null)" || accuracy="unknown"
-
-  echo "${lat} ${lng} ${accuracy}"
+  local result rc=0
+  result="$(ps_geocode_forward "$1")" || rc=$?
+  case "${rc}" in
+    0) echo "${result}" ;;
+    1) die "Location not found: $1" ;;
+    3) die "GEOCODIO_API_KEY environment variable is not set. Get a free key at https://www.geocod.io/" ;;
+    *) die "Geocoding request failed. Check your API key and network connection." ;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -150,46 +131,6 @@ dlat = dist * math.cos(angle)
 dlng = dist * math.sin(angle)
 print(f'{dlat:.8f} {dlng:.8f}')
 "
-}
-
-# ---------------------------------------------------------------------------
-# File discovery
-# ---------------------------------------------------------------------------
-
-discover_files() {
-  local outfile="$1"
-  local types="${FILE_TYPES:-${DEFAULT_TYPES}}"
-
-  local -a find_cmd=(find "${INPUT_DIR}")
-
-  if [[ "${RECURSIVE}" -eq 0 ]]; then
-    find_cmd+=(-maxdepth 1)
-  fi
-
-  find_cmd+=(-type f)
-
-  # Build extension filters
-  local -a ext_args=()
-  local first=1
-  local ext
-  IFS=',' read -ra EXTS <<< "${types}"
-  for ext in "${EXTS[@]}"; do
-    ext="$(echo "${ext}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    [[ -z "${ext}" ]] && continue
-    if [[ "${first}" -eq 1 ]]; then
-      first=0
-      ext_args+=( \( -iname "*.${ext}" )
-    else
-      ext_args+=( -o -iname "*.${ext}" )
-    fi
-  done
-  if [[ "${#ext_args[@]}" -gt 0 ]]; then
-    ext_args+=( \) )
-    find_cmd+=("${ext_args[@]}")
-  fi
-
-  "${find_cmd[@]}" 2>/dev/null > "${outfile}" || true
-  wc -l < "${outfile}" | tr -d ' '
 }
 
 # ---------------------------------------------------------------------------
@@ -264,21 +205,8 @@ while [[ $# -gt 0 ]]; do
       SPREAD_UNIT="$2"
       shift 2
       ;;
-    -r|--recursive)
-      RECURSIVE=1
-      shift
-      ;;
-    -t|--types)
-      [[ $# -lt 2 ]] && die "$1 requires comma-separated extensions"
-      FILE_TYPES="$2"
-      shift 2
-      ;;
     -f|--force)
       FORCE=1
-      shift
-      ;;
-    -n|--dry-run)
-      DRY_RUN=1
       shift
       ;;
     -h|--help)
@@ -286,7 +214,11 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     -*)
-      die "Unknown option: $1"
+      if ps_take_common_flag "recursive types dry_run files_from" "$@"; then
+        shift "${PS_SHIFT}"
+      else
+        die "Unknown option: $1"
+      fi
       ;;
     *)
       if [[ "${INPUT_DIR}" != "." ]]; then
@@ -297,6 +229,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Common options (scripts/lib/common.sh)
+RECURSIVE="${PS_RECURSIVE}"
+DRY_RUN="${PS_DRY_RUN}"
+[[ -n "${PS_TYPES}" ]] && FILE_TYPES="${PS_TYPES}"
 
 # Validate
 if [[ -z "${LOCATION}" ]]; then
@@ -313,7 +250,8 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
 # Geocode the location
 log "Geocoding: ${LOCATION}"
-read -r CENTER_LAT CENTER_LNG ACCURACY <<< "$(geocode_location "${LOCATION}")"
+geo_result="$(geocode_location "${LOCATION}")" || exit 1
+read -r CENTER_LAT CENTER_LNG ACCURACY <<< "${geo_result}"
 log "Coordinates: ${CENTER_LAT}, ${CENTER_LNG} (accuracy: ${ACCURACY})"
 
 if [[ "${SPREAD_RADIUS}" != "0" ]]; then
@@ -339,12 +277,13 @@ log ""
 # Discover files
 tmpfile="$(mktemp)"
 trap "rm -f '${tmpfile}'" EXIT
-total="$(discover_files "${tmpfile}")"
+ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+total="${PS_FOUND}"
 log "Files found: ${total}"
 
 if [[ "${total}" -eq 0 ]]; then
   log "No matching files found."
-  exit 0
+  ps_exit_status
 fi
 
 # Process files
@@ -352,8 +291,11 @@ tagged=0
 skipped=0
 failed=0
 
+idx=0
 while IFS= read -r file; do
   [[ -z "${file}" ]] && continue
+  idx=$((idx + 1))
+  ps_progress "${idx}" "${total}" "${file}"
   fname="$(basename "${file}")"
 
   # Check existing GPS
@@ -385,6 +327,5 @@ done < "${tmpfile}"
 
 log ""
 log "Done: ${tagged} tagged, ${skipped} skipped, ${failed} failed"
-if [[ "${failed}" -gt 0 ]]; then
-  exit 3
-fi
+PS_FAILED=$((PS_FAILED + failed))
+ps_exit_status

@@ -29,15 +29,38 @@
 # 2026-02-06	igor@igoros.com	Wrote this script
 # ****************************************************************************
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 # ----------------------------------------------------------------------------
 # CONFIGURATION
 # ----------------------------------------------------------------------------
 configure() {
   MAX_GAP=7200  # seconds (2 hours)
-  DRY_RUN=0
-  if [[ "${1:-}" == "--dry-run" ]]; then
-    DRY_RUN=1
+  local dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        echo "Usage: $(basename "$0") [-n|--dry-run] [FOLDER]"
+        echo "Copy GPS from the nearest-in-time photo (within 2 hours) to photos without GPS."
+        exit 0
+        ;;
+      -*)
+        if ps_take_common_flag "dry_run" "$@"; then
+          shift "${PS_SHIFT}"
+        else
+          ps_die "Unknown option: $1"
+        fi
+        ;;
+      *)
+        [[ -z "${dir}" ]] || ps_die "Only one folder argument is supported"
+        dir="$1"
+        shift
+        ;;
+    esac
+  done
+  DRY_RUN="${PS_DRY_RUN}"
+  if [[ -n "${dir}" ]]; then
+    cd -- "${dir}" 2>/dev/null || ps_die "Folder not found: ${dir}"
   fi
 
   PHOTO_EXTS=(
@@ -57,7 +80,7 @@ find_photos() {
   done
 
   mapfile -d '' -t ALL_FILES < <(
-    find . -maxdepth 1 -type f \( "${find_expr[@]}" \) -print0
+    find . -maxdepth 1 -type f \( "${find_expr[@]}" \) -print0 | LC_ALL=C sort -z
   )
 
   if [[ ${#ALL_FILES[@]} -eq 0 ]]; then
@@ -184,6 +207,7 @@ fill_missing_gps() {
   [[ ${DRY_RUN} -eq 0 ]] && echo ""
 
   for ((j=0; j<FILE_COUNT; j++)); do
+    ps_progress "$((j + 1))" "${FILE_COUNT}" "${FNAMES[j]}"
     # Skip files that already have GPS
     [[ "${HAS_GPS[j]}" -eq 1 ]] && continue
     # Skip files without a date (can't compare time)
