@@ -842,14 +842,7 @@ document.addEventListener("DOMContentLoaded", function() {
         if (!meta) return;
         if (!stats) { meta.innerHTML = ''; return; }
         meta.innerHTML = '';
-        // Path
-        if (photoDirInput.value) {
-            var pathEl = document.createElement('span');
-            pathEl.className = 'header-meta-item';
-            pathEl.textContent = photoDirInput.value;
-            meta.appendChild(pathEl);
-        }
-        // Photo count
+        // Photo count (the folder itself is on the header's folder button)
         if (stats.total !== undefined) {
             var countEl = document.createElement('span');
             countEl.className = 'header-meta-item';
@@ -951,6 +944,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     photoDirInput.classList.remove("is-valid");
                     photoDirInput.classList.add("is-invalid");
                     folderValid = false;
+                    psEmit("ps:folder", {path: "", error: data.reason});
                     updateHeaderMeta(null);
                     hidePhotoThumbs();
                     hideContentViewTabs();
@@ -977,6 +971,8 @@ document.addEventListener("DOMContentLoaded", function() {
                     photoDirInput.classList.remove("is-invalid");
                     photoDirInput.classList.add("is-valid");
                     folderValid = true;
+                    psEmit("ps:folder", {path: resolvedPath, photoCount: data.photo_count || 0,
+                                         subfolders: (data.subfolders || []).length});
                     autoDefaultMaxPerSheet(data.photo_count);
                     showContentViewTabs();
                     showBackupRow();
@@ -1664,6 +1660,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 var body = r.body || {};
                 if (r.status === 200) {
                     previewJobId = body.job_id;
+                    psEmit("ps:job-started", {kind: "preview", jobId: body.job_id});
                     attachToJob(body.job_id, body.steps || [], "Preview (dry run): nothing is changed\n", true);
                 } else if (body.busy) {
                     showBusyToast(body);
@@ -3492,7 +3489,8 @@ document.addEventListener("DOMContentLoaded", function() {
         var data = {};
         // Collect from both the sidebar form AND the inspector panel,
         // since step config panels are moved into the inspector (outside the form)
-        var containers = [form, document.getElementById("inspector-content")];
+        var containers = [form, document.getElementById("inspector-content"),
+                          document.getElementById("ps-folder-menu")];
         containers.forEach(function(container) {
             if (!container) return;
             container.querySelectorAll("input[type=text], input[type=number], input[type=hidden], select").forEach(function(el) {
@@ -3796,6 +3794,7 @@ document.addEventListener("DOMContentLoaded", function() {
     var pipelineStepLabels = [];
 
     function startPipeline(data) {
+        psEmit("ps:job-started", {kind: "run"});
         btnRun.disabled = true;
         btnCancel.style.display = "inline-flex";
         logPanel.classList.add("active");
@@ -3867,6 +3866,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // Follow a job that is already running (an undo, or a run found after a reload)
     function attachToJob(jobId, labels, header, quiet) {
+        if (!quiet) psEmit("ps:job-started", {jobId: jobId});
         if (pollTimer) clearInterval(pollTimer);
         btnRun.disabled = true;
         btnCancel.style.display = "inline-flex";
@@ -3922,6 +3922,9 @@ document.addEventListener("DOMContentLoaded", function() {
                     if (data.status !== "running") {
                         var finishedJobId = currentJobId;
                         if (finishedJobId) finishedJobIds[finishedJobId] = true;
+                        psEmit("ps:job-finished", {jobId: finishedJobId, status: data.status,
+                                                   warnings: !!data.warnings,
+                                                   preview: !!finishedJobId && finishedJobId === previewJobId});
                         clearInterval(pollTimer);
                         btnRun.disabled = false;
                         btnCancel.style.display = "none";
@@ -5944,7 +5947,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
             }
             // Last resort: show a hint
-            photoDirInput.focus();
+            focusFolderInput();
             photoDirInput.placeholder = "Paste the folder path here (browser security prevents auto-fill)";
         }
     });
@@ -6784,7 +6787,7 @@ document.addEventListener("DOMContentLoaded", function() {
             if (btnCancel.style.display !== "none") btnCancel.click();
         } else if (e.key === "/") {
             e.preventDefault();
-            photoDirInput.focus();
+            focusFolderInput();
         } else if (e.key === "v" || e.key === "V") {
             e.preventDefault();
             if (btnValidateWf) btnValidateWf.click();
@@ -6795,7 +6798,39 @@ document.addEventListener("DOMContentLoaded", function() {
     });
 
     // ---- Bridge for the workspace modules (static/js/main.js) ----
-    // Functions the ES modules need from this script are registered here.
-    window.PS_LEGACY = {};
+    // This script announces what happens as DOM events ("ps:folder",
+    // "ps:job-started", "ps:job-finished", "ps:folder-menu"); the modules
+    // call back into it through window.PS_LEGACY.
+
+    function psEmit(name, detail) {
+        document.dispatchEvent(new CustomEvent(name, {detail: detail || {}}));
+    }
+
+    // The folder input lives in the header's folder menu: open it first.
+    function focusFolderInput() {
+        psEmit("ps:folder-menu", {open: true});
+        setTimeout(function() { photoDirInput.focus(); photoDirInput.select(); }, 0);
+    }
+
+    function openFolder(path) {
+        photoDirInput.value = path;
+        clearTimeout(validateTimer);
+        validateFolder(path);
+    }
+
+    window.PS_LEGACY = {
+        openFolder: openFolder,
+        currentFolder: function() { return lastResolvedPath; },
+        startPipeline: startPipeline,
+        attachToJob: attachToJob,
+        refreshRuns: refreshRuns,
+        setRunsOpen: setRunsOpen,
+        collectFormData: collectFormData,
+        showToast: showToast,
+        openPhotoPreview: function(paths, index) {
+            window._searchFiles = paths.slice();
+            openPhotoPreview(index || 0);
+        },
+    };
     window.dispatchEvent(new Event("ps-legacy-ready"));
 });

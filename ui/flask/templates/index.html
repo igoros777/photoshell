@@ -14,63 +14,98 @@
     <link href="{{ url_for('static', filename='vendor/leaflet/MarkerCluster.Default.css') }}" rel="stylesheet">
 </head>
 <body>
+<div class="ps-app" id="ps-app">
 
 <!-- ================================================================== -->
-<!-- HEADER BAR                                                          -->
+<!-- HEADER: the open folder, what's in it, status, settings              -->
 <!-- ================================================================== -->
-<header class="app-header">
+<header class="app-header ps-header">
     <div class="app-brand">
-        <i class="bi bi-camera-fill"></i>
+        <i class="bi bi-camera-fill" aria-hidden="true"></i>
         <span>Photo<span class="accent">Shell</span></span>
     </div>
+    <div class="ps-folder">
+        <button type="button" class="ps-folder-button" id="ps-folder-button" aria-haspopup="true"
+                aria-expanded="false" aria-controls="ps-folder-menu" title="Open a folder (/)">
+            <i class="bi bi-folder2" aria-hidden="true"></i>
+            <span class="ps-folder-label" id="ps-folder-label">Choose a folder</span>
+            <i class="bi bi-chevron-down" aria-hidden="true"></i>
+        </button>
+        <div class="ps-folder-menu" id="ps-folder-menu" role="dialog" aria-label="Open a folder" hidden>
+                    <!-- Folder path input -->
+                    <div class="sidebar-section">
+                        <label class="sidebar-section-label" for="photo_dir">Folder path</label>
+                        <div class="input-group input-group-sm">
+                            <input type="text" class="form-control" id="photo_dir" name="photo_dir" form="workflow-form"
+                                   placeholder="/path/to/photos" required>
+                            <button class="btn btn-outline-secondary btn-sm" type="button" id="btn-browse"
+                                    title="Browse folders on server">
+                                <i class="bi bi-folder2-open"></i>
+                            </button>
+                            <button class="btn btn-outline-secondary btn-sm" type="button" id="btn-validate"
+                                    title="Validate folder">
+                                <i class="bi bi-check-circle"></i>
+                            </button>
+                        </div>
+                        <div id="folder-status" class="mt-1"></div>
+                        <div class="d-flex gap-2 mt-1 align-items-center flex-wrap" id="folder-backup-row" style="display:none !important">
+                            <button type="button" class="btn btn-sm btn-photoshell" id="btn-quick-backup" title="Create backup archive of the folder">
+                                <i class="bi bi-archive"></i> Backup
+                            </button>
+                            <button type="button" class="btn btn-sm btn-cancel" id="btn-cancel-backup" style="display:none" title="Cancel backup and remove incomplete archive">
+                                <i class="bi bi-x-circle"></i> Cancel
+                            </button>
+                            <select class="form-select form-select-sm" id="backup-compress-select" style="width:auto;font-size:11px" title="Compression: photos barely compress — 'none' is fastest. Parallel multi-part backup is always used for large speedups.">
+                                <option value="none" selected>no compression</option>
+                                <option value="pigz">pigz (parallel)</option>
+                                <option value="zstd">zstd (parallel)</option>
+                                <option value="gzip">gzip</option>
+                            </select>
+                            <div class="form-check" style="font-size:11px">
+                                <input class="form-check-input" type="checkbox" id="backup-recursive-chk" checked>
+                                <label class="form-check-label" for="backup-recursive-chk">Recursive</label>
+                            </div>
+                            <span id="quick-backup-status" style="font-size:11px;color:var(--ps-text-muted)"></span>
+                        </div>
+                    </div>
+
+            <div class="ps-recent" id="ps-recent">
+                <div class="sidebar-section-label">Recent folders</div>
+                <ul class="ps-recent-list" id="ps-recent-list"></ul>
+            </div>
+        </div>
+    </div>
     <div class="header-meta" id="header-meta">
-        <!-- populated by JS: path, photo count, GPS % -->
+        <!-- populated by JS: photo count, GPS %, dates -->
+    </div>
+    <div class="ps-header-end">
+        <span class="ps-catalog-state" id="ps-catalog-state" hidden></span>
+        <div class="ps-status">
+            <button type="button" class="ps-status-badge" id="ps-status-badge" aria-haspopup="true"
+                    aria-expanded="false" aria-controls="ps-status-popover" title="Checks and advisories" hidden>
+                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                <span id="ps-status-count">0</span>
+            </button>
+            <div class="ps-status-popover" id="ps-status-popover" role="dialog" aria-label="Checks and advisories" hidden>
+                <!-- Validation result -->
+                <div id="validation-result" class="validation-result" style="display:none"></div>
+
+                <!-- Advisory panel -->
+                <div id="advisory-panel" class="advisory-panel" style="display:none"></div>
+
+            </div>
+        </div>
+        <button type="button" class="ps-icon-button" id="ps-settings-button" aria-label="Settings" title="Settings">
+            <i class="bi bi-gear" aria-hidden="true"></i>
+        </button>
     </div>
 </header>
 
-<div class="app-layout">
     <!-- ================================================================== -->
     <!-- SIDEBAR                                                             -->
     <!-- ================================================================== -->
-    <aside class="app-sidebar">
+    <aside class="app-sidebar ps-pipeline" aria-label="Pipeline">
         <form id="workflow-form" autocomplete="off">
-
-            <!-- Folder path input -->
-            <div class="sidebar-section">
-                <label class="sidebar-section-label">Target Folder</label>
-                <div class="input-group input-group-sm">
-                    <input type="text" class="form-control" id="photo_dir" name="photo_dir"
-                           placeholder="/path/to/photos" required>
-                    <button class="btn btn-outline-secondary btn-sm" type="button" id="btn-browse"
-                            title="Browse folders on server">
-                        <i class="bi bi-folder2-open"></i>
-                    </button>
-                    <button class="btn btn-outline-secondary btn-sm" type="button" id="btn-validate"
-                            title="Validate folder">
-                        <i class="bi bi-check-circle"></i>
-                    </button>
-                </div>
-                <div id="folder-status" class="mt-1"></div>
-                <div class="d-flex gap-2 mt-1 align-items-center flex-wrap" id="folder-backup-row" style="display:none !important">
-                    <button type="button" class="btn btn-sm btn-photoshell" id="btn-quick-backup" title="Create backup archive of the folder">
-                        <i class="bi bi-archive"></i> Backup
-                    </button>
-                    <button type="button" class="btn btn-sm btn-cancel" id="btn-cancel-backup" style="display:none" title="Cancel backup and remove incomplete archive">
-                        <i class="bi bi-x-circle"></i> Cancel
-                    </button>
-                    <select class="form-select form-select-sm" id="backup-compress-select" style="width:auto;font-size:11px" title="Compression: photos barely compress — 'none' is fastest. Parallel multi-part backup is always used for large speedups.">
-                        <option value="none" selected>no compression</option>
-                        <option value="pigz">pigz (parallel)</option>
-                        <option value="zstd">zstd (parallel)</option>
-                        <option value="gzip">gzip</option>
-                    </select>
-                    <div class="form-check" style="font-size:11px">
-                        <input class="form-check-input" type="checkbox" id="backup-recursive-chk" checked>
-                        <label class="form-check-label" for="backup-recursive-chk">Recursive</label>
-                    </div>
-                    <span id="quick-backup-status" style="font-size:11px;color:var(--ps-text-muted)"></span>
-                </div>
-            </div>
 
             <!-- Location override -->
             <div class="sidebar-section">
@@ -362,7 +397,10 @@
 
             <hr class="sidebar-divider">
 
-            <!-- Actions -->
+            <!-- Order warning -->
+            <div id="order-warning" class="order-warning" style="display:none"></div>
+
+            <!-- Actions (stay in view at the bottom of the column) -->
             <div class="sidebar-actions">
                 <button type="button" class="btn btn-primary-ps" id="btn-run">
                     <i class="bi bi-play-fill"></i> Run Pipeline
@@ -1184,31 +1222,12 @@
     <!-- ================================================================== -->
     <!-- MAIN CONTENT                                                        -->
     <!-- ================================================================== -->
-    <main class="app-main">
+    <main class="app-main ps-canvas" aria-label="Photos">
 
         <!-- Pipeline strip -->
         <div id="pipeline-strip" class="pipeline-strip" style="display:none">
             <!-- populated by JS -->
         </div>
-
-        <!-- Inspector panel (shows selected step config) -->
-        <div id="inspector-panel" class="inspector-panel">
-            <div class="inspector-title" id="inspector-title">Select a workflow step</div>
-            <div id="inspector-content">
-                <p class="text-muted" style="font-size:13px">
-                    Click a step in the sidebar to configure it, or enable steps and click Run.
-                </p>
-            </div>
-        </div>
-
-        <!-- Order warning -->
-        <div id="order-warning" class="order-warning" style="display:none"></div>
-
-        <!-- Validation result -->
-        <div id="validation-result" class="validation-result" style="display:none"></div>
-
-        <!-- Advisory panel -->
-        <div id="advisory-panel" class="advisory-panel" style="display:none"></div>
 
         <!-- Folder metadata stats -->
         <div id="folder-meta-stats" class="folder-meta-stats" style="display:none"></div>
@@ -1263,49 +1282,6 @@
             </div>
         </div>
 
-        <!-- Pipeline progress (legacy compat) -->
-        <div class="pipeline-progress" id="pipeline-progress">
-            <div class="pipeline-steps" id="pipeline-steps"></div>
-        </div>
-
-        <!-- Log panel -->
-        <pre class="log-panel" id="log-panel"></pre>
-
-        <!-- Preview: what the selected steps would change (a dry run) -->
-        <section class="preview-panel" id="preview-panel" aria-labelledby="preview-title" hidden>
-            <div class="preview-header">
-                <i class="bi bi-eye"></i>
-                <h2 class="preview-title" id="preview-title">Preview</h2>
-                <span class="preview-summary" id="preview-summary"></span>
-                <button type="button" class="btn btn-secondary-ps run-action" id="btn-preview-close">
-                    <i class="bi bi-x"></i> Close
-                </button>
-            </div>
-            <p class="preview-note">Nothing has been changed. Untick photos to leave them out.
-                Later steps are previewed against the photos as they are now.</p>
-            <div class="preview-sections" id="preview-sections"></div>
-            <div class="preview-footer">
-                <button type="button" class="btn btn-secondary-ps run-action" id="btn-preview-more" hidden></button>
-                <button type="button" class="btn btn-primary-ps" id="btn-apply" disabled>
-                    <i class="bi bi-play-fill"></i> <span id="btn-apply-label">Apply</span>
-                </button>
-            </div>
-        </section>
-
-        <!-- Runs panel: this folder's run history, what each run changed, undo -->
-        <section class="runs-panel" id="runs-panel" aria-labelledby="runs-panel-title">
-            <button type="button" class="runs-panel-header" id="runs-panel-toggle"
-                    aria-expanded="false" aria-controls="runs-panel-body">
-                <i class="bi bi-clock-history"></i>
-                <span id="runs-panel-title">Runs</span>
-                <span class="runs-count" id="runs-count"></span>
-                <i class="bi bi-chevron-down runs-chevron" aria-hidden="true"></i>
-            </button>
-            <div class="runs-panel-body" id="runs-panel-body" hidden>
-                <p class="runs-empty" id="runs-empty">Choose a folder to see its runs.</p>
-                <ul class="runs-list" id="runs-list"></ul>
-            </div>
-        </section>
 
         <!-- ================================================================== -->
         <!-- Standalone Search EXIF / IPTC                                       -->
@@ -1545,11 +1521,10 @@
                             <div class="d-flex gap-2">
                                 <input type="text" class="form-control form-control-sm" id="catalog-search-query"
                                        placeholder="Quick search across all fields...">
-                                <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-search">
+                                <button type="button" class="btn btn-sm btn-photoshell" id="btn-catalog-search" aria-label="Search the catalog">
                                     <i class="bi bi-search"></i>
                                 </button>
                             </div>
-                        </div>
 
                             <!-- Structured filters (same layout as Structured tab) -->
                             <div class="mt-3" style="border-top:1px solid var(--ps-border);padding-top:12px">
@@ -1655,6 +1630,107 @@
         </div>
 
     </main>
+
+    <!-- ================================================================== -->
+    <!-- INSPECTOR: the clicked step's settings                              -->
+    <!-- ================================================================== -->
+    <aside class="ps-inspector" id="ps-inspector" aria-label="Inspector">
+        <button type="button" class="ps-icon-button ps-inspector-toggle" id="ps-inspector-toggle"
+                aria-expanded="true" aria-controls="inspector-panel" aria-label="Hide inspector" title="Hide inspector">
+            <i class="bi bi-layout-sidebar-reverse" aria-hidden="true"></i>
+        </button>
+        <!-- Inspector panel (shows selected step config) -->
+        <div id="inspector-panel" class="inspector-panel">
+            <div class="inspector-title" id="inspector-title">Select a workflow step</div>
+            <div id="inspector-content">
+                <p class="text-muted" style="font-size:13px">
+                    Click a step in the sidebar to configure it, or enable steps and click Run.
+                </p>
+            </div>
+        </div>
+
+    </aside>
+
+    <!-- ================================================================== -->
+    <!-- DRAWER: Runs, Log and Preview                                       -->
+    <!-- ================================================================== -->
+    <section class="ps-drawer" id="ps-drawer" aria-label="Runs, log and preview">
+        <div class="ps-drawer-resize" id="ps-drawer-resize" role="separator" aria-orientation="horizontal"
+             aria-label="Resize the panel" tabindex="0"></div>
+        <div class="ps-drawer-bar">
+            <div class="ps-drawer-tabs" role="tablist" aria-label="Panel">
+                <button type="button" class="ps-drawer-tab" role="tab" data-tab="runs" id="ps-tab-runs"
+                        aria-selected="true" aria-controls="ps-drawer-runs">
+                    <i class="bi bi-clock-history" aria-hidden="true"></i> Runs
+                </button>
+                <button type="button" class="ps-drawer-tab" role="tab" data-tab="log" id="ps-tab-log"
+                        aria-selected="false" aria-controls="ps-drawer-log" tabindex="-1">
+                    <i class="bi bi-terminal" aria-hidden="true"></i> Log
+                </button>
+                <button type="button" class="ps-drawer-tab" role="tab" data-tab="preview" id="ps-tab-preview"
+                        aria-selected="false" aria-controls="ps-drawer-preview" tabindex="-1">
+                    <i class="bi bi-eye" aria-hidden="true"></i> Preview
+                </button>
+            </div>
+            <span class="ps-drawer-status" id="ps-drawer-status" aria-live="polite"></span>
+            <button type="button" class="ps-icon-button" id="ps-drawer-toggle" aria-expanded="false"
+                    aria-controls="ps-drawer-body" aria-label="Open the panel" title="Open the panel">
+                <i class="bi bi-chevron-up" aria-hidden="true"></i>
+            </button>
+        </div>
+        <div class="ps-drawer-body" id="ps-drawer-body" hidden>
+            <div class="ps-drawer-panel" id="ps-drawer-runs" role="tabpanel" aria-labelledby="ps-tab-runs">
+                <!-- Runs panel: this folder's run history, what each run changed, undo -->
+                <section class="runs-panel" id="runs-panel" aria-labelledby="runs-panel-title">
+                    <button type="button" class="runs-panel-header" id="runs-panel-toggle"
+                            aria-expanded="false" aria-controls="runs-panel-body">
+                        <i class="bi bi-clock-history"></i>
+                        <span id="runs-panel-title">Runs</span>
+                        <span class="runs-count" id="runs-count"></span>
+                        <i class="bi bi-chevron-down runs-chevron" aria-hidden="true"></i>
+                    </button>
+                    <div class="runs-panel-body" id="runs-panel-body" hidden>
+                        <p class="runs-empty" id="runs-empty">Choose a folder to see its runs.</p>
+                        <ul class="runs-list" id="runs-list"></ul>
+                    </div>
+                </section>
+            </div>
+            <div class="ps-drawer-panel" id="ps-drawer-log" role="tabpanel" aria-labelledby="ps-tab-log" hidden>
+                <!-- Pipeline progress (legacy compat) -->
+                <div class="pipeline-progress" id="pipeline-progress">
+                    <div class="pipeline-steps" id="pipeline-steps"></div>
+                </div>
+
+                <!-- Log panel -->
+                <pre class="log-panel" id="log-panel"></pre>
+
+            </div>
+            <div class="ps-drawer-panel" id="ps-drawer-preview" role="tabpanel" aria-labelledby="ps-tab-preview" hidden>
+                <!-- Preview: what the selected steps would change (a dry run) -->
+                <section class="preview-panel" id="preview-panel" aria-labelledby="preview-title" hidden>
+                    <div class="preview-header">
+                        <i class="bi bi-eye"></i>
+                        <h2 class="preview-title" id="preview-title">Preview</h2>
+                        <span class="preview-summary" id="preview-summary"></span>
+                        <button type="button" class="btn btn-secondary-ps run-action" id="btn-preview-close">
+                            <i class="bi bi-x"></i> Close
+                        </button>
+                    </div>
+                    <p class="preview-note">Nothing has been changed. Untick photos to leave them out.
+                        Later steps are previewed against the photos as they are now.</p>
+                    <div class="preview-sections" id="preview-sections"></div>
+                    <div class="preview-footer">
+                        <button type="button" class="btn btn-secondary-ps run-action" id="btn-preview-more" hidden>Show more</button>
+                        <button type="button" class="btn btn-primary-ps" id="btn-apply" disabled>
+                            <i class="bi bi-play-fill"></i> <span id="btn-apply-label">Apply</span>
+                        </button>
+                    </div>
+                </section>
+
+                <p class="ps-drawer-empty">Preview shows what the ticked steps would change, before anything changes.</p>
+            </div>
+        </div>
+    </section>
 </div>
 
 <!-- Photo Preview Modal -->
@@ -1677,7 +1753,7 @@
                         <i class="bi bi-download"></i>
                     </a>
                 </div>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body" style="padding:0;background:#0a0a0a">
                 <img id="photo-preview-img" src="" alt="" style="width:100%;display:block">
@@ -1685,7 +1761,7 @@
             <div id="preview-metadata-panel" class="preview-metadata-panel" style="display:none">
                 <div class="preview-metadata-header">
                     <span id="preview-metadata-title">EXIF Data</span>
-                    <button type="button" class="btn btn-sm" id="btn-close-metadata" style="color:var(--ps-text-dim)">
+                    <button type="button" class="btn btn-sm" id="btn-close-metadata" aria-label="Close the metadata" style="color:var(--ps-text-dim)">
                         <i class="bi bi-x-lg"></i>
                     </button>
                 </div>
@@ -1703,7 +1779,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title"><i class="bi bi-hdd"></i> Backup preflight</h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
                 <div id="backup-preflight-body">
@@ -1726,7 +1802,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title"><i class="bi bi-folder2-open"></i> Browse Server Folders</h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
                 <div class="input-group mb-3">
@@ -1760,7 +1836,7 @@
                 <h5 class="modal-title" id="docs-modal-title">
                     <i class="bi bi-book"></i> Documentation
                 </h5>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
                 <div id="docs-loading" class="text-center p-4 text-muted">

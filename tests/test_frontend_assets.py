@@ -107,3 +107,99 @@ def test_asset_version_covers_modules(tmp_path):
     first = app_module._asset_version(str(tmp_path))
     (tmp_path / "static/js/modules/store.js").write_text("changed")
     assert app_module._asset_version(str(tmp_path)) != first
+
+
+# ---- Phase 2a workspace layout ----
+
+from html.parser import HTMLParser  # noqa: E402
+
+LEGACY_IDS = [
+    "workflow-form", "photo_dir", "btn-browse", "btn-validate", "folder-status", "location_override",
+    "preset-select", "btn-run", "btn-preview", "btn-cancel", "btn-validate-workflow", "btn-reset",
+    "pipeline-strip", "inspector-panel", "inspector-title", "inspector-content", "order-warning",
+    "validation-result", "advisory-panel", "folder-meta-stats", "photo-thumbs", "photo-thumbs-grid",
+    "map-view", "blur-view", "pipeline-progress", "log-panel", "preview-panel", "runs-panel",
+    "runs-list", "header-meta", "photoPreviewModal", "folderBrowserModal",
+]
+
+
+class _Tree(HTMLParser):
+    """Element ids with their ancestors' ids/classes, plus each <button>'s name."""
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+    def __init__(self):
+        super().__init__()
+        self.stack, self.ids, self.buttons, self._button = [], {}, [], None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if a.get("id"):
+            self.ids[a["id"]] = [(t, d.get("id"), d.get("class", "")) for t, d in self.stack]
+        if tag == "button":
+            self._button = {"attrs": a, "text": ""}
+        if tag not in self.VOID:
+            self.stack.append((tag, a))
+
+    def handle_endtag(self, tag):
+        if tag == "button" and self._button is not None:
+            self.buttons.append(self._button)
+            self._button = None
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                break
+
+    def handle_data(self, data):
+        if self._button is not None:
+            self._button["text"] += data
+
+
+def _tree(client):
+    t = _Tree()
+    t.feed(_index(client))
+    return t
+
+
+def _inside(tree, element_id, container_class=None, container_id=None):
+    for _tag, cid, cls in tree.ids[element_id]:
+        if container_id and cid == container_id:
+            return True
+        if container_class and container_class in cls.split():
+            return True
+    return False
+
+
+def test_workspace_layout_regions(client):
+    html = _index(client)
+    for cls in ("ps-app", "ps-pipeline", "ps-canvas", "ps-inspector", "ps-drawer"):
+        assert re.search(r'class="[^"]*\b%s\b' % cls, html), cls
+    tree = _tree(client)
+    for element_id in ("ps-folder-button", "ps-folder-menu", "ps-settings-button", "ps-status-badge",
+                       "ps-drawer-toggle", "ps-inspector-toggle"):
+        assert element_id in tree.ids, element_id
+    assert _inside(tree, "photo_dir", container_id="ps-folder-menu")
+    assert _inside(tree, "btn-run", container_class="ps-pipeline")
+    assert _inside(tree, "photo-thumbs", container_class="ps-canvas")
+    assert _inside(tree, "inspector-panel", container_class="ps-inspector")
+    for element_id in ("runs-panel", "log-panel", "preview-panel"):
+        assert _inside(tree, element_id, container_class="ps-drawer"), element_id
+
+
+def test_legacy_ids_still_present(client):
+    tree = _tree(client)
+    missing = [i for i in LEGACY_IDS if i not in tree.ids]
+    assert not missing
+
+
+def test_every_button_has_an_accessible_name(client):
+    unnamed = [b["attrs"].get("id") or b["attrs"].get("class") for b in _tree(client).buttons
+               if not b["text"].strip() and not b["attrs"].get("aria-label") and not b["attrs"].get("title")]
+    assert unnamed == []
+
+
+def test_drawer_tabs_are_accessible(client):
+    html = _index(client)
+    for tab in ("runs", "log", "preview"):
+        assert re.search(r'role="tab"[^>]*data-tab="%s"|data-tab="%s"[^>]*role="tab"' % (tab, tab), html), tab
+    assert 'role="tablist"' in html and 'role="separator"' in html
