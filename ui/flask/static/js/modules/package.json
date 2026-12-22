@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Tells Node (unit tests) that these browser files are ES modules."
+}
