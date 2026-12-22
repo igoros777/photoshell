@@ -133,6 +133,8 @@ def test_interrupted_run_recovered_and_undoable(client, tmp_path):
     write_tags(a, {"IPTC:Headline": "new"})            # the run changed it, then the app died
     listed = _runs(client, photos)
     assert listed[0]["status"] == "interrupted"
+    # The very listing that finds it says it's being worked out (never "nothing to undo")
+    assert listed[0]["recovering"] or listed[0]["has_changes"]
     deadline = time.time() + 20
     while time.time() < deadline and _runs(client, photos)[0].get("recovering"):
         time.sleep(0.2)

@@ -536,14 +536,14 @@ def _recover_folder(job_id, folder):
             continue
         job_manager.append(job_id, "Working out what interrupted run %s changed...\n" % run["id"])
         with _recovering_lock:
-            _recovering.add(run["id"])
+            _recovering[run["id"]] = folder
         try:
             run_recorder.recover(run)
         except Exception as exc:  # noqa: BLE001
             job_manager.append(job_id, "[WARN] could not work out run %s: %s\n" % (run["id"], exc))
         finally:
             with _recovering_lock:
-                _recovering.discard(run["id"])
+                _recovering.pop(run["id"], None)
 
 
 def _child_recorder(job_id, project_run, folder, steps, files=None, file_list=None):
@@ -3919,7 +3919,7 @@ def api_preview_result(job_id):
 # Run history (records written by pipelines; see runs.py and run_recorder.py)
 # ---------------------------------------------------------------------------
 
-_recovering = set()
+_recovering = {}           # run id -> folder, while its changes are being worked out
 _recovering_lock = threading.Lock()
 
 
@@ -3964,19 +3964,31 @@ def _recover_in_background(run):
 
     If the folder is busy, the job working there recovers it first instead.
     """
+    folder = run["photo_dir"]
     with _recovering_lock:
         if run["id"] in _recovering:
             return
     try:
-        job_id = job_manager.create("recover", ["Recover"], folder=run["photo_dir"], lock="exclusive")
-    except FolderBusy:
+        job_id = job_manager.create("recover", ["Recover"], folder=folder, lock="exclusive")
+    except FolderBusy as busy:
+        if busy.kind == "recover":           # already being worked out for this folder
+            with _recovering_lock:
+                _recovering[run["id"]] = folder
         return
-    job_manager.start_thread(job_id, _recover_job, job_id, run["photo_dir"])
+    # Flag it now, so the listing that found it already says "working out"
+    with _recovering_lock:
+        _recovering[run["id"]] = folder
+    job_manager.start_thread(job_id, _recover_job, job_id, folder)
 
 
 def _recover_job(job_id, folder):
-    _recover_folder(job_id, folder)
-    job_manager.update(job_id, status="done")
+    try:
+        _recover_folder(job_id, folder)
+        job_manager.update(job_id, status="done")
+    finally:
+        with _recovering_lock:
+            for run_id in [rid for rid, f in _recovering.items() if f == folder]:
+                del _recovering[run_id]
 
 
 def _public_run(run):
