@@ -36,3 +36,12 @@ test("countLabel", () => {
   assert.equal(countLabel(1, false), "1 photo");
   assert.equal(countLabel(63, true), "63 photos in this folder and below");
 });
+
+test("badgeList: pick, reject and stars come first", () => {
+  assert.deepEqual(badgeList({ badges: { gps: true, rating: 3, pick: true } }),
+    [{ kind: "pick", label: "Picked", text: "" }, { kind: "rating", label: "3 stars", text: "\u26053" },
+     { kind: "gps", label: "GPS", text: "" }]);
+  assert.deepEqual(badgeList({ badges: { rating: 1 } }), [{ kind: "rating", label: "1 star", text: "\u26051" }]);
+  assert.deepEqual(badgeList({ badges: { rating: -1, pick: false } }), [{ kind: "reject", label: "Rejected", text: "" }]);
+  assert.deepEqual(badgeList({ badges: { rating: 0, pick: null } }), []);
+});

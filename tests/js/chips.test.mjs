@@ -37,3 +37,10 @@ test("headerParts: count, GPS share and dates", () => {
   assert.deepEqual(headerParts({ total: 1, gps: 0, date_min: null, date_max: null }), ["1 photo", "GPS 0%"]);
   assert.deepEqual(headerParts({ total: 0, gps: 0 }), ["No photos"]);
 });
+
+test("chipsFromSummary: a Rated chip (no step) when the summary counts stars", () => {
+  const chips = chipsFromSummary({ total: 21, gps: 0, caption: 0, keywords: 0, headline: 0, rated: 3, rejected: 1 });
+  assert.deepEqual(chips[chips.length - 1],
+    { key: "rating", label: "Rated 3/21", count: 3, total: 21, token: "has:rating", step: null, action: null });
+  assert.equal(chips.length, 5);
+});

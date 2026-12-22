@@ -40,6 +40,9 @@ export function folderOf(path) {
 export function badgeList(item, blurScore) {
   const b = item.badges || {};
   const out = [];
+  if (b.pick) out.push({ kind: "pick", label: "Picked", text: "" });
+  if (b.rating === -1) out.push({ kind: "reject", label: "Rejected", text: "" });
+  else if (b.rating >= 1) out.push({ kind: "rating", label: `${b.rating} star${b.rating === 1 ? "" : "s"}`, text: "\u2605" + b.rating });
   if (b.gps) out.push({ kind: "gps", label: "GPS", text: "" });
   if (b.caption) out.push({ kind: "caption", label: "Caption", text: "" });
   if (b.keywords) out.push({ kind: "keywords", label: `${b.keywords} keyword${b.keywords === 1 ? "" : "s"}`, text: String(b.keywords) });
@@ -55,6 +58,7 @@ export function countLabel(total, recursive) {
 }
 
 const BADGE_ICONS = {
+  pick: "bi-flag-fill", reject: "bi-x-circle-fill", rating: "",
   gps: "bi-geo-alt-fill", caption: "bi-chat-square-text", keywords: "bi-tags",
   raw: "", video: "bi-camera-video", blur: "bi-eye",
 };
@@ -258,7 +262,8 @@ export function initGrid({ store, legacy, doc = document }) {
     const score = scores instanceof Map ? scores.get(item.name) : undefined;
     return badgeList(item, score).map((b) => {
       const icon = BADGE_ICONS[b.kind] ? `<i class="bi ${BADGE_ICONS[b.kind]}" aria-hidden="true"></i>` : "";
-      return `<span class="ps-badge ps-badge-${b.kind}" title="${escapeHtml(b.label)}">${icon}${escapeHtml(b.kind === "keywords" || b.kind === "blur" || b.kind === "raw" ? b.text : "")}</span>`;
+      const text = ["keywords", "blur", "raw", "rating"].includes(b.kind) ? b.text : "";
+      return `<span class="ps-badge ps-badge-${b.kind}" title="${escapeHtml(b.label)}" aria-label="${escapeHtml(b.label)}">${icon}${escapeHtml(text)}</span>`;
     }).join("");
   }
 
@@ -266,8 +271,49 @@ export function initGrid({ store, legacy, doc = document }) {
     const parts = [item.name];
     if (item.label) parts.push("in " + item.label);
     if (item.missing) parts.push("missing");
+    const b = item.badges || {};
+    if (b.pick) parts.push("picked");
+    if (b.rating === -1) parts.push("rejected");
+    else if (b.rating >= 1) parts.push(`${b.rating} star${b.rating === 1 ? "" : "s"}`);
     return parts.join(", ");
   }
+
+  function isRejected(item) {
+    return !!(item.badges && item.badges.rating === -1);
+  }
+
+  // After an edit: the tiles of ``paths`` show the new stars and flags
+  // (``change`` null: read them again, e.g. after an undo)
+  async function updateBadges(paths, change) {
+    const wanted = new Set(paths);
+    const library = store.get().library;
+    for (const [index, item] of state.items.entries()) {
+      if (!wanted.has(item.path)) continue;
+      let next = change;
+      if (!next) {
+        try {
+          const params = new URLSearchParams({ group: "summary", path: item.path });
+          if (library) params.set("library", library);
+          const data = await (await fetch("/api/file_metadata?" + params.toString())).json();
+          const rating = Number((data.metadata || {}).Rating);
+          next = { rating: Number.isFinite(rating) ? rating : null, pick: data.pick === undefined ? null : data.pick };
+        } catch (e) {
+          continue;
+        }
+      }
+      item.badges = { ...(item.badges || {}) };
+      if ("rating" in next) item.badges.rating = next.rating;
+      if ("pick" in next) item.badges.pick = next.pick;
+      if ("keywords" in next && Array.isArray(next.keywords)) item.badges.keywords = next.keywords.length;
+      if ("caption" in next) item.badges.caption = !!next.caption;
+      const tile = $("ps-tile-" + index);
+      if (!tile) continue;
+      tile.querySelector(".ps-tile-badges").innerHTML = badgesHtml(item);
+      tile.classList.toggle("ps-tile-rejected", isRejected(item));
+      tile.setAttribute("aria-label", tileLabel(item));
+    }
+  }
+  doc.addEventListener("ps:edited", (e) => updateBadges(e.detail.paths || [], e.detail.change));
 
   function append(items) {
     const start = state.items.length;
@@ -277,7 +323,8 @@ export function initGrid({ store, legacy, doc = document }) {
     items.forEach((item, i) => {
       const index = start + i;
       const tile = doc.createElement("div");
-      tile.className = "photo-thumb-item ps-tile" + (item.missing ? " ps-tile-missing" : "");
+      tile.className = "photo-thumb-item ps-tile" + (item.missing ? " ps-tile-missing" : "") +
+        (isRejected(item) ? " ps-tile-rejected" : "");
       tile.id = "ps-tile-" + index;
       tile.setAttribute("role", "option");
       tile.setAttribute("aria-selected", selection.has(item.id) ? "true" : "false");

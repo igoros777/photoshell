@@ -3257,3 +3257,12 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-viewer-status.ps-status-error { color: var(--ps-danger); }
 .ps-viewer-status.ps-status-warning { color: var(--ps-warning); }
 .ps-link-btn { border: 0; padding: 0; background: transparent; color: var(--ps-accent); font-size: inherit; text-decoration: underline; }
+
+/* Stars and flags on tiles and in the inspector */
+.ps-badge-rating { color: var(--ps-warning); }
+.ps-badge-pick { color: var(--ps-success); }
+.ps-badge-reject { color: var(--ps-danger); }
+.ps-tile-rejected .ps-tile-img img { opacity: 0.4; }
+.ps-stars-static { color: var(--ps-warning); letter-spacing: 1px; }
+.ps-flag-picked { color: var(--ps-success); }
+.ps-flag-rejected { color: var(--ps-danger); }

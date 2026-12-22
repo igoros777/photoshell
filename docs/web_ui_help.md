@@ -102,11 +102,12 @@ The **Annotate - Description**, **Annotate - Keywords**, **Annotate - Headline**
 
 The grid shows every photo in the folder **and in its subfolders** (each with its subfolder under the name). **This level only** shows just the folder's own photos. Hidden folders (`.photoshell`) and Blur's output folders (`analyzed`, `scenes`, and `selected` beside `analyzed`) are never shown as photos.
 
-Badges on each photo: GPS, caption, keyword count, RAW, video, the Blur score (after Detect Blurry Photos) and stock-check results. Photos load as you scroll.
+Badges on each photo: picked, rejected (the photo is dimmed) or its stars, GPS, caption, keyword count, RAW, video, the Blur score (after Detect Blurry Photos) and stock-check results. Photos load as you scroll.
 
-- **Click** a photo to select it and show it in the inspector; **double-click** (or **Open** in the inspector) for the full-size preview.
+- **Click** a photo to select it and show it in the inspector; **double-click** (or **Open** in the inspector) opens the viewer.
 - **Shift-click** selects a range, **Ctrl/Cmd-click** adds or removes one, **Ctrl/Cmd-A** selects every photo that matches (also ones not loaded yet), **Esc** clears the selection.
-- From the keyboard: arrows move, **Space** selects, **Enter** shows the photo in the inspector.
+- From the keyboard: arrows move, **Space** opens the viewer, **Ctrl/Cmd+Space** selects or deselects the photo, **Enter** shows it in the inspector.
+- Stars and flags, as in Lightroom: `0`–`5` set the stars of the selected photos, `X` rejects them, `P` picks them (photos in the library) and `U` clears the flags. Each press is one recorded run, so the Runs tab can undo it.
 - The selection bar: **All**, **None**, **Invert** and **Copy selected to…** (makes copies in another folder; a name already there becomes "a (2).jpg", so nothing is overwritten).
 
 Three views: **Grid**, **Map** (GPS locations, clustered, coloured by camera) and **Blur** (before/after slider, after Detect Blurry Photos).
@@ -207,7 +208,10 @@ Create a timestamped `.tar.gz` archive of the photo directory before processing.
 | `?` | Show this help |
 | `Ctrl/Cmd-A` | Select every photo that matches |
 | `Esc` | Clear the selection; with nothing selected, cancel a running pipeline |
-| Arrows, `Space`, `Enter` | In the grid: move, select, show in the inspector |
+| Arrows, `Enter` | In the grid: move, show in the inspector |
+| `Space` | Open the viewer (`Ctrl/Cmd+Space` selects or deselects the photo) |
+| `0`–`5`, `X`, `P`, `U` | Stars, reject, pick, clear the flags (the selected photos, or the photo in the viewer) |
+| `Ctrl/Cmd+Z` | In the viewer: undo the last change made there |
 
 Shortcuts are disabled while typing in a field.
 

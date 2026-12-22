@@ -96,8 +96,12 @@ export function initInspector({ store, legacy, viewer = null, doc = document }) 
     });
     let meta = {};
     try {
-      const res = await fetch("/api/file_metadata?group=summary&path=" + encodeURIComponent(item.path));
-      meta = (await res.json()).metadata || {};
+      const library = store.get().library;
+      const res = await fetch("/api/file_metadata?group=summary&path=" + encodeURIComponent(item.path) +
+                              (library ? "&library=" + encodeURIComponent(library) : ""));
+      const data = await res.json();
+      meta = data.metadata || {};
+      meta.pick = data.pick;
     } catch (e) {
       meta = {};
     }
@@ -105,6 +109,12 @@ export function initInspector({ store, legacy, viewer = null, doc = document }) 
     const line = curatedLine(meta);
     photoPanel.querySelector(".ps-inspector-line").textContent = line || "No camera details";
     const rows = [];
+    const rating = Number(meta.Rating);
+    const flags = [];
+    if (meta.pick) flags.push('<span class="ps-flag-picked"><i class="bi bi-flag-fill" aria-hidden="true"></i> Picked</span>');
+    if (rating === -1) flags.push('<span class="ps-flag-rejected"><i class="bi bi-x-circle-fill" aria-hidden="true"></i> Rejected</span>');
+    else if (rating >= 1) flags.push(`<span class="ps-stars-static" aria-label="${rating} star${rating === 1 ? "" : "s"}">${"\u2605".repeat(rating)}<span class="ps-muted">${"\u2606".repeat(5 - rating)}</span></span>`);
+    if (flags.length) rows.push(["Rating", flags.join(" ")]);
     if (meta.Headline) rows.push(["Headline", escapeHtml(meta.Headline)]);
     if (meta["Caption-Abstract"]) rows.push(["Caption", escapeHtml(meta["Caption-Abstract"])]);
     const keywords = keywordList(meta.Keywords);
@@ -120,6 +130,10 @@ export function initInspector({ store, legacy, viewer = null, doc = document }) 
   }
 
   doc.addEventListener("ps:photo", (e) => showPhoto(e.detail));
+  // an edit of the photo shown (stars from the grid's keys, the viewer): show it again
+  doc.addEventListener("ps:edited", (e) => {
+    if (current && (e.detail.paths || []).includes(current.path)) showPhoto(current);
+  });
   doc.addEventListener("ps:step", (e) => {
     if (e.detail.key) {
       clearPhoto();

@@ -456,11 +456,12 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
       button.type = "button";
       button.className = "ps-cov-chip" + (chip.count === chip.total ? " ps-cov-complete" : "");
       button.setAttribute("aria-pressed", hasToken(chip.token) ? "true" : "false");
-      button.title = chip.count === chip.total ? `Every photo has ${chip.key}` : `Show the photos without ${chip.key}`;
+      button.title = chip.key === "rating" ? "Show the photos with stars"
+        : chip.count === chip.total ? `Every photo has ${chip.key}` : `Show the photos without ${chip.key}`;
       button.innerHTML = `<span class="ps-cov-bar" style="--ps-cov:${Math.round((100 * chip.count) / chip.total)}%"></span>${escapeHtml(chip.label)}`;
       button.addEventListener("click", () => toggleToken(chip.token).then(() => renderCoverage(summary)));
       group.appendChild(button);
-      if (chip.count < chip.total) {
+      if (chip.step && chip.count < chip.total) {
         const action = doc.createElement("button");
         action.type = "button";
         action.className = "ps-cov-fix";
@@ -509,6 +510,12 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
 
   doc.addEventListener("ps:folder", refreshCoverage);
   doc.addEventListener("ps:content-changed", refreshCoverage);
+  // stars, flags, captions edited: count again once a burst of edits settles
+  let editedTimer = null;
+  doc.addEventListener("ps:edited", () => {
+    clearTimeout(editedTimer);
+    editedTimer = setTimeout(refreshCoverage, 800);
+  });
   store.subscribe(["scope", "thisLevelOnly", "library"], refreshCoverage);
   input.addEventListener("input", () => {
     coverage.querySelectorAll(".ps-cov-chip").forEach((b, i) => {

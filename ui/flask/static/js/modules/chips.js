@@ -16,10 +16,17 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function chipsFromSummary(summary) {
   if (!summary || !summary.total) return [];
   const total = summary.total;
-  return FIELDS.map(({ key, name, token, step, action }) => {
+  const chips = FIELDS.map(({ key, name, token, step, action }) => {
     const count = summary[key] || 0;
     return { key, label: `${name} ${formatCount(count)}/${formatCount(total)}`, count, total, token, step, action };
   });
+  // Stars: filters to the rated photos; no step fills them in
+  if (summary.rated !== undefined) {
+    const count = summary.rated || 0;
+    chips.push({ key: "rating", label: `Rated ${formatCount(count)}/${formatCount(total)}`, count, total,
+                 token: "has:rating", step: null, action: null });
+  }
+  return chips;
 }
 
 function day(iso) {

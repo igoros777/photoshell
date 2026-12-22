@@ -1,11 +1,12 @@
 """Recursive photo listing with badges, folder summaries, photo-holding folders."""
 
+import os
 import shutil
 import time
 
 import pytest
 
-from script_helpers import make_jpeg, needs_tools, run_script
+from script_helpers import make_jpeg, needs_tools, run_script, write_tags
 
 EXIF = needs_tools("convert", "exiftool")
 
@@ -187,3 +188,20 @@ def test_badges_and_summary_have_ratings(client, tmp_path):
     assert cat["source"] == "catalog" and cat["rated"] == 1 and cat["rejected"] == 1
     files = _get(client, "/api/photos", path=str(shoot), badges=1, library=str(lib))["files"]
     assert {f["name"]: f["badges"]["rating"] for f in files} == {"a.jpg": 3, "b.jpg": -1, "c.jpg": None}
+
+
+@EXIF
+def test_catalog_rows_older_than_the_file_are_read_again(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    a = make_jpeg(shoot / "a.jpg", {"XMP-xmp:Rating": "3"})
+    make_jpeg(shoot / "b.jpg")
+    assert run_script("catalog_build.sh", ["-d", tmp_path / ".photoshell" / "catalog.db", tmp_path],
+                      cwd=tmp_path).returncode == 0
+    write_tags(a, {"XMP-xmp:Rating": "-1"})          # an edit the catalog hasn't seen yet
+    st = os.stat(a)
+    os.utime(a, (st.st_atime, st.st_mtime + 5))
+    summary = _get(client, "/api/folder_summary", path=str(shoot), library=str(tmp_path))
+    assert summary["source"] == "catalog" and summary["indexed"] == 2
+    assert summary["rated"] == 0 and summary["rejected"] == 1
+    files = _get(client, "/api/photos", path=str(shoot), badges=1, library=str(tmp_path))["files"]
+    assert {f["name"]: f["badges"]["rating"] for f in files} == {"a.jpg": -1, "b.jpg": None}

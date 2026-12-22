@@ -144,3 +144,30 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
              warning: log.includes("not stored") ? "Some fields can't be stored in this file type" : undefined };
   };
 }
+
+// What a key does to the selected photos (their tiles' badges say their
+// stars and pick): at most one star edit and one pick change, each for the
+// photos it changes.
+export function selectionEdits(key, items) {
+  const k = String(key).toLowerCase();
+  const stars = (it) => (it.badges && it.badges.rating) || 0;
+  const picked = (it) => !!(it.badges && it.badges.pick);
+  const pickable = (it) => !!it.badges && it.badges.pick === false;
+  const paths = (list) => list.map((it) => it.path);
+  const out = [];
+  const rate = (list, n) => { if (list.length) out.push({ kind: "rating", fields: { rating: n }, paths: paths(list) }); };
+  const flag = (list, on) => { if (list.length) out.push({ kind: "pick", pick: on, paths: paths(list) }); };
+  if (/^[0-5]$/.test(k)) rate(items.filter((it) => stars(it) !== Number(k)), Number(k));
+  else if (k === "x") {
+    rate(items.filter((it) => stars(it) !== -1), -1);
+    flag(items.filter(picked), false);
+  } else if (k === "p") {
+    const toPick = items.filter(pickable);
+    rate(toPick.filter((it) => stars(it) === -1), 0);
+    flag(toPick, true);
+  } else if (k === "u") {
+    rate(items.filter((it) => stars(it) === -1), 0);
+    flag(items.filter(picked), false);
+  }
+  return out;
+}

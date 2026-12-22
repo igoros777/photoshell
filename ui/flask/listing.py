@@ -129,7 +129,7 @@ def catalog_rows(library, paths=None, prefix=None):
         return None
     if conn is None:
         return None
-    cols = "file_path, gps_latitude, caption, keywords, headline, date_time_original, model, rating"
+    cols = "file_path, gps_latitude, caption, keywords, headline, date_time_original, model, rating, file_mtime"
     rows = {}
     try:
         conn.row_factory = sqlite3.Row
@@ -200,13 +200,27 @@ def _row_facts(row):
             "date": row.get("date_time_original"), "model": row.get("model"), "rating": _rating(row.get("rating"))}
 
 
+def _fresh(row, path):
+    """Whether the catalog row is at least as new as the file (an edit since
+    indexing makes it stale until the catalog is updated)."""
+    indexed = row.get("file_mtime")
+    if indexed is None:
+        return True
+    try:
+        return os.path.getmtime(path) <= float(indexed) + 0.001
+    except (OSError, TypeError, ValueError):
+        return True
+
+
 def add_badges(items, library=None):
-    """Give each item ``badges``; from the catalog where it has the file, exiftool otherwise.
+    """Give each item ``badges``; from the catalog where it has the file (and
+    the file hasn't changed since), exiftool otherwise.
     Raises ExifToolError when exiftool fails."""
     facts = {}
     if library:
         for path, row in (catalog_rows(library, paths=[i["path"] for i in items]) or {}).items():
-            facts[path] = _row_facts(row)
+            if _fresh(row, path):
+                facts[path] = _row_facts(row)
     rest = [i["path"] for i in items if i["path"] not in facts and not i.get("video")]
     for path, rec in _read_tags(rest, _BADGE_TAGS).items():
         facts[path] = _exif_facts(rec)
@@ -233,7 +247,11 @@ def summarize(items, library=None, folder=None):
     paths = [i["path"] for i in items if not i.get("video")]
     rows = catalog_rows(library, prefix=folder) if library and folder else None
     if rows is not None:
-        facts = [_row_facts(rows[p]) for p in paths if p in rows]
+        indexed = [p for p in paths if p in rows]
+        stale = [p for p in indexed if not _fresh(rows[p], p)]
+        recs = _read_tags(stale, _SUMMARY_TAGS) if stale else {}
+        facts = [_exif_facts(recs[p]) if p in recs else _row_facts(rows[p]) for p in indexed
+                 if p in recs or p not in stale]
         source = "catalog"
     else:
         recs = _read_tags(paths, _SUMMARY_TAGS)
@@ -255,7 +273,7 @@ def summarize(items, library=None, folder=None):
         "source": source,
     }
     if source == "catalog":
-        out["indexed"] = len(facts)
+        out["indexed"] = len(indexed)
     return out
 
 

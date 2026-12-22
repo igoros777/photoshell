@@ -10,7 +10,7 @@ import { initGrid } from "./modules/grid.js";
 import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
-import { createEditQueue, createSender } from "./modules/editqueue.js";
+import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -65,6 +65,51 @@ function initViewMemory(bridge) {
   });
 }
 
+function inField(target) {
+  const tag = target && target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
+}
+
+// 0-5, X, P, U on the grid's selection: one star edit and/or one pick run
+// for all of the selected photos, through the page's edit queue.
+function initSelectionKeys({ bridge, grid, edits, viewer }) {
+  let busy = false;
+  document.addEventListener("keydown", async (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !/^[0-5xXpPuU]$/.test(e.key)) return;
+    if (inField(e.target) || viewer.isOpen() || document.querySelector(".modal.show, dialog[open]")) return;
+    if (document.getElementById("photo-thumbs").style.display === "none" || !grid.selection.size()) return;
+    e.preventDefault();
+    if (busy) return;                      // one key at a time for a selection
+    busy = true;
+    try {
+      const items = (await grid.selectedItems()).filter((it) => !it.missing);
+      const list = selectionEdits(e.key, items);
+      if (!list.length) {
+        const noCatalog = /^[pP]$/.test(e.key) && items.some((it) => !it.badges || it.badges.pick === null);
+        bridge.showToast(noCatalog ? "Picks need the library catalog (Settings \u203a Library)" : "Nothing to change", "info");
+        return;
+      }
+      const { scope, library } = store.get();
+      const root = scope === "library" ? library : bridge.currentFolder();
+      const n = items.length;
+      bridge.showToast(`Saving ${n} photo${n === 1 ? "" : "s"}\u2026`, "info");
+      const results = await Promise.all(list.map((edit) => edits.push({ ...edit, root, library: library || "" })));
+      list.forEach((edit, i) => {
+        if (results[i].ok) {
+          const change = edit.kind === "pick" ? { pick: edit.pick } : { rating: edit.fields.rating };
+          document.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: edit.paths, change } }));
+        }
+      });
+      const failed = results.find((r) => r.error);
+      if (failed) bridge.showToast(failed.error, "danger");
+      else bridge.showToast(`Saved ${n} photo${n === 1 ? "" : "s"} \u00b7 undo it in Runs`, "success");
+      bridge.refreshRuns();
+    } finally {
+      busy = false;
+    }
+  });
+}
+
 legacy().then((bridge) => {
   initViewMemory(bridge);
   const grid = initGrid({ store, legacy: bridge });
@@ -74,6 +119,7 @@ legacy().then((bridge) => {
     onState: ({ state }) => document.dispatchEvent(new CustomEvent("ps:edit-state", { detail: { state } })),
   });
   const viewer = initViewer({ store, legacy: bridge, grid, edits });
+  initSelectionKeys({ bridge, grid, edits, viewer });
   grid.hooks.openViewer = (index) => viewer.open(index);
   const settings = initSettings({ store, legacy: bridge });
   // Runs follow the scope (the library's runs in Library scope)

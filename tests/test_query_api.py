@@ -62,7 +62,8 @@ def test_query_library_in_terms_and_text(client, library):
     assert item["folder"] == "2025-05 Longwood Gardens"
     assert item["path"] == str(library / "2025-05 Longwood Gardens" / "l1.jpg")
     assert item["missing"] is False and item["ext"] == ".jpg"
-    assert item["badges"] == {"gps": True, "caption": True, "keywords": 2, "raw": False, "video": False}
+    assert item["badges"] == {"gps": True, "caption": True, "keywords": 2, "raw": False, "video": False,
+                              "rating": 4, "pick": False}
     # without in: terms, every fountain in the library (never Blur's analyzed/ copy)
     data = _query(client, scope="library", library=str(library), text=["fountain"])
     assert _names(data) == ["l1.jpg", "b1.jpg"] and data["total"] == 2
@@ -154,7 +155,11 @@ def test_query_folder_scope_falls_back_to_exiftool(client, library, tmp_path):
         exif = _query(client, scope="folder", folder=str(outside), library=str(library), **body)
         assert cat["engine"] == "catalog" and exif["engine"] == "exiftool"
         assert _names(cat) == _names(exif), body
-        assert [i["badges"] for i in cat["items"]] == [i["badges"] for i in exif["items"]], body
+        strip = lambda items: [{k: v for k, v in i["badges"].items() if k != "pick"} for i in items]  # noqa: E731
+        assert strip(cat["items"]) == strip(exif["items"]), body
+        # a pick is known in the library only (the copy is outside it)
+        assert {i["badges"]["pick"] for i in cat["items"]} <= {False}
+        assert {i["badges"]["pick"] for i in exif["items"]} <= {None}
     # no library at all: exiftool too
     data = _query(client, scope="folder", folder=str(outside), text=["fountain"])
     assert data["engine"] == "exiftool" and _names(data) == ["l1.jpg"]
@@ -307,4 +312,6 @@ def test_query_skips_names_that_are_not_utf8(client, tmp_path):
 def test_query_library_ratings(client, library):
     assert _names(_query(client, scope="library", library=str(library),
                          filters=[{"field": "rating", "op": ">=", "value": 3}])) == ["l1.jpg"]
-    assert _names(_query(client, scope="library", library=str(library), **{"is": ["reject"]})) == ["l2.jpg"]
+    data = _query(client, scope="library", library=str(library), **{"is": ["reject"]})
+    assert _names(data) == ["l2.jpg"]
+    assert data["items"][0]["badges"]["rating"] == -1 and data["items"][0]["badges"]["pick"] is False

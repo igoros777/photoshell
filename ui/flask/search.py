@@ -14,7 +14,7 @@ from functions import query as Q
 from functions.constants import RAW_EXTENSIONS, VIDEO_EXTENSIONS, exiftool_tag_arg, skip_folder
 
 MAX_PATHS = 20000
-_ROW_COLUMNS = "file_path, file_name, gps_latitude, caption, keywords"
+_ROW_COLUMNS = "file_path, file_name, gps_latitude, caption, keywords, rating"
 
 
 def _catalog(library):
@@ -140,8 +140,8 @@ def _keywords(value):
     return len([k for k in str(value or "").split(",") if k.strip()])
 
 
-def _item(row, root):
-    path, name, gps, caption, keywords = row
+def _item(row, root, picked=None):
+    path, name, gps, caption, keywords, rating = row
     ext = os.path.splitext(name or path)[1].lower()
     rel = os.path.relpath(os.path.dirname(path), root)
     return {
@@ -150,7 +150,8 @@ def _item(row, root):
         "missing": not os.path.exists(path),
         "badges": {"gps": gps is not None, "caption": bool(str(caption or "").strip()),
                    "keywords": _keywords(keywords), "raw": ext in RAW_EXTENSIONS,
-                   "video": ext in VIDEO_EXTENSIONS},
+                   "video": ext in VIDEO_EXTENSIONS, "rating": listing._rating(rating),
+                   "pick": None if picked is None else picked.get(path)},
     }
 
 
@@ -197,7 +198,8 @@ def run(q, scope, folder=None, library=None, this_level=False, page=1, per_page=
                 "engine": "none", "notes": ["library catalog can't be searched (%s); update it" % exc]}
     finally:
         conn.close()
-    base.update(items=[_item(r, scope_dir) for r in rows], page=page, per_page=per_page,
+    picked = picks_store.get(library, [r[0] for r in rows]) if library else None
+    base.update(items=[_item(r, scope_dir, picked) for r in rows], page=page, per_page=per_page,
                 has_more=page * per_page < total)
     return base
 
@@ -262,10 +264,11 @@ def ai_search(keywords, scope, folder=None, library=None, in_terms=(), this_leve
         return dict(empty, notes=["library catalog can't be searched (%s); update it" % exc])
     finally:
         conn.close()
+    picked = picks_store.get(library, [r[0] for r in rows]) if library else None
     items = []
     for row in rows:
-        item = _item(row[:5], scope_dir)
-        item["matched_keywords"] = row[5]
-        item["relevance"] = max(1, min(10, round(row[5] / max(1, len(keywords)) * 10)))
+        item = _item(row[:6], scope_dir, picked)
+        item["matched_keywords"] = row[6]
+        item["relevance"] = max(1, min(10, round(row[6] / max(1, len(keywords)) * 10)))
         items.append(item)
     return {"items": items, "total": len(items), "keywords": keywords, "engine": "catalog", "notes": notes}

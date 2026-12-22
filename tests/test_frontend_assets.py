@@ -324,3 +324,13 @@ def test_viewer_overlay_is_an_accessible_dialog(client):
     assert "openViewer" in grid and "openPhotoPreview" not in grid
     main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
     assert "initViewer" in main
+
+
+def test_rating_keys_are_documented(client):
+    html = _index(client)
+    shortcuts = re.search(r'<div class="sidebar-shortcuts">(.*?)</div>', html, re.S).group(1)
+    for key in ("Space", "0", "5", "X", "P", "U"):
+        assert "<kbd>%s</kbd>" % key in shortcuts, key
+    help_text = (REPO / "docs" / "web_ui_help.md").read_text()
+    assert "**Space** opens the viewer" in help_text and "Ctrl/Cmd+Space" in help_text
+    assert "`0`\u2013`5`" in help_text and "`X`" in help_text and "`P`" in help_text and "`U`" in help_text

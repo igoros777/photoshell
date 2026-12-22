@@ -138,6 +138,7 @@ def test_query_is_pick(client, library):
     _pick(client, lib, [fresh])
     data = _query(client, scope="folder", folder=str(lib / "new"), library=str(lib))
     assert data["engine"] == "exiftool" and [i["name"] for i in data["items"]] == ["n.jpg"]
+    assert data["items"][0]["badges"]["pick"] is True
     outside = make_jpeg(lib.parent / "out" / "o.jpg")
     data = _query(client, scope="folder", folder=str(outside.parent))
     assert data["items"] == [] and data["notes"] == ["is:pick needs the library catalog"]

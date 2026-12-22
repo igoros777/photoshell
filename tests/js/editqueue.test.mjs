@@ -160,3 +160,26 @@ test("createSender: busy, refused, picks and undo", async () => {
                    { ok: true, runId: "r9", dir: "/lib" });
   assert.deepEqual(server.calls[1], ["/api/runs/p1/undo", { dir: "/lib", library: "/lib" }]);
 });
+
+import { selectionEdits } from "../../ui/flask/static/js/modules/editqueue.js";
+
+test("selectionEdits: one edit (or pick) for the whole selection", () => {
+  const items = [
+    { path: "/f/a.jpg", badges: { rating: 0, pick: false } },
+    { path: "/f/b.jpg", badges: { rating: 4, pick: true } },
+    { path: "/f/c.jpg", badges: { rating: -1, pick: false } },
+    { path: "/f/d.jpg", badges: { rating: 4, pick: null } },
+  ];
+  assert.deepEqual(selectionEdits("4", items), [{ kind: "rating", fields: { rating: 4 }, paths: ["/f/a.jpg", "/f/c.jpg"] }]);
+  assert.deepEqual(selectionEdits("x", items), [
+    { kind: "rating", fields: { rating: -1 }, paths: ["/f/a.jpg", "/f/b.jpg", "/f/d.jpg"] },
+    { kind: "pick", pick: false, paths: ["/f/b.jpg"] }]);
+  assert.deepEqual(selectionEdits("P", items), [
+    { kind: "rating", fields: { rating: 0 }, paths: ["/f/c.jpg"] },
+    { kind: "pick", pick: true, paths: ["/f/a.jpg", "/f/c.jpg"] }]);
+  assert.deepEqual(selectionEdits("u", items), [
+    { kind: "rating", fields: { rating: 0 }, paths: ["/f/c.jpg"] },
+    { kind: "pick", pick: false, paths: ["/f/b.jpg"] }]);
+  assert.deepEqual(selectionEdits("0", [{ path: "/f/a.jpg", badges: {} }]), []);
+  assert.deepEqual(selectionEdits("q", items), []);
+});
