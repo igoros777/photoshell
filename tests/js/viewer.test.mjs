@@ -38,3 +38,13 @@ test("valueText shows lists, numbers and empty values", () => {
   assert.equal(valueText(null), "");
   assert.equal(valueText({ a: 1 }), '{"a":1}');
 });
+
+import { keywordsOf, addKeywords } from "../../ui/flask/static/js/modules/viewer.js";
+
+test("keywordsOf and addKeywords", () => {
+  assert.deepEqual(keywordsOf(["a", 2025]), ["a", "2025"]);
+  assert.deepEqual(keywordsOf("Lewes, DE"), ["Lewes, DE"]);       // one keyword
+  assert.deepEqual(keywordsOf(undefined), []);
+  assert.deepEqual(addKeywords(["beach"], " sun, beach ,, sea"), ["beach", "sun", "sea"]);
+  assert.deepEqual(addKeywords([], "  "), []);
+});

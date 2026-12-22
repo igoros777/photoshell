@@ -3964,7 +3964,7 @@ def api_run():
     pipeline_cwd = photo_dir if photo_dir else os.path.expanduser("~")
     job_manager.start_thread(job_id, _run_pipeline, job_id, steps, pipeline_cwd, recorder, file_list)
 
-    return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps]})
+    return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps], "run_id": run["id"] if run else None})
 
 
 @app.route("/api/status/<job_id>")

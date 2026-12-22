@@ -124,6 +124,7 @@ def test_edit_run_recorded_at_root_for_subfolder_photo(client, tmp_path):
     assert read_tag(a, "IPTC:Headline") == "Sunrise" and read_tag(a, "XMP-xmp:Rating") == "3"
     listed = runs.list_runs(str(shoot))
     assert [(r["kind"], r["steps"], r["counts"]["changed"]) for r in listed] == [("edit", ["Edit metadata"], 1)]
+    assert r.get_json()["run_id"] == listed[0]["id"]          # the viewer's Ctrl+Z undoes it
 
 
 def test_edit_undo_restores_exactly(client, tmp_path):

@@ -110,6 +110,13 @@ def test_pick_outside_library_refused(client, library, tmp_path):
     _pick(client, nocat, [d], status=400)
     r = _post(client, "/api/picks", {"library": str(lib), "files": "a.jpg", "pick": True})
     assert r.status_code == 400
+    # outside the library a photo's pick is unknown (null), so the viewer hides Pick
+    meta = client.get("/api/file_metadata", query_string={"path": str(outside), "group": "summary",
+                                                         "library": str(lib)}).get_json()
+    assert meta["pick"] is None
+    files = client.get("/api/photos", query_string={"path": str(outside.parent), "badges": 1,
+                                                    "library": str(lib)}).get_json()["files"]
+    assert [f["badges"]["pick"] for f in files] == [None]
 
 
 def _query(client, **body):

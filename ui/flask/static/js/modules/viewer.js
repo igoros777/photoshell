@@ -4,8 +4,15 @@
 // the photo at 1600px (Rotate turns the view only; Download fetches the
 // original), the curated camera line and every tag grouped, with a filter.
 //
-// stepIndex(), filterGroups() and valueText() are pure and unit-tested.
+// Editing: headline, caption and keywords save on Enter or when the field is
+// left (Esc reverts); 0-5, X, P, U and the star and flag buttons set stars,
+// reject and pick. Every change is a recorded run, sent through the page's
+// edit queue; Ctrl/Cmd+Z undoes the last change made here.
+//
+// stepIndex(), filterGroups(), valueText(), keywordsOf() and addKeywords()
+// are pure and unit-tested.
 
+import { editsForKey } from "./editqueue.js";
 import { curatedLine } from "./inspector.js";
 import { escapeHtml, formatCount } from "./util.js";
 
@@ -38,6 +45,22 @@ export function filterGroups(groups, text) {
   return out;
 }
 
+// IPTC keywords as a list (exiftool gives one keyword as a plain value)
+export function keywordsOf(value) {
+  if (Array.isArray(value)) return value.map(String);
+  if (value === undefined || value === null || value === "") return [];
+  return [String(value)];
+}
+
+// The list with the words typed into the keyword box added (split on commas)
+export function addKeywords(list, typed) {
+  const out = list.slice();
+  for (const word of String(typed).split(",").map((w) => w.trim()).filter(Boolean)) {
+    if (!out.includes(word)) out.push(word);
+  }
+  return out;
+}
+
 const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function inField(target) {
@@ -45,7 +68,7 @@ function inField(target) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
 }
 
-export function initViewer({ store, legacy, grid, doc = document }) {
+export function initViewer({ store, legacy, grid, edits = null, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const root = $("ps-viewer");
   const img = $("ps-viewer-img");
@@ -89,15 +112,17 @@ export function initViewer({ store, legacy, grid, doc = document }) {
       </section>`).join("");
   }
 
-  async function show(i) {
+  async function show(i, { keepImage = false } = {}) {
     const item = items()[i];
     if (!item) return;
     index = i;
-    rotation = 0;
-    img.style.transform = "";
     const mine = ++request;
     const path = item.path;
-    img.src = "/api/thumbnail?path=" + encodeURIComponent(path) + "&size=1600";
+    if (!keepImage) {
+      rotation = 0;
+      img.style.transform = "";
+      img.src = "/api/thumbnail?path=" + encodeURIComponent(path) + "&size=1600";
+    }
     img.alt = item.name;
     title.textContent = item.name;
     folderEl.textContent = item.folder || "";
@@ -106,12 +131,15 @@ export function initViewer({ store, legacy, grid, doc = document }) {
     position.textContent = `${formatCount(i + 1)} of ${formatCount(grid.total())}`;
     prev.disabled = stepIndex(items(), i, -1) === i;
     next.disabled = stepIndex(items(), i, 1) === i && !grid.hasMore();
-    line.textContent = "Reading metadata\u2026";
-    groups = [];
-    renderMeta();
-    // the neighbours, so stepping is instant
-    for (const j of [stepIndex(items(), i, 1), stepIndex(items(), i, -1)]) {
-      if (j !== i) new Image().src = "/api/thumbnail?path=" + encodeURIComponent(items()[j].path) + "&size=1600";
+    if (!keepImage) {
+      line.textContent = "Reading metadata\u2026";
+      groups = [];
+      renderMeta();
+      editor.clear(item);
+      // the neighbours, so stepping is instant
+      for (const j of [stepIndex(items(), i, 1), stepIndex(items(), i, -1)]) {
+        if (j !== i) new Image().src = "/api/thumbnail?path=" + encodeURIComponent(items()[j].path) + "&size=1600";
+      }
     }
     const library = store.get().library;
     const query = (group) => "/api/file_metadata?group=" + group + "&path=" + encodeURIComponent(path) +
@@ -125,6 +153,7 @@ export function initViewer({ store, legacy, grid, doc = document }) {
       line.textContent = curatedLine(summary.metadata || {}) || "No camera details";
       groups = all.groups || [];
       renderMeta();
+      editor.load(item, summary);
       listeners.forEach((fn) => fn(item, summary));
     } catch (e) {
       if (mine !== request) return;
@@ -203,10 +232,25 @@ export function initViewer({ store, legacy, grid, doc = document }) {
       return;
     }
     if (inField(e.target)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
+      e.preventDefault();
+      editor.undo();
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-5xXpPuU]$/.test(e.key)) {
+      e.preventDefault();
+      editor.key(e.key);
+      return;
+    }
     if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "Home") { e.preventDefault(); show(stepIndex(items(), -1, 1)); }
     else if (e.key === "End") { e.preventDefault(); show(stepIndex(items(), items().length, -1)); }
+  });
+
+  const editor = initEditor({
+    store, legacy, edits, viewerRoot: root, doc,
+    reload: (path) => { if (isOpen() && current() && current().path === path) show(index, { keepImage: true }); },
   });
 
   prev.addEventListener("click", () => step(-1));
@@ -229,4 +273,226 @@ export function initViewer({ store, legacy, grid, doc = document }) {
     show,
     onPhoto: (fn) => listeners.push(fn),
   };
+}
+
+// The editing panel of the viewer
+function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
+  const $ = (id) => doc.getElementById(id);
+  const headline = $("ps-viewer-headline");
+  const caption = $("ps-viewer-caption");
+  const kwBox = $("ps-viewer-keywords");
+  const kwInput = $("ps-viewer-keyword-input");
+  const status = $("ps-viewer-status");
+  const stars = [...doc.querySelectorAll("#ps-viewer-stars .ps-star")];
+  const reject = $("ps-viewer-reject");
+  const pickBtn = $("ps-viewer-pick");
+  const unflag = $("ps-viewer-unflag");
+  const controls = [headline, caption, kwInput, reject, pickBtn, unflag, ...stars];
+
+  let photo = null;                 // {path, rating, pick, headline, caption, keywords}
+  const overrides = new Map();      // path -> values sent but not yet saved
+  const inflight = new Map();       // path -> actions not yet answered
+  const history = [];               // [{path, library, runs: [{runId, dir}]}], newest last
+
+  function setStatus(text, kind = "", { undo = false } = {}) {
+    status.className = "ps-viewer-status" + (kind ? " ps-status-" + kind : "");
+    status.textContent = text;
+    if (undo && history.length) {
+      status.append(" \u00b7 ");
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "ps-link-btn";
+      btn.textContent = "Undo";
+      btn.title = "Undo (Ctrl+Z)";
+      btn.addEventListener("click", undoLast);
+      status.append(btn);
+    }
+  }
+
+  doc.addEventListener("ps:edit-state", (e) => {
+    if (e.detail.state === "saving") setStatus("Saving\u2026");
+    else if (e.detail.state === "waiting") setStatus("Waiting for the run in this folder\u2026", "warning");
+  });
+
+  function renderFlags() {
+    const rating = photo ? photo.rating : 0;
+    stars.forEach((b) => {
+      const n = Number(b.dataset.rating);
+      const on = rating >= n;
+      b.classList.toggle("ps-star-on", on);
+      b.setAttribute("aria-pressed", rating === n ? "true" : "false");
+      b.querySelector("i").className = "bi " + (on ? "bi-star-fill" : "bi-star");
+    });
+    reject.setAttribute("aria-pressed", rating === -1 ? "true" : "false");
+    pickBtn.hidden = !photo || photo.pick === null;
+    pickBtn.setAttribute("aria-pressed", photo && photo.pick ? "true" : "false");
+    pickBtn.querySelector("i").className = "bi " + (photo && photo.pick ? "bi-flag-fill" : "bi-flag");
+  }
+
+  function renderKeywords() {
+    kwBox.querySelectorAll(".ps-keyword").forEach((n) => n.remove());
+    (photo ? photo.keywords : []).forEach((word) => {
+      const chip = doc.createElement("span");
+      chip.className = "ps-keyword";
+      chip.textContent = word;
+      const remove = doc.createElement("button");
+      remove.type = "button";
+      remove.className = "ps-keyword-remove";
+      remove.setAttribute("aria-label", "Remove keyword " + word);
+      remove.textContent = "\u00d7";
+      remove.disabled = !edits;
+      remove.addEventListener("click", () => save("keywords", photo.keywords.filter((w) => w !== word)));
+      chip.append(remove);
+      kwBox.insertBefore(chip, kwInput);
+    });
+  }
+
+  function render() {
+    headline.value = photo ? photo.headline : "";
+    caption.value = photo ? photo.caption : "";
+    kwInput.value = "";
+    renderFlags();
+    renderKeywords();
+  }
+
+  function clear(item) {
+    photo = null;
+    controls.forEach((c) => { c.disabled = true; });
+    render();
+    if (!inflight.get(item.path)) setStatus("");
+  }
+
+  function load(item, summary) {
+    const m = summary.metadata || {};
+    const rating = Number(m.Rating);
+    photo = {
+      path: item.path,
+      rating: Number.isFinite(rating) ? rating : 0,
+      pick: summary.pick === undefined ? null : summary.pick,
+      headline: m.Headline ? String(m.Headline) : "",
+      caption: m["Caption-Abstract"] ? String(m["Caption-Abstract"]) : "",
+      keywords: keywordsOf(m.Keywords),
+      ...(overrides.get(item.path) || {}),
+    };
+    controls.forEach((c) => { c.disabled = !edits; });
+    render();
+  }
+
+  function rootFor() {
+    const { scope, library } = store.get();
+    return scope === "library" ? library : legacy.currentFolder();
+  }
+
+  // Send ``list`` (edits of this photo) through the queue; the panel shows the change at once
+  async function act(list) {
+    if (!photo || !edits || !list.length) return;
+    const path = photo.path;
+    const library = store.get().library || "";
+    const root = rootFor();
+    const change = {};
+    for (const e of list) {
+      if (e.kind === "pick") change.pick = e.pick;
+      else Object.assign(change, e.fields);
+    }
+    overrides.set(path, { ...(overrides.get(path) || {}), ...change });
+    Object.assign(photo, change);
+    render();
+    inflight.set(path, (inflight.get(path) || 0) + 1);
+    const results = await Promise.all(list.map((e) => edits.push({ ...e, paths: [path], root, library })));
+    inflight.set(path, inflight.get(path) - 1);
+    const runs = results.filter((r) => r.ok && r.runId).map((r) => ({ runId: r.runId, dir: r.dir }));
+    const last = history[history.length - 1];
+    // collapsed star presses share one run: remember it once
+    if (runs.length && !(last && last.runs.some((r) => runs.some((x) => x.runId === r.runId)))) {
+      history.push({ path, library, runs });
+    }
+    const failed = results.find((r) => r.error);
+    if (!inflight.get(path) || failed) overrides.delete(path);
+    if (failed) {
+      setStatus(failed.error, "error");
+      reload(path);
+    } else {
+      const warned = results.find((r) => r.warning);
+      setStatus(warned ? "Saved, but " + warned.warning.toLowerCase() : "Saved", warned ? "warning" : "", { undo: true });
+    }
+    legacy.refreshRuns();
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change } }));
+  }
+
+  async function undoLast() {
+    if (!edits) return;
+    const last = history.pop();
+    if (!last) {
+      setStatus("Nothing to undo here");
+      return;
+    }
+    const results = await Promise.all([...last.runs].reverse().map((r) =>
+      edits.push({ kind: "undo", runId: r.runId, dir: r.dir, library: last.library, paths: [last.path] })));
+    overrides.delete(last.path);
+    const failed = results.find((r) => r.error);
+    setStatus(failed ? failed.error : "Undone", failed ? "error" : "", { undo: !failed });
+    reload(last.path);
+    legacy.refreshRuns();
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [last.path], change: null } }));
+  }
+
+  function save(name, value) {
+    if (!photo || JSON.stringify(photo[name]) === JSON.stringify(value)) return;
+    act([{ kind: "fields", fields: { [name]: value } }]);
+  }
+
+  function key(k) {
+    if (!photo) return;
+    const list = editsForKey(k, photo);
+    if (!list.length && /^[pP]$/.test(k) && photo.pick === null) {
+      setStatus("Picks need the library catalog (Settings \u203a Library)", "warning");
+      return;
+    }
+    act(list);
+  }
+
+  // Enter saves a field; Esc reverts it and leaves it (the next Esc closes the viewer)
+  function wireField(field, name) {
+    field.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        field.value = photo && name ? photo[name] : "";
+        viewerRoot.focus();
+      } else if (e.key === "Enter" && !e.shiftKey && name) {
+        e.preventDefault();
+        save(name, field.value);
+      }
+    });
+    if (name) field.addEventListener("blur", () => save(name, field.value));
+  }
+  wireField(headline, "headline");
+  wireField(caption, "caption");
+  wireField(kwInput, null);
+
+  function addTyped() {
+    if (!photo || !kwInput.value.trim()) return;
+    const next = addKeywords(photo.keywords, kwInput.value);
+    kwInput.value = "";
+    save("keywords", next);
+  }
+  kwInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      addTyped();
+    }
+  });
+  kwInput.addEventListener("blur", addTyped);
+
+  stars.forEach((b) => b.addEventListener("click", () => {
+    const n = Number(b.dataset.rating);
+    key(String(photo && photo.rating === n ? 0 : n));
+  }));
+  reject.addEventListener("click", () => key(photo && photo.rating === -1 ? "u" : "x"));
+  pickBtn.addEventListener("click", () => {
+    if (photo && photo.pick) act([{ kind: "pick", pick: false }]);
+    else key("p");
+  });
+  unflag.addEventListener("click", () => key("u"));
+
+  return { load, clear, key, undo: undoLast };
 }

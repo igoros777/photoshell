@@ -1547,7 +1547,7 @@
 </dialog>
 
 <!-- Photo viewer (viewer.js): the grid's photos full size, with their metadata -->
-<div class="ps-viewer" id="ps-viewer" role="dialog" aria-modal="true" aria-labelledby="ps-viewer-title" hidden>
+<div class="ps-viewer" id="ps-viewer" role="dialog" aria-modal="true" aria-labelledby="ps-viewer-title" tabindex="-1" hidden>
     <div class="ps-viewer-bar">
         <button type="button" class="ps-icon-btn" id="ps-viewer-prev" aria-label="Previous photo" title="Previous photo (←)"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
         <button type="button" class="ps-icon-btn" id="ps-viewer-next" aria-label="Next photo" title="Next photo (→)"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
@@ -1564,7 +1564,29 @@
         <div class="ps-viewer-stage"><img id="ps-viewer-img" alt=""></div>
         <aside class="ps-viewer-side" aria-label="Photo details">
             <div class="ps-viewer-line" id="ps-viewer-line"></div>
-            <div class="ps-viewer-edit" id="ps-viewer-edit"></div>
+            <div class="ps-viewer-edit" id="ps-viewer-edit">
+                <div class="ps-viewer-flags">
+                    <div class="ps-stars" id="ps-viewer-stars" role="group" aria-label="Stars">
+                    <button type="button" class="ps-star" data-rating="1" aria-label="1 star (1)" aria-pressed="false"><i class="bi bi-star" aria-hidden="true"></i></button>
+                    <button type="button" class="ps-star" data-rating="2" aria-label="2 stars (2)" aria-pressed="false"><i class="bi bi-star" aria-hidden="true"></i></button>
+                    <button type="button" class="ps-star" data-rating="3" aria-label="3 stars (3)" aria-pressed="false"><i class="bi bi-star" aria-hidden="true"></i></button>
+                    <button type="button" class="ps-star" data-rating="4" aria-label="4 stars (4)" aria-pressed="false"><i class="bi bi-star" aria-hidden="true"></i></button>
+                    <button type="button" class="ps-star" data-rating="5" aria-label="5 stars (5)" aria-pressed="false"><i class="bi bi-star" aria-hidden="true"></i></button>
+                    </div>
+                    <button type="button" class="ps-flag" id="ps-viewer-reject" aria-label="Reject (X)" title="Reject (X)" aria-pressed="false"><i class="bi bi-x-circle" aria-hidden="true"></i></button>
+                    <button type="button" class="ps-flag" id="ps-viewer-pick" aria-label="Pick (P)" title="Pick (P)" aria-pressed="false" hidden><i class="bi bi-flag" aria-hidden="true"></i></button>
+                    <button type="button" class="ps-flag" id="ps-viewer-unflag" aria-label="Clear the flags (U)" title="Clear the flags (U)"><i class="bi bi-slash-circle" aria-hidden="true"></i></button>
+                </div>
+                <label class="ps-viewer-label" for="ps-viewer-headline">Headline</label>
+                <input type="text" class="form-control form-control-sm ps-viewer-input" id="ps-viewer-headline" autocomplete="off">
+                <label class="ps-viewer-label" for="ps-viewer-caption">Caption</label>
+                <textarea class="form-control form-control-sm ps-viewer-input" id="ps-viewer-caption" rows="3"></textarea>
+                <div class="ps-viewer-label" id="ps-viewer-keywords-label">Keywords</div>
+                <div class="ps-keywords" id="ps-viewer-keywords" role="group" aria-labelledby="ps-viewer-keywords-label">
+                    <input type="text" class="ps-keyword-input" id="ps-viewer-keyword-input" aria-label="Add keywords (Enter or comma)" placeholder="Add keyword" autocomplete="off">
+                </div>
+                <div class="ps-viewer-status" id="ps-viewer-status" aria-live="polite"></div>
+            </div>
             <input type="search" class="form-control form-control-sm ps-viewer-filter" id="ps-viewer-filter" aria-label="Filter the metadata" placeholder="Filter tags (e.g. iso)" autocomplete="off" spellcheck="false">
             <div class="ps-viewer-meta" id="ps-viewer-meta"></div>
         </aside>

@@ -32,12 +32,17 @@ def _write(library):
     return conn
 
 
+def _inside(path, library):
+    return path.startswith(library.rstrip("/") + "/")
+
+
 def get(library, paths):
-    """{path: picked} for ``paths``; None when the library has no catalog."""
+    """{path: picked} for ``paths`` (None for a photo outside the library);
+    None when the library has no catalog."""
     if not available(library):
         return None
     paths = list(paths)
-    out = {p: False for p in paths}
+    out = {p: (False if _inside(p, library) else None) for p in paths}
     try:
         conn = _read(library)
     except sqlite3.Error:
@@ -84,8 +89,8 @@ def _set(conn, path, picked):
 def set_many(library, paths, picked):
     """Pick (or unpick) ``paths``; the changes made, as [{path, before, after}]."""
     before = get(library, paths) or {}
-    changes = [{"path": p, "before": before.get(p, False), "after": bool(picked)}
-               for p in dict.fromkeys(paths) if before.get(p, False) != bool(picked)]
+    changes = [{"path": p, "before": bool(before.get(p)), "after": bool(picked)}
+               for p in dict.fromkeys(paths) if bool(before.get(p)) != bool(picked)]
     if changes:
         conn = _write(library)
         try:
@@ -105,7 +110,7 @@ def revert(library, changes):
     now = get(library, [c["path"] for c in changes]) or {}
     done, skipped = [], []
     for c in changes:
-        if now.get(c["path"], False) != c["after"]:
+        if bool(now.get(c["path"])) != c["after"]:
             skipped.append(c["path"])
         else:
             done.append({"path": c["path"], "before": c["after"], "after": c["before"]})

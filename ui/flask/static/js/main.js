@@ -10,6 +10,7 @@ import { initGrid } from "./modules/grid.js";
 import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
+import { createEditQueue, createSender } from "./modules/editqueue.js";
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -67,7 +68,12 @@ function initViewMemory(bridge) {
 legacy().then((bridge) => {
   initViewMemory(bridge);
   const grid = initGrid({ store, legacy: bridge });
-  const viewer = initViewer({ store, legacy: bridge, grid });
+  // One queue for every edit on the page (the viewer and the grid)
+  const edits = createEditQueue({
+    send: createSender({ postRun: bridge.postRun }),
+    onState: ({ state }) => document.dispatchEvent(new CustomEvent("ps:edit-state", { detail: { state } })),
+  });
+  const viewer = initViewer({ store, legacy: bridge, grid, edits });
   grid.hooks.openViewer = (index) => viewer.open(index);
   const settings = initSettings({ store, legacy: bridge });
   // Runs follow the scope (the library's runs in Library scope)
@@ -75,6 +81,7 @@ legacy().then((bridge) => {
   window.PS_UI = {
     grid,
     viewer,
+    edits,
     settings,
     filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),

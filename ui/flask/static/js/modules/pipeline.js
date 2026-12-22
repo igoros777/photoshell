@@ -59,6 +59,19 @@ function runRequest({ form, folder, library, scope, selected, photoFolders, recu
   return { ...body, photo_dir: folder };
 }
 
+// The /api/run body for an edit (headline, caption, keywords, stars) of
+// ``paths``: a run on ``root`` (the open folder, or the library in Library
+// scope) with the hidden Edit metadata step. Every path must sit under root.
+export function buildEditRequest({ root, library, paths, fields }) {
+  if (!root) throw new Error("Open a folder first");
+  const base = root.replace(/\/+$/, "") + "/";
+  const outside = paths.find((p) => !p.startsWith(base));
+  if (outside) throw new Error(`${outside} isn't in ${root}`);
+  const body = { enable_edit_metadata: true, edit_fields: fields, photo_dir: root, files: { [root]: paths.slice() } };
+  if (library) body.library = library;
+  return body;
+}
+
 // The selection showed photos that are no longer there (renamed, moved,
 // filtered out): Run stops instead of acting on something else.
 export class SelectionChanged extends Error {}

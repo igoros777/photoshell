@@ -4844,6 +4844,16 @@ document.addEventListener("DOMContentLoaded", function() {
         startPipeline: startPipeline,
         attachToJob: attachToJob,
         refreshRuns: refreshRuns,
+        // POST /api/run without the Run button's bookkeeping (the viewer's edits)
+        postRun: function(body) {
+            return fetch("/api/run", {
+                method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+            }).then(function(res) {
+                return res.json().catch(function() { return {}; }).then(function(data) {
+                    return {status: res.status, data: data};
+                });
+            });
+        },
         setRunsOpen: setRunsOpen,
         collectFormData: collectFormData,
         showToast: showToast,

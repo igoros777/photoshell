@@ -167,3 +167,17 @@ test("buildRunRequest: a run across folders turns off the steps' own subfolder o
                                      selected: [], photoFolders: [] }),
                    { ...form, photo_dir: "/p/shoot" });
 });
+
+import { buildEditRequest } from "../../ui/flask/static/js/modules/pipeline.js";
+
+test("buildEditRequest: an edit is a run on the open folder, or on the library", () => {
+  assert.deepEqual(buildEditRequest({ root: "/p/shoot", library: "", paths: ["/p/shoot/day1/a.jpg"], fields: { rating: 3 } }), {
+    enable_edit_metadata: true, edit_fields: { rating: 3 }, photo_dir: "/p/shoot", files: { "/p/shoot": ["/p/shoot/day1/a.jpg"] },
+  });
+  assert.deepEqual(buildEditRequest({ root: "/p", library: "/p", paths: ["/p/s/a.jpg", "/p/t/b.jpg"], fields: { headline: "H" } }), {
+    enable_edit_metadata: true, edit_fields: { headline: "H" }, photo_dir: "/p", files: { "/p": ["/p/s/a.jpg", "/p/t/b.jpg"] },
+    library: "/p",
+  });
+  assert.throws(() => buildEditRequest({ root: "/p/shoot", paths: ["/p/shooting/a.jpg"], fields: {} }), /isn't in/);
+  assert.throws(() => buildEditRequest({ root: "", paths: ["/p/a.jpg"], fields: {} }), /folder/);
+});
