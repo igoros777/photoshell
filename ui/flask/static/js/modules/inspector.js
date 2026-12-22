@@ -43,7 +43,7 @@ function keywordList(value) {
   return String(value).split(",").map((k) => k.trim()).filter(Boolean);
 }
 
-export function initInspector({ store, legacy, doc = document }) {
+export function initInspector({ store, legacy, viewer = null, doc = document }) {
   const app = doc.getElementById("ps-app");
   const toggle = doc.getElementById("ps-inspector-toggle");
   const scroller = doc.querySelector(".ps-canvas");
@@ -92,7 +92,7 @@ export function initInspector({ store, legacy, doc = document }) {
       <div class="ps-inspector-fields"></div>
       <button type="button" class="btn btn-secondary-ps ps-inspector-open"><i class="bi bi-arrows-fullscreen" aria-hidden="true"></i> Open</button>`;
     photoPanel.querySelector(".ps-inspector-open").addEventListener("click", () => {
-      legacy.openPhotoPreview(item.list || [item.path], item.index || 0);
+      if (!(viewer && viewer.openPath(item.path))) legacy.openPhotoPreview(item.list || [item.path], item.index || 0);
     });
     let meta = {};
     try {

@@ -1546,6 +1546,31 @@
     </div>
 </dialog>
 
+<!-- Photo viewer (viewer.js): the grid's photos full size, with their metadata -->
+<div class="ps-viewer" id="ps-viewer" role="dialog" aria-modal="true" aria-labelledby="ps-viewer-title" hidden>
+    <div class="ps-viewer-bar">
+        <button type="button" class="ps-icon-btn" id="ps-viewer-prev" aria-label="Previous photo" title="Previous photo (←)"><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
+        <button type="button" class="ps-icon-btn" id="ps-viewer-next" aria-label="Next photo" title="Next photo (→)"><i class="bi bi-chevron-right" aria-hidden="true"></i></button>
+        <div class="ps-viewer-heading">
+            <h2 class="ps-viewer-title" id="ps-viewer-title">Photo</h2>
+            <div class="ps-viewer-folder" id="ps-viewer-folder"></div>
+        </div>
+        <span class="ps-viewer-position" id="ps-viewer-position" aria-live="polite"></span>
+        <button type="button" class="ps-icon-btn" id="ps-viewer-rotate" aria-label="Rotate the view" title="Rotate the view (the file is not changed)"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
+        <a class="ps-icon-btn" id="ps-viewer-download" aria-label="Download the original" title="Download the original" href="#" download><i class="bi bi-download" aria-hidden="true"></i></a>
+        <button type="button" class="ps-icon-btn" id="ps-viewer-close" aria-label="Close the viewer" title="Close (Esc)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+    </div>
+    <div class="ps-viewer-body">
+        <div class="ps-viewer-stage"><img id="ps-viewer-img" alt=""></div>
+        <aside class="ps-viewer-side" aria-label="Photo details">
+            <div class="ps-viewer-line" id="ps-viewer-line"></div>
+            <div class="ps-viewer-edit" id="ps-viewer-edit"></div>
+            <input type="search" class="form-control form-control-sm ps-viewer-filter" id="ps-viewer-filter" aria-label="Filter the metadata" placeholder="Filter tags (e.g. iso)" autocomplete="off" spellcheck="false">
+            <div class="ps-viewer-meta" id="ps-viewer-meta"></div>
+        </aside>
+    </div>
+</div>
+
 <!-- Photo Preview Modal -->
 <div class="modal fade" id="photoPreviewModal" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered modal-xl">

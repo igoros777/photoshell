@@ -307,3 +307,20 @@ def test_run_and_preview_use_the_selection():
     assert "shapeRequest(collectFormData()).then(startPipeline" in js
     assert "shapeRequest(collectFormData()).then(startPreview" in js
     assert js.count("detectedSubfolders.map") == 1          # only the no-modules fallback
+
+
+def test_viewer_overlay_is_an_accessible_dialog(client):
+    html = _index(client)
+    viewer = re.search(r'<div[^>]*id="ps-viewer"[^>]*>', html).group(0)
+    assert 'role="dialog"' in viewer and 'aria-modal="true"' in viewer and "aria-labelledby=" in viewer
+    tree = _tree(client)
+    for element_id in ("ps-viewer-img", "ps-viewer-prev", "ps-viewer-next", "ps-viewer-rotate",
+                       "ps-viewer-download", "ps-viewer-close", "ps-viewer-filter", "ps-viewer-meta",
+                       "ps-viewer-line", "ps-viewer-title"):
+        assert _inside(tree, element_id, container_id="ps-viewer"), element_id
+    assert re.search(r'<input[^>]*id="ps-viewer-filter"[^>]*aria-label=', html)
+    assert re.search(r'<a[^>]*id="ps-viewer-download"[^>]*aria-label=', html)
+    grid = (REPO / "ui" / "flask" / "static" / "js" / "modules" / "grid.js").read_text()
+    assert "openViewer" in grid and "openPhotoPreview" not in grid
+    main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
+    assert "initViewer" in main

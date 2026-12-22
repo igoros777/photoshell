@@ -9,6 +9,7 @@ import { initPipeline } from "./modules/pipeline.js";
 import { initGrid } from "./modules/grid.js";
 import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
+import { initViewer } from "./modules/viewer.js";
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -66,15 +67,18 @@ function initViewMemory(bridge) {
 legacy().then((bridge) => {
   initViewMemory(bridge);
   const grid = initGrid({ store, legacy: bridge });
+  const viewer = initViewer({ store, legacy: bridge, grid });
+  grid.hooks.openViewer = (index) => viewer.open(index);
   const settings = initSettings({ store, legacy: bridge });
   // Runs follow the scope (the library's runs in Library scope)
   store.subscribe(["scope", "library"], () => bridge.refreshRuns());
   window.PS_UI = {
     grid,
+    viewer,
     settings,
     filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),
-    inspector: initInspector({ store, legacy: bridge }),
+    inspector: initInspector({ store, legacy: bridge, viewer }),
     drawer: initDrawer({ store, legacy: bridge }),
     header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder
   };

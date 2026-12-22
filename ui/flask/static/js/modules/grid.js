@@ -1,7 +1,8 @@
 // The photo grid: the open folder's photos (and, unless "This level only",
 // every photo below it), or search results. Tiles show the thumbnail, the
 // file name, the subfolder and badges; photos are selected with click,
-// Shift-click, Ctrl/Cmd-click, Ctrl/Cmd-A and Esc, or from the keyboard.
+// Shift-click, Ctrl/Cmd-click, Ctrl/Cmd-A and Esc, or from the keyboard
+// (Ctrl/Cmd+Space toggles). Space or a double-click opens the viewer.
 //
 // Tiles keep the legacy class "photo-thumb-item" and data-filepath so
 // app.js's stock-compliance overlay still finds them.
@@ -164,8 +165,16 @@ export function initGrid({ store, legacy, doc = document }) {
     }
   }
 
-  async function loadMore() {
-    if (!state.hasMore || state.loading || !state.source) return;
+  // The next page; one at a time (callers awaiting it share the request)
+  let morePromise = null;
+  function loadMore() {
+    if (morePromise) return morePromise;
+    if (!state.hasMore || state.loading || !state.source) return Promise.resolve();
+    morePromise = loadNextPage().finally(() => { morePromise = null; });
+    return morePromise;
+  }
+
+  async function loadNextPage() {
     const mine = generation;
     state.loading = true;
     renderFooter();
@@ -380,13 +389,15 @@ export function initGrid({ store, legacy, doc = document }) {
     }
   });
 
+  function openViewer(index) {
+    const item = state.items[index];
+    if (item && !item.missing && hooks.openViewer) hooks.openViewer(index);
+  }
+
   listbox.addEventListener("dblclick", (e) => {
     const tile = e.target.closest(".ps-tile");
     if (!tile || e.target.closest(".ps-tile-folder-link")) return;
-    const item = state.items[Number(tile.dataset.index)];
-    if (!item || item.missing) return;
-    const paths = state.items.filter((it) => !it.missing).map((it) => it.path);
-    legacy.openPhotoPreview(paths, paths.indexOf(item.path));
+    openViewer(Number(tile.dataset.index));
   });
 
   listbox.addEventListener("keydown", (e) => {
@@ -401,7 +412,11 @@ export function initGrid({ store, legacy, doc = document }) {
     } else if (e.key === " " && state.active >= 0) {
       e.preventDefault();
       const item = state.items[state.active];
-      if (item) selection.click(item.id, list(), { toggle: true });
+      if (e.ctrlKey || e.metaKey) {
+        if (item) selection.click(item.id, list(), { toggle: true });
+      } else {
+        openViewer(state.active);
+      }
     } else if (e.key === "Enter" && state.active >= 0) {
       e.preventDefault();
       showInInspector(state.active);
@@ -421,7 +436,7 @@ export function initGrid({ store, legacy, doc = document }) {
   // that: it must not also cancel a running pipeline, so it stops here).
   doc.addEventListener("keydown", (e) => {
     if (inField(e.target) || container.style.display === "none" || !state.source) return;
-    if (doc.querySelector(".modal.show")) return;
+    if (doc.querySelector(".modal.show") || doc.body.classList.contains("ps-viewer-open")) return;
     if ((e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A")) {
       e.preventDefault();
       selectAll();
@@ -484,7 +499,7 @@ export function initGrid({ store, legacy, doc = document }) {
     return n <= CONFIRM_OVER || window.confirm(`Clear the selection of ${formatCount(n)} photos?`);
   }
 
-  const hooks = { beforeOpenFolder: null, folderChanged: null };
+  const hooks = { beforeOpenFolder: null, folderChanged: null, openViewer: null };
 
   function openFolder(path) {
     if (!confirmLeave()) return;
@@ -559,5 +574,17 @@ export function initGrid({ store, legacy, doc = document }) {
     // The selected photos (all of them, also ones not loaded), in visible order
     selectedItems,
     selectAll,
+    // for the viewer
+    items: () => state.items,
+    total: () => state.total,
+    hasMore: () => state.hasMore,
+    loadMore,
+    focusTile(index) {
+      const tile = $("ps-tile-" + index);
+      if (!tile) return false;
+      setActive(index);
+      listbox.focus({ preventScroll: true });
+      return true;
+    },
   };
 }
