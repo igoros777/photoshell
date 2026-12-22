@@ -16,24 +16,10 @@ import time
 from pathlib import Path
 
 from exiftool_service import ExifToolError, get_service
-from functions.constants import PHOTO_EXTENSIONS
+from functions.constants import PHOTO_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, skip_folder
 
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
-RAW_EXTENSIONS = {
-    ".dng", ".nef", ".cr2", ".cr3", ".arw", ".orf", ".rw2", ".srw", ".raf",
-    ".pef", ".x3f", ".iiq", ".3fr", ".rwl", ".raw", ".crw", ".mrw", ".dcr", ".mos",
-}
 _BATCH = 400
 _DATE = re.compile(r"^(\d{4}):(\d{2}):(\d{2})")
-
-
-def skip_folder(name, siblings):
-    """True for a subfolder that never holds the user's photos."""
-    if name.startswith("."):
-        return True
-    if name in ("analyzed", "scenes"):
-        return True
-    return name == "selected" and "analyzed" in siblings
 
 
 def _scan(folder, exts):

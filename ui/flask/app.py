@@ -41,6 +41,8 @@ from jobs import FolderBusy, JobManager
 import run_recorder
 import listing
 import runs
+import search
+from functions.query import QueryError, normalize as normalize_query
 import thumbs
 
 logging.basicConfig(
@@ -4044,6 +4046,63 @@ def api_catalog_update():
     if job_id is None:
         return jsonify({"error": "The library catalog is already being updated"}), 409
     return jsonify({"job_id": job_id}), 202
+
+
+# ---------------------------------------------------------------------------
+# Workspace search (one search bar: this folder or the whole library)
+# ---------------------------------------------------------------------------
+
+def _folder_param(raw, name):
+    """An optional folder argument: (folder or None, error message or None)."""
+    if raw in (None, ""):
+        return None, None
+    folder = _library_arg(raw) if isinstance(raw, str) and os.path.isabs(_normalize_browser_path(raw.strip())) else None
+    if not folder:
+        return None, "%s must be an existing folder (a full path)" % name
+    return folder, None
+
+
+@app.route("/api/query", methods=["POST"])
+def api_query():
+    """Search photos: the library catalog first, exiftool for a folder it doesn't cover."""
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Send the search as a JSON object"}), 400
+    scope = body.get("scope") or "folder"
+    if scope not in ("folder", "library"):
+        return jsonify({"error": "scope must be folder or library"}), 400
+    try:
+        q = normalize_query(body)
+        page = max(1, int(body.get("page") or 1))
+        per_page = min(200, max(1, int(body.get("per_page") or 120)))
+    except (QueryError, TypeError, ValueError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    library, error = _folder_param(body.get("library"), "library")
+    if error:
+        return jsonify({"error": error}), 400
+    folder, error = _folder_param(body.get("folder"), "folder")
+    if error:
+        return jsonify({"error": error}), 400
+    if scope == "library" and not library:
+        return jsonify({"error": "Choose the library folder first"}), 400
+    if scope == "folder" and not folder:
+        return jsonify({"error": "Choose a folder first"}), 400
+    try:
+        result = search.run(q, scope, folder=folder, library=library, this_level=bool(body.get("this_level")),
+                            page=page, per_page=per_page, paths_only=bool(body.get("paths_only")))
+    except ExifToolError as exc:
+        return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+    return jsonify(result)
+
+
+@app.route("/api/query/folders")
+def api_query_folders():
+    """Folder names in the library containing ``prefix`` (suggestions for in:)."""
+    library, error = _folder_param(request.args.get("library"), "library")
+    if error or not library:
+        return jsonify({"error": error or "library is required"}), 400
+    names, source = search.folder_suggestions(library, request.args.get("prefix", ""))
+    return jsonify({"folders": names, "source": source})
 
 
 # ---------------------------------------------------------------------------

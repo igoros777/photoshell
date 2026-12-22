@@ -1,0 +1,215 @@
+"""Run a workspace search: the library catalog when it covers the scope,
+exiftool (into a temporary table with the catalog's columns) otherwise.
+The SQL comes from functions/query.py, so both engines match alike."""
+
+import os
+import sqlite3
+import threading
+from pathlib import Path
+
+import listing
+from exiftool_service import get_service
+from functions import query as Q
+from functions.constants import RAW_EXTENSIONS, VIDEO_EXTENSIONS, skip_folder
+
+MAX_PATHS = 20000
+_ROW_COLUMNS = "file_path, file_name, gps_latitude, caption, keywords"
+
+
+def _catalog(library):
+    """A read-only catalog connection with the query functions, or None."""
+    db = listing.catalog_path(library)
+    if not os.path.isfile(db):
+        return None
+    conn = sqlite3.connect(Path(db).as_uri() + "?mode=ro", uri=True, timeout=5)
+    Q.register_functions(conn)
+    return conn
+
+
+def _covers(conn, folder):
+    prefix = folder.rstrip("/") + "/"
+    row = conn.execute("SELECT 1 FROM photos WHERE substr(file_path, 1, ?) = ? LIMIT 1",
+                       (len(prefix), prefix)).fetchone()
+    return row is not None
+
+
+# ---------------------------------------------------------------------------
+# exiftool fallback
+# ---------------------------------------------------------------------------
+
+_cache = {}               # path -> (mtime_ns, size, record): unchanged files aren't re-read
+_cache_lock = threading.Lock()
+_CACHE_MAX = 100000
+_BASE_TAGS = [tag for tag, _kind in Q.COLUMNS.values() if tag]
+
+
+def _stat_key(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _read(paths, tags, cached):
+    """exiftool records by path for ``tags`` (base tags come from the cache when the file is unchanged)."""
+    out, todo = {}, []
+    for p in paths:
+        key = _stat_key(p)
+        hit = _cache.get(p) if cached else None
+        if hit and key and hit[:2] == key:
+            out[p] = hit[2]
+        else:
+            todo.append((p, key))
+    args = ["-fast2", "-n"] + ["-" + t for t in tags]
+    for i in range(0, len(todo), 400):
+        batch = todo[i:i + 400]
+        recs = {r.get("SourceFile", ""): r for r in get_service().json([p for p, _k in batch], args, timeout=120)}
+        for p, key in batch:
+            rec = recs.get(p, {})
+            out[p] = rec
+            if cached and key:
+                with _cache_lock:
+                    if len(_cache) >= _CACHE_MAX:
+                        _cache.clear()
+                    _cache[p] = (key[0], key[1], rec)
+    return out
+
+
+def _value(rec, tag):
+    v = rec.get(tag.split(":")[-1])
+    if isinstance(v, list):
+        v = ", ".join(str(x) for x in v)
+    return v
+
+
+def _exif_table(folder, this_level, q):
+    """In-memory ``photos`` table for the files in ``folder``; (conn, tag_columns, notes)."""
+    files = [i["path"] for i in listing.list_media(folder, not this_level, media="all")]
+    notes = []
+    usable = [p for p in files if "\n" not in p and "\r" not in p]
+    if len(usable) < len(files):
+        notes.append("%d file(s) with a line break in the name can't be searched" % (len(files) - len(usable)))
+    tag_columns = dict(Q.TAG_COLUMNS)
+    extra = []
+    for t in q["tags"]:
+        if Q.tag_column(t["tag"], tag_columns) is None and Q.valid_tag(t["tag"]):
+            col = "t%d" % len(extra)
+            tag_columns[t["tag"]] = col
+            extra.append((col, t["tag"]))
+    recs = _read(usable, _BASE_TAGS, cached=True)
+    extra_recs = _read(usable, [tag for _c, tag in extra], cached=False) if extra else {}
+
+    conn = sqlite3.connect(":memory:")
+    Q.register_functions(conn)
+    Q.create_table(conn, [c for c, _t in extra])
+    names = [c for c in Q.COLUMNS if c != "file_path"]
+    cols = ["file_path"] + names + [c for c, _t in extra]
+    rows = []
+    for p in usable:
+        rec = recs.get(p, {})
+        row = [p] + [_value(rec, Q.COLUMNS[c][0]) for c in names]
+        row[1 + names.index("file_name")] = os.path.basename(p)
+        row += [_value(extra_recs.get(p, {}), tag) for _c, tag in extra]
+        rows.append(row)
+    conn.executemany("INSERT INTO photos (%s) VALUES (%s)" % (", ".join(cols), ",".join("?" * len(cols))), rows)
+    return conn, tag_columns, notes
+
+
+# ---------------------------------------------------------------------------
+# Results
+# ---------------------------------------------------------------------------
+
+def _keywords(value):
+    return len([k for k in str(value or "").split(",") if k.strip()])
+
+
+def _item(row, root):
+    path, name, gps, caption, keywords = row
+    ext = os.path.splitext(name or path)[1].lower()
+    rel = os.path.relpath(os.path.dirname(path), root)
+    return {
+        "path": path, "name": name or os.path.basename(path), "ext": ext,
+        "folder": "" if rel == "." else rel,
+        "missing": not os.path.exists(path),
+        "badges": {"gps": gps is not None, "caption": bool(str(caption or "").strip()),
+                   "keywords": _keywords(keywords), "raw": ext in RAW_EXTENSIONS,
+                   "video": ext in VIDEO_EXTENSIONS},
+    }
+
+
+def run(q, scope, folder=None, library=None, this_level=False, page=1, per_page=120, paths_only=False):
+    """Search; returns the response body (see POST /api/query)."""
+    notes = []
+    conn = None
+    if scope == "library":
+        conn = _catalog(library)
+        if conn is None:
+            return {"items": [], "total": 0, "page": page, "per_page": per_page, "has_more": False,
+                    "engine": "none", "notes": ["library catalog not built"]}
+        engine, scope_dir, in_root, tag_columns = "catalog", library, library, Q.TAG_COLUMNS
+    else:
+        if library and listing_inside(folder, library):
+            conn = _catalog(library)
+            if conn is not None and not _covers(conn, folder):
+                conn.close()
+                conn = None
+        if conn is not None:
+            engine, scope_dir, in_root, tag_columns = "catalog", folder, library, Q.TAG_COLUMNS
+        else:
+            conn, tag_columns, notes = _exif_table(folder, this_level, q)
+            engine, scope_dir = "exiftool", folder
+            in_root = library if library and listing_inside(folder, library) else folder
+    try:
+        where, params, more = Q.compile_query(q, in_root=in_root, scope_dir=scope_dir,
+                                              this_level=this_level and scope != "library",
+                                              tag_columns=tag_columns)
+        notes += more
+        total = conn.execute("SELECT count(*) FROM photos WHERE %s" % where, params).fetchone()[0]
+        base = {"total": total, "engine": engine, "notes": notes}
+        if paths_only:
+            paths = [r[0] for r in conn.execute("SELECT file_path FROM photos WHERE %s ORDER BY %s LIMIT ?"
+                                                % (where, Q.ORDER_BY), params + [MAX_PATHS])]
+            base.update(paths=paths, missing=[p for p in paths if not os.path.exists(p)],
+                        truncated=total > len(paths))
+            return base
+        rows = conn.execute("SELECT %s FROM photos WHERE %s ORDER BY %s LIMIT ? OFFSET ?"
+                            % (_ROW_COLUMNS, where, Q.ORDER_BY),
+                            params + [per_page, (page - 1) * per_page]).fetchall()
+    except sqlite3.OperationalError as exc:
+        return {"items": [], "total": 0, "page": page, "per_page": per_page, "has_more": False,
+                "engine": "none", "notes": ["library catalog can't be searched (%s); update it" % exc]}
+    finally:
+        conn.close()
+    base.update(items=[_item(r, scope_dir) for r in rows], page=page, per_page=per_page,
+                has_more=page * per_page < total)
+    return base
+
+
+def listing_inside(path, folder):
+    real, root = os.path.realpath(path), os.path.realpath(folder)
+    return real == root or real.startswith(root + os.sep)
+
+
+def folder_suggestions(library, prefix, limit=50):
+    """Folder names below the library containing ``prefix`` (from the catalog, else the disk)."""
+    conn = _catalog(library)
+    if conn is not None:
+        try:
+            p = library.rstrip("/") + "/"
+            dirs = [r[0] for r in conn.execute(
+                "SELECT DISTINCT ps_dirname(file_path) FROM photos WHERE substr(file_path, 1, ?) = ?", (len(p), p))]
+        except sqlite3.Error:
+            dirs = None
+        finally:
+            conn.close()
+        if dirs is not None:
+            return Q.folder_names(dirs, library, prefix, limit), "catalog"
+    dirs = []
+    for root, subdirs, _files in os.walk(library):
+        names = set(subdirs)
+        subdirs[:] = [d for d in subdirs if not skip_folder(d, names)]
+        dirs.append(root)
+        if len(dirs) >= 5000:
+            break
+    return Q.folder_names(dirs, library, prefix, limit), "scan"

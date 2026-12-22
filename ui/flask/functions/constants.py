@@ -7,6 +7,25 @@ PHOTO_EXTENSIONS = {
     ".arw", ".orf", ".rw2", ".srw", ".raf", ".pef", ".x3f",
 }
 
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
+
+RAW_EXTENSIONS = {
+    ".dng", ".nef", ".cr2", ".cr3", ".arw", ".orf", ".rw2", ".srw", ".raf",
+    ".pef", ".x3f", ".iiq", ".3fr", ".rwl", ".raw", ".crw", ".mrw", ".dcr", ".mos",
+}
+
+
+def skip_folder(name, siblings):
+    """True for a subfolder that never holds the user's photos: hidden
+    folders (.photoshell and the like) and Blur's output (analyzed/ and
+    scenes/ inside a folder, selected/ next to an analyzed/)."""
+    if name.startswith("."):
+        return True
+    if name in ("analyzed", "scenes"):
+        return True
+    return name == "selected" and "analyzed" in siblings
+
+
 # Human-readable labels used in preflight messages.
 STEP_PREFLIGHT_LABELS = {
     "enable_photofolders":    "Create Project Folders",
