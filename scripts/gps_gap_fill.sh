@@ -40,12 +40,14 @@ configure() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)
-        echo "Usage: $(basename "$0") [-n|--dry-run] [FOLDER]"
+        echo "Usage: $(basename "$0") [-n|--dry-run] [--files-from LIST] [FOLDER]"
         echo "Copy GPS from the nearest-in-time photo (within 2 hours) to photos without GPS."
+        echo "With --files-from, only the listed photos are tagged; GPS can still come"
+        echo "from any photo in the folder."
         exit 0
         ;;
       -*)
-        if ps_take_common_flag "dry_run" "$@"; then
+        if ps_take_common_flag "dry_run files_from" "$@"; then
           shift "${PS_SHIFT}"
         else
           ps_die "Unknown option: $1"
@@ -59,6 +61,8 @@ configure() {
     esac
   done
   DRY_RUN="${PS_DRY_RUN}"
+  # A relative list path means relative to where the command was run
+  [[ -n "${PS_FILES_FROM}" ]] && PS_FILES_FROM="$(ps_abspath "${PS_FILES_FROM}")"
   if [[ -n "${dir}" ]]; then
     cd -- "${dir}" 2>/dev/null || ps_die "Folder not found: ${dir}"
   fi
@@ -200,6 +204,20 @@ build_donor_list() {
   echo -e "\nGPS donors available: ${DONOR_COUNT}"
 }
 
+# --files-from: the absolute paths of the photos that may be tagged
+declare -A LISTED=()
+read_listed_files() {
+  [[ -n "${PS_FILES_FROM}" ]] || return 0
+  local list_out path types
+  list_out="$(mktemp)"
+  types="$(IFS=,; echo "${PHOTO_EXTS[*]}")"
+  ps_discover_files "${list_out}" "." "${types}" 0 "${PS_FILES_FROM}"
+  while IFS= read -r path; do
+    LISTED["${path}"]=1
+  done < "${list_out}"
+  rm -f -- "${list_out}"
+}
+
 fill_missing_gps() {
   local tagged=0 skipped=0
 
@@ -208,8 +226,11 @@ fill_missing_gps() {
 
   for ((j=0; j<FILE_COUNT; j++)); do
     ps_progress "$((j + 1))" "${FILE_COUNT}" "${FNAMES[j]}"
-    # Skip files that already have GPS
+    # Skip files that already have GPS, and (with --files-from) unlisted ones
     [[ "${HAS_GPS[j]}" -eq 1 ]] && continue
+    if [[ -n "${PS_FILES_FROM}" && -z "${LISTED["${PWD}/${FNAMES[j]#./}"]:-}" ]]; then
+      continue
+    fi
     # Skip files without a date (can't compare time)
     if [[ -z "${EPOCHS[j]}" ]]; then
       echo "SKIP $(basename "${FNAMES[j]}"): no date metadata, cannot match"
@@ -299,8 +320,9 @@ configure "$@"
 find_photos
 extract_metadata
 print_report
-build_donor_list || exit 0
-GAP_FAILED=0
+read_listed_files
+build_donor_list || ps_exit_status
+GAP_FAILED="${PS_FAILED}"   # listed files that were missing
 fill_missing_gps
 if [[ ${GAP_FAILED} -gt 0 ]]; then
   exit 3

@@ -290,6 +290,9 @@ while IFS= read -r -d '' jpg; do
   echo "  source: $rel_source"
   echo "  candidates found: ${#candidates[@]} (picked: $(basename "$pick"))"
   echo "  rename: $base -> $new_name"
+  if [[ $DRY_RUN -eq 1 && "$jpg" != "$new_path" ]]; then
+    ps_renamed "$jpg" "$new_path"
+  fi
 
   if [[ $DRY_RUN -eq 0 ]]; then
 
@@ -316,6 +319,17 @@ while IFS= read -r -d '' jpg; do
     fi
     # Keep the export's permissions (a new file gets the default umask)
     chmod --reference="$jpg" "$tmp" 2>/dev/null || true
+    # Run from the UI: keep the export being replaced in the run's folder so
+    # undo can put it back exactly (a move on the same disk, no copy).
+    if [[ -n "${PHOTOSHELL_RUN_DIR:-}" ]]; then
+      keep="${PHOTOSHELL_RUN_DIR}/replaced/${jpg#"$TARGET_DIR"/}"
+      if ! mkdir -p -- "$(dirname -- "$keep")" || ! mv -f -- "$jpg" "$keep"; then
+        rm -f -- "$tmp"
+        echo "  ERROR: Could not keep a copy of $base for undo (export left unchanged)"
+        FAILED=$((FAILED + 1))
+        continue
+      fi
+    fi
     if ! mv -f -- "$tmp" "$jpg"; then
       rm -f -- "$tmp"
       echo "  ERROR: Failed to replace $base with the synced copy"
@@ -330,6 +344,7 @@ while IFS= read -r -d '' jpg; do
         # as /mnt/c): rename through a temporary name instead of adding _1.
         mv -f -- "$jpg" "${jpg}.ps_case.$$"
         mv -f -- "${jpg}.ps_case.$$" "$new_path"
+        ps_renamed "$jpg" "$new_path"
       else
         if [[ -e "$new_path" ]]; then
           echo "  WARN: $new_name already exists. Appending suffix."
@@ -338,6 +353,7 @@ while IFS= read -r -d '' jpg; do
           new_path="${dir}/${orig_stem}_$i.jpg"
         fi
         mv -f -- "$jpg" "$new_path"
+        ps_renamed "$jpg" "$new_path"
       fi
       jpg="$new_path"
     fi

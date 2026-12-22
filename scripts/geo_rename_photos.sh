@@ -128,6 +128,10 @@ parse_args() {
         exit 0
         ;;
       -*)
+        if ps_take_common_flag "files_from" "$@"; then
+          shift "${PS_SHIFT}"
+          continue
+        fi
         echo "Error: unknown argument '${1}'" >&2
         usage
         exit 1
@@ -142,6 +146,8 @@ parse_args() {
         ;;
     esac
   done
+  # A relative list path means relative to where the command was run
+  [[ -n "${PS_FILES_FROM}" ]] && PS_FILES_FROM="$(ps_abspath "${PS_FILES_FROM}")"
   if [[ -n "${TARGET_DIR}" ]]; then
     cd -- "${TARGET_DIR}" 2>/dev/null || { echo "Error: folder not found: ${TARGET_DIR}" >&2; exit 1; }
   fi
@@ -157,16 +163,39 @@ build_find_expr() {
 }
 
 find_photos() {
-  build_find_expr
-  mapfile -d '' -t PHOTO_FILES < <(
-    find . -mindepth 1 -maxdepth 1 -type f \( "${FIND_EXPR[@]}" \) -print0
-  )
+  if [[ -n "${PS_FILES_FROM}" ]]; then
+    find_listed_photos
+  else
+    build_find_expr
+    mapfile -d '' -t PHOTO_FILES < <(
+      find . -mindepth 1 -maxdepth 1 -type f \( "${FIND_EXPR[@]}" \) -print0
+    )
+  fi
 
   if [[ ${#PHOTO_FILES[@]} -eq 0 ]]; then
     echo "No supported photo files found in current directory."
-    exit 0
+    ps_exit_status
   fi
   echo "Found ${#PHOTO_FILES[@]} photo file(s)."
+}
+
+# --files-from: only the listed photos, which must be in this folder
+# (they are renamed within it). Missing or outside entries count as failed.
+find_listed_photos() {
+  local list_out path types
+  list_out="$(mktemp)"
+  types="$(IFS=,; echo "${PHOTO_EXTS[*]}")"
+  ps_discover_files "${list_out}" "." "${types}" 0 "${PS_FILES_FROM}"
+  PHOTO_FILES=()
+  while IFS= read -r path; do
+    if [[ "$(dirname -- "${path}")" -ef "${PWD}" ]]; then
+      PHOTO_FILES+=("./${path##*/}")
+    else
+      ps_warn "listed file is not in this folder: ${path}"
+      ps_fail
+    fi
+  done < "${list_out}"
+  rm -f -- "${list_out}"
 }
 
 sanitize_location() {
@@ -318,6 +347,7 @@ process_photo() {
 
   if [[ ${DRY_RUN} -eq 1 ]]; then
     echo "PLAN ${file} -> ${final_target}"
+    ps_renamed "${file}" "${final_target}"
     ((PLANNED+=1))
     return
   fi
@@ -331,6 +361,7 @@ process_photo() {
   fi
 
   mv -- "${file}" "${final_target}"
+  ps_renamed "${file}" "${final_target}"
   echo "DONE ${file} -> ${final_target}"
   ((RENAMED+=1))
 }
@@ -350,7 +381,7 @@ find_photos
 PLANNED=0
 RENAMED=0
 SKIPPED=0
-FAILED=0
+FAILED="${PS_FAILED}"   # listed files that were missing
 
 if [[ ${DRY_RUN} -eq 1 ]]; then
   echo "[DRY-RUN mode: no files will be changed]"
