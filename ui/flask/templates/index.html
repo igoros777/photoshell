@@ -374,11 +374,6 @@
                         title="Check folder, steps, and ordering before running">
                     <i class="bi bi-clipboard-check"></i> Validate
                 </button>
-                <!-- Undo hidden until per-run snapshots land (review 5.1) -->
-                <button type="button" class="btn btn-secondary-ps d-none" id="btn-undo"
-                        title="Restore metadata from exiftool backup files">
-                    <i class="bi bi-arrow-counterclockwise"></i> Undo
-                </button>
                 <button type="button" class="btn btn-secondary-ps" id="btn-reset"
                         title="Reset all settings to defaults">
                     <i class="bi bi-arrow-repeat"></i> Reset
@@ -1271,6 +1266,21 @@
 
         <!-- Log panel -->
         <pre class="log-panel" id="log-panel"></pre>
+
+        <!-- Runs panel: this folder's run history, what each run changed, undo -->
+        <section class="runs-panel" id="runs-panel" aria-labelledby="runs-panel-title">
+            <button type="button" class="runs-panel-header" id="runs-panel-toggle"
+                    aria-expanded="false" aria-controls="runs-panel-body">
+                <i class="bi bi-clock-history"></i>
+                <span id="runs-panel-title">Runs</span>
+                <span class="runs-count" id="runs-count"></span>
+                <i class="bi bi-chevron-down runs-chevron" aria-hidden="true"></i>
+            </button>
+            <div class="runs-panel-body" id="runs-panel-body" hidden>
+                <p class="runs-empty" id="runs-empty">Choose a folder to see its runs.</p>
+                <ul class="runs-list" id="runs-list"></ul>
+            </div>
+        </section>
 
         <!-- ================================================================== -->
         <!-- Standalone Search EXIF / IPTC                                       -->

@@ -1,4 +1,4 @@
-"""Frontend: offline assets, stable cache busting, working map tiles, hidden Undo."""
+"""Frontend: offline assets, stable cache busting, working map tiles, Runs panel."""
 
 import re
 
@@ -53,11 +53,15 @@ def test_map_uses_configured_tiles(client):
     assert "PS_CONFIG.tileUrl" in app_js
 
 
-def test_undo_hidden(client):
-    tag = re.search(r'<button[^>]*id="btn-undo"[^>]*>', _index(client)).group(0)
-    assert "d-none" in tag
+def test_runs_panel_replaces_old_undo(client):
+    html = _index(client)
+    assert 'id="runs-panel"' in html and 'id="runs-list"' in html
+    assert 'id="btn-undo"' not in html
     app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
-    assert "/api/undo/check" not in app_js
+    for needed in ("/api/runs", "live_job_id", "needs_confirm", "no_undo", "/undo"):
+        assert needed in app_js, needed
+    assert '"/api/undo"' not in app_js and "/api/undo/check" not in app_js
+    assert "checkUndoAvailable" not in app_js
 
 
 def test_help_text_no_longer_claims_order_shown():

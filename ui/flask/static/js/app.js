@@ -1001,7 +1001,7 @@ document.addEventListener("DOMContentLoaded", function() {
                         fetchPhotoThumbs(resolvedPath, 1);
                         resetMapState();
                         checkBlurResultsAvailable(resolvedPath);
-                        checkUndoAvailable(resolvedPath);
+                        refreshRuns();
                     }
                 }
             })
@@ -1290,49 +1290,355 @@ document.addEventListener("DOMContentLoaded", function() {
     // Load presets on page load
     fetchPresets();
 
-    // ---- Undo / Revert ----
+    // ---- Toasts (DESIGN.md: bottom-right, max 3, auto-dismiss) ----
 
-    var btnUndo = document.getElementById("btn-undo");
-
-    // Undo stays hidden until per-run snapshots land (review 5.1): the
-    // metadata scripts write with -overwrite_original, so there are no fresh
-    // exiftool backups, and restoring stale ones would discard newer edits.
-    function checkUndoAvailable(resolvedPath) {
-        btnUndo.classList.add("d-none");
+    function showToast(message, kind, action) {
+        var stack = document.getElementById("ps-toast-stack");
+        if (!stack) {
+            stack = document.createElement("div");
+            stack.id = "ps-toast-stack";
+            stack.className = "ps-toast-stack";
+            stack.setAttribute("role", "status");
+            stack.setAttribute("aria-live", "polite");
+            document.body.appendChild(stack);
+        }
+        var toast = document.createElement("div");
+        toast.className = "ps-toast ps-toast-" + (kind || "info");
+        var text = document.createElement("span");
+        text.textContent = message;
+        toast.appendChild(text);
+        if (action) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "ps-toast-action";
+            btn.textContent = action.label;
+            btn.addEventListener("click", function() {
+                action.onClick();
+                toast.remove();
+            });
+            toast.appendChild(btn);
+        }
+        stack.appendChild(toast);
+        while (stack.children.length > 3) stack.removeChild(stack.firstChild);
+        setTimeout(function() { toast.remove(); }, action ? 8000 : 4000);
     }
 
-    btnUndo.addEventListener("click", function() {
-        var path = lastResolvedPath;
-        if (!path) return;
-        if (!confirm("Restore metadata from backup files in this folder?\nThis will undo the last exiftool changes.")) return;
-
-        btnUndo.disabled = true;
-        btnUndo.innerHTML = '<i class="bi bi-hourglass-split"></i> Restoring...';
-
-        fetch("/api/undo", {
+    function postJson(url, body) {
+        return fetch(url, {
             method: "POST",
             headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({path: path})
-        })
-        .then(function(res) { return res.json(); })
-        .then(function(data) {
-            btnUndo.disabled = false;
-            btnUndo.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i> Undo';
-            if (data.ok) {
-                alert("Restored " + data.files_restored + " file(s) from backup.");
-                btnUndo.style.display = "none";
-                // Refresh metadata stats
-                if (lastResolvedPath) fetchFolderMetaStats(lastResolvedPath);
-            } else {
-                alert(data.error || "Undo failed");
-            }
-        })
-        .catch(function() {
-            btnUndo.disabled = false;
-            btnUndo.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i> Undo';
-            alert("Undo request failed");
+            body: JSON.stringify(body),
+        }).then(function(res) {
+            return res.json().then(function(data) { return {status: res.status, body: data}; },
+                                   function() { return {status: res.status, body: {}}; });
         });
-    });
+    }
+
+    // ---- Runs panel: this folder's run history, changes and undo (/api/runs) ----
+
+    var runsPanel = document.getElementById("runs-panel");
+    var runsToggle = document.getElementById("runs-panel-toggle");
+    var runsBody = document.getElementById("runs-panel-body");
+    var runsList = document.getElementById("runs-list");
+    var runsEmpty = document.getElementById("runs-empty");
+    var runsCount = document.getElementById("runs-count");
+    var runsTimer = null;
+    var lastRunsJson = "";
+    var openRunDetails = {};      // run id -> "log" | "changes"
+    var highlightJobId = null;
+
+    function setRunsOpen(open) {
+        runsBody.hidden = !open;
+        runsToggle.setAttribute("aria-expanded", open ? "true" : "false");
+        runsPanel.classList.toggle("open", open);
+        if (open && !runsTimer) runsTimer = setInterval(refreshRuns, 5000);
+        if (!open && runsTimer) { clearInterval(runsTimer); runsTimer = null; }
+        if (open) refreshRuns();
+    }
+    runsToggle.addEventListener("click", function() { setRunsOpen(runsBody.hidden); });
+
+    function runStatus(run) {
+        if (run.undone_by) return ["Undone", "undone"];
+        if (run.redone_by) return ["Redone", "undone"];
+        if (run.status === "running") return ["Running", "running"];
+        if (run.status === "done") return run.warnings ? ["Done with warnings", "warn"] : ["Done", "done"];
+        if (run.status === "failed") return ["Failed", "failed"];
+        if (run.status === "interrupted") return ["Interrupted", "muted"];
+        if (run.status === "cancelled") return ["Cancelled", "muted"];
+        return [run.status || "?", "muted"];
+    }
+
+    function relativeTime(epochSeconds) {
+        if (!epochSeconds) return "";
+        var secs = Math.max(0, Date.now() / 1000 - epochSeconds);
+        if (secs < 60) return "just now";
+        if (secs < 3600) return Math.round(secs / 60) + " min ago";
+        if (secs < 86400) return Math.round(secs / 3600) + " h ago";
+        if (secs < 7 * 86400) return Math.round(secs / 86400) + " days ago";
+        return new Date(epochSeconds * 1000).toLocaleDateString();
+    }
+
+    function runSummary(run) {
+        var c = run.counts || {};
+        var parts = [(c.changed || 0) + " changed"];
+        if (c.renamed) parts.push(c.renamed + " renamed");
+        if (c.skipped) parts.push(c.skipped + " skipped");
+        if (run.recovering) parts.push("working out what changed\u2026");
+        return parts.join(" \u00b7 ");
+    }
+
+    function runCanUndo(run) {
+        if (run.status === "running" || run.live_job_id || run.undone_by || run.recovering) return false;
+        var c = run.counts || {};
+        return run.kind === "project" ? !!(c.changed || c.renamed) : !!run.has_changes;
+    }
+
+    function baseName(path) {
+        var parts = String(path || "").split("/");
+        return parts[parts.length - 1];
+    }
+
+    function refreshRuns() {
+        var folder = lastResolvedPath;
+        if (!folder) { renderRuns([]); return; }
+        fetch("/api/runs?dir=" + encodeURIComponent(folder))
+            .then(function(res) { return res.json(); })
+            .then(function(data) {
+                if (folder !== lastResolvedPath) return;
+                var list = data.runs || [];
+                var json = JSON.stringify(list);
+                if (json !== lastRunsJson) {
+                    lastRunsJson = json;
+                    renderRuns(list);
+                }
+                reattachToLiveRun(list);
+            })
+            .catch(function() { /* transient */ });
+    }
+
+    function renderRuns(list) {
+        runsList.textContent = "";
+        runsEmpty.hidden = list.length > 0;
+        runsEmpty.textContent = lastResolvedPath
+            ? "No runs in this folder yet. Runs that change photos can be undone here."
+            : "Choose a folder to see its runs.";
+        runsCount.textContent = list.length ? String(list.length) : "";
+        list.forEach(function(run) { runsList.appendChild(renderRunRow(run)); });
+    }
+
+    function runButton(label, icon, onClick) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary-ps run-action";
+        btn.innerHTML = '<i class="bi ' + icon + '"></i> ';
+        btn.appendChild(document.createTextNode(label));
+        btn.addEventListener("click", onClick);
+        return btn;
+    }
+
+    function renderRunRow(run) {
+        var li = document.createElement("li");
+        li.className = "run-row";
+        li.dataset.runId = run.id;
+        if (run.live_job_id) li.dataset.jobId = run.live_job_id;
+        if (highlightJobId && run.live_job_id === highlightJobId) li.classList.add("run-row-highlight");
+
+        var main = document.createElement("div");
+        main.className = "run-row-main";
+        var status = runStatus(run);
+        var badge = document.createElement("span");
+        badge.className = "run-status run-status-" + status[1];
+        badge.textContent = status[0];
+        main.appendChild(badge);
+
+        var text = document.createElement("div");
+        text.className = "run-row-text";
+        var title = document.createElement("div");
+        title.className = "run-row-title";
+        var steps = (run.steps || []).join(", ");
+        if (run.kind === "undo") steps = "Undo";
+        if (run.kind === "project") steps = "Project: " + steps;
+        title.textContent = steps;
+        if (run.folder && run.folder !== lastResolvedPath) {
+            var where = document.createElement("span");
+            where.className = "run-row-folder";
+            where.textContent = baseName(run.folder);
+            title.appendChild(where);
+        }
+        var meta = document.createElement("div");
+        meta.className = "run-row-meta";
+        meta.textContent = relativeTime(run.created_at) + " \u00b7 " + runSummary(run);
+        meta.title = new Date((run.created_at || 0) * 1000).toLocaleString() + " \u00b7 run " + run.id;
+        text.appendChild(title);
+        text.appendChild(meta);
+        main.appendChild(text);
+
+        var detail = document.createElement("div");
+        detail.className = "run-row-detail";
+        detail.hidden = true;
+
+        var actions = document.createElement("div");
+        actions.className = "run-row-actions";
+        actions.appendChild(runButton("Log", "bi-terminal", function() { toggleRunDetail(run, detail, "log"); }));
+        if (run.has_changes) {
+            actions.appendChild(runButton("Changes", "bi-list-check",
+                function() { toggleRunDetail(run, detail, "changes"); }));
+        }
+        if (runCanUndo(run)) {
+            actions.appendChild(runButton("Undo", "bi-arrow-counterclockwise", function() { undoRun(run); }));
+        }
+        if (run.status !== "running" && !run.live_job_id) {
+            actions.appendChild(runButton("Delete", "bi-trash", function() { deleteRun(run); }));
+        }
+        main.appendChild(actions);
+        li.appendChild(main);
+        li.appendChild(detail);
+        if (openRunDetails[run.id]) toggleRunDetail(run, detail, openRunDetails[run.id], true);
+        return li;
+    }
+
+    function toggleRunDetail(run, detail, kind, reopen) {
+        if (!reopen && !detail.hidden && detail.dataset.kind === kind) {
+            detail.hidden = true;
+            delete openRunDetails[run.id];
+            return;
+        }
+        openRunDetails[run.id] = kind;
+        detail.dataset.kind = kind;
+        detail.hidden = false;
+        detail.textContent = "Loading\u2026";
+        var dir = encodeURIComponent(run.folder || lastResolvedPath);
+        if (kind === "log") {
+            fetch("/api/runs/" + run.id + "?log=1&dir=" + dir)
+                .then(function(res) { return res.json(); })
+                .then(function(data) {
+                    var pre = document.createElement("pre");
+                    pre.className = "run-log";
+                    pre.textContent = (data.log || []).join("\n") || "(no log)";
+                    detail.textContent = "";
+                    detail.appendChild(pre);
+                });
+        } else {
+            detail.textContent = "";
+            loadRunChanges(run, detail, 0);
+        }
+    }
+
+    // Bookkeeping fields exiftool maintains itself: undo handles them, the table hides them
+    var HOUSEKEEPING_TAGS = /(:EnvelopeRecordVersion|:ApplicationRecordVersion|:XMPToolkit|:ExifVersion)$/;
+
+    function formatValue(value) {
+        if (value === null || value === undefined) return "\u2014";
+        if (Array.isArray(value)) return value.join(", ");
+        if (typeof value === "object") return JSON.stringify(value);
+        return String(value);
+    }
+
+    function loadRunChanges(run, detail, offset) {
+        var dir = encodeURIComponent(run.folder || lastResolvedPath);
+        fetch("/api/runs/" + run.id + "/changes?limit=200&offset=" + offset + "&dir=" + dir)
+            .then(function(res) { return res.json(); })
+            .then(function(data) {
+                var table = detail.querySelector("table.run-changes");
+                if (!table) {
+                    table = document.createElement("table");
+                    table.className = "run-changes";
+                    var head = table.createTHead().insertRow();
+                    ["Photo", "Field", "Before", "After"].forEach(function(h) {
+                        var th = document.createElement("th");
+                        th.textContent = h;
+                        head.appendChild(th);
+                    });
+                    table.createTBody();
+                    detail.appendChild(table);
+                }
+                var body = table.tBodies[0];
+                function addRow(photo, field, before, after) {
+                    var tr = body.insertRow();
+                    [photo, field, before, after].forEach(function(v, i) {
+                        var td = tr.insertCell();
+                        td.textContent = v;
+                        if (i >= 2 && v === "\u2014") td.className = "run-changes-empty";
+                    });
+                }
+                (data.items || []).forEach(function(item) {
+                    var name = baseName(item.path);
+                    if (item.new_path) addRow(name, "File name", name, baseName(item.new_path));
+                    if (item.kept) addRow(name, "Whole file", "as exported", "replaced by Sync (kept for undo)");
+                    Object.keys(item.tags || {}).forEach(function(tag) {
+                        if (HOUSEKEEPING_TAGS.test(tag)) return;
+                        addRow(name, tag, formatValue(item.tags[tag][0]), formatValue(item.tags[tag][1]));
+                    });
+                });
+                var more = detail.querySelector(".run-changes-more");
+                if (more) more.remove();
+                var shown = offset + (data.items || []).length;
+                if (shown < data.total) {
+                    var btn = runButton("Show more (" + (data.total - shown) + " more photos)", "bi-chevron-down",
+                        function() { loadRunChanges(run, detail, shown); });
+                    btn.classList.add("run-changes-more");
+                    detail.appendChild(btn);
+                }
+            });
+    }
+
+    function undoRun(run) {
+        var c = run.counts || {};
+        var msg = "Undo this run?\n\n" + (run.steps || []).join(", ") + "\n" +
+            (c.changed || 0) + " photo(s) changed, " + (c.renamed || 0) + " renamed.\n\n" +
+            "Anything edited since the run is left as it is and listed in the log.";
+        if (!confirm(msg)) return;
+        postJson("/api/runs/" + run.id + "/undo", {dir: run.folder || lastResolvedPath})
+            .then(function(r) {
+                if (r.status === 202) {
+                    attachToJob(r.body.job_id, ["Undo"], "Undoing run " + run.id + "...\n");
+                    refreshRuns();
+                } else if (r.body && r.body.busy) {
+                    showBusyToast(r.body);
+                } else {
+                    showToast((r.body && r.body.error) || "Undo failed", "danger");
+                }
+            })
+            .catch(function() { showToast("Undo request failed", "danger"); });
+    }
+
+    function deleteRun(run) {
+        if (!confirm("Delete this run's record? It can't be undone after that.")) return;
+        fetch("/api/runs/" + run.id + "?dir=" + encodeURIComponent(run.folder || lastResolvedPath),
+              {method: "DELETE"})
+            .then(function(res) { return res.json(); })
+            .then(function(data) {
+                if (data.error) showToast(data.error, "danger");
+                delete openRunDetails[run.id];
+                refreshRuns();
+            });
+    }
+
+    function showBusyToast(body) {
+        showToast(body.error || "A run is already working on this folder", "warning", {
+            label: "Show",
+            onClick: function() {
+                highlightJobId = body.busy && body.busy.job_id;
+                lastRunsJson = "";
+                setRunsOpen(true);
+                runsPanel.scrollIntoView({behavior: "smooth", block: "center"});
+            },
+        });
+    }
+
+    // A run still working (e.g. after a page reload): follow it in the log and strip
+    function reattachToLiveRun(list) {
+        if (currentJobId) return;
+        for (var i = 0; i < list.length; i++) {
+            var run = list[i];
+            if (run.live_job_id && (!run.folder || run.folder === lastResolvedPath || run.kind === "project")) {
+                setRunsOpen(true);
+                attachToJob(run.live_job_id, run.kind === "undo" ? ["Undo"] : (run.steps || []),
+                            "Reattached to run " + run.id + "\n");
+                return;
+            }
+        }
+    }
 
     // ---- Metadata Replace field discovery ----
 
@@ -3291,18 +3597,25 @@ document.addEventListener("DOMContentLoaded", function() {
             appendLogLines("Project mode: " + detectedSubfolders.length + " subfolders\n");
         }
 
-        fetch("/api/run", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify(data),
-        })
-        .then(function(res) { return res.json(); })
-        .then(function(body) {
+        postJson("/api/run", data)
+        .then(function(r) {
+            var body = r.body || {};
+            if (r.status === 409 && body.needs_confirm) {
+                btnRun.disabled = false;
+                btnCancel.style.display = "none";
+                if (confirm("This folder can't store undo information (it may be read-only).\n\n" +
+                            "Run anyway, without undo?")) {
+                    data.no_undo = true;
+                    startPipeline(data);
+                }
+                return;
+            }
             if (body.error) {
                 logPanel.innerHTML = "";
                 appendLogLines("Error: " + body.error + "\n");
                 btnRun.disabled = false;
                 btnCancel.style.display = "none";
+                if (r.status === 409 && body.busy) showBusyToast(body);
                 return;
             }
             currentJobId = body.job_id;
@@ -3313,6 +3626,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 updatePipelineStrip(pipelineStepLabels, 0, "running");
             }
             startPolling();
+            setRunsOpen(true);
         })
         .catch(function(err) {
             logPanel.innerHTML = "";
@@ -3320,6 +3634,26 @@ document.addEventListener("DOMContentLoaded", function() {
             btnRun.disabled = false;
             btnCancel.style.display = "none";
         });
+    }
+
+    // Follow a job that is already running (an undo, or a run found after a reload)
+    function attachToJob(jobId, labels, header) {
+        if (pollTimer) clearInterval(pollTimer);
+        btnRun.disabled = true;
+        btnCancel.style.display = "inline-flex";
+        logPanel.classList.add("active");
+        progressBar.classList.add("active");
+        logOffset = 0;
+        logLineCount = 0;
+        logAutoScroll = true;
+        logPanel.innerHTML = "";
+        if (header) appendLogLines(header);
+        currentJobId = jobId;
+        pipelineStepLabels = labels || [];
+        renderStepBadges(pipelineStepLabels);
+        if (pipelineStepLabels.length > 0) updatePipelineStrip(pipelineStepLabels, 0, "running");
+        startPolling();
+        setRunsOpen(true);
     }
 
     // ---- Cancel ----
@@ -3365,11 +3699,14 @@ document.addEventListener("DOMContentLoaded", function() {
                         // Steps with per-file failures get the attention tone, not the chime
                         if (data.status === "done" && !data.warnings) playSuccessSound();
                         else playErrorSound();
-                        // Re-check blur/undo/compliance availability after pipeline completes
+                        // Refresh what the run may have changed: blur results,
+                        // compliance, metadata, the grid, and the run history
                         if (lastResolvedPath) {
                             checkBlurResultsAvailable(lastResolvedPath);
-                            checkUndoAvailable(lastResolvedPath);
                             fetchStockComplianceResults(lastResolvedPath);
+                            fetchFolderMetaStats(lastResolvedPath);
+                            fetchPhotoThumbs(lastResolvedPath, 1);
+                            refreshRuns();
                         }
                     }
                 })
