@@ -3334,13 +3334,14 @@ document.addEventListener("DOMContentLoaded", function() {
     function startPolling() {
         pollTimer = setInterval(function() {
             if (!currentJobId) return;
-            fetch("/api/log/" + currentJobId + "?offset=" + logOffset)
+            fetch("/api/log/" + currentJobId + "?since=" + logOffset)
                 .then(function(res) { return res.json(); })
                 .then(function(data) {
-                    if (data.log) {
-                        appendLogLines(data.log);
-                        logOffset = data.offset;
+                    // logOffset counts log lines already shown (the server's "next")
+                    if (data.lines && data.lines.length) {
+                        appendLogLines(data.lines.join("\n") + "\n");
                     }
+                    if (typeof data.next === "number") logOffset = data.next;
 
                     // Update step badges with status info
                     updateStepBadges({
@@ -3598,15 +3599,20 @@ document.addEventListener("DOMContentLoaded", function() {
                     searchLog.textContent = data.log;
                     searchLog.scrollTop = searchLog.scrollHeight;
                     if (data.status !== "running") {
+                        var finishedSearchId = searchJobId;
                         clearInterval(searchPollTimer);
                         clearInterval(_textSearchTimer);
                         btnSearch.disabled = false;
                         btnSearch.innerHTML = '<i class="bi bi-search"></i> Search';
                         btnSearchCancel.style.display = "none";
                         searchJobId = null;
-                        // Parse matched files from the log and fetch thumbnails
+                        // Parse matched files from the whole log (status only carries
+                        // the last lines) and fetch thumbnails
                         if (data.status === "done") {
-                            renderSearchResults(data.log);
+                            fetch("/api/log/" + finishedSearchId + "?since=0")
+                                .then(function(res) { return res.json(); })
+                                .then(function(full) { renderSearchResults((full.lines || []).join("\n")); })
+                                .catch(function() { renderSearchResults(data.log); });
                         }
                     }
                 })

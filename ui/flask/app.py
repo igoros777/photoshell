@@ -34,6 +34,7 @@ from functions.constants import (
 )
 from functions.catalog import catalog_exists, catalog_stats, catalog_search, catalog_discover, catalog_remove, catalog_lookup_files, catalog_text_metadata, get_catalog_path
 from functions.structured_search import count_photo_files, discover_fields, is_valid_field_name, structured_search
+from jobs import FolderBusy, JobManager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -125,9 +126,9 @@ PHOTOSHELL_DIR = str(REPO_ROOT / ".photoshell")
 
 _PRESET_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
-# In-memory job store: job_id -> {status, log, current_step, steps, pid, created_at}
-jobs = {}
-jobs_lock = threading.Lock()
+# Background jobs (pipelines, backups, searches, catalog builds): status,
+# line-based logs and per-folder locks. See jobs.py.
+job_manager = JobManager()
 
 # Exit code shared with the scripts: the step finished, but some files failed.
 PARTIAL_FAILURE_EXIT = 3
@@ -141,15 +142,20 @@ _JOB_TTL_SECONDS = 3600  # 1 hour
 
 
 def _cleanup_stale_jobs():
-    now = time.time()
-    with jobs_lock:
-        stale = [jid for jid, job in jobs.items()
-                 if job.get("status") in ("done", "failed", "cancelled")
-                 and now - job.get("created_at", now) > _JOB_TTL_SECONDS]
-        for jid in stale:
-            del jobs[jid]
-        if stale:
-            logger.info("Cleaned up %d stale jobs", len(stale))
+    stale = job_manager.cleanup_stale(_JOB_TTL_SECONDS)
+    if stale:
+        logger.info("Cleaned up %d stale jobs", len(stale))
+
+
+def _busy_response(busy):
+    """HTTP 409 for a job that couldn't take its folder lock."""
+    if busy.kind == "backup":
+        message = "A backup of this folder is running"
+    else:
+        message = "A run is already working on this folder"
+    return jsonify({"error": message, "busy": {
+        "job_id": busy.job_id, "kind": busy.kind, "folder": busy.folder,
+        "started_at": busy.started_at}}), 409
 
 
 def _kill_group(pid, sig):
@@ -173,7 +179,7 @@ def _parse_progress(line):
         return None
     try:
         data = json.loads(line[len(_PROGRESS_PREFIX):])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
@@ -184,9 +190,7 @@ def _parse_progress(line):
 
 
 def _cancel_requested(job_id):
-    with jobs_lock:
-        job = jobs.get(job_id)
-        return bool(job and (job.get("cancel_requested") or job.get("status") == "cancelled"))
+    return job_manager.cancel_requested(job_id)
 
 
 # ---------------------------------------------------------------------------
@@ -200,15 +204,12 @@ def _run_step(job_id, step_index, cmd, cwd):
     cancelled or when the step prints nothing for STEP_IDLE_TIMEOUT_SECONDS
     (SIGTERM, then SIGKILL after a grace period).
     """
-    with jobs_lock:
-        job = jobs[job_id]
+    with job_manager.edit(job_id) as job:
         job["current_step"] = step_index
-        label = job["steps"][step_index]
-        job["log"] += "\n" + "=" * 60 + "\n"
-        job["log"] += "[Step %d] %s\n" % (step_index + 1, label)
-        job["log"] += "=" * 60 + "\n"
-        job["log"] += "$ %s\n\n" % " ".join(cmd)
         job["progress"] = None
+        label = job["steps"][step_index]
+    job_manager.append(job_id, "\n" + "=" * 60 + "\n" + "[Step %d] %s\n" % (step_index + 1, label)
+                       + "=" * 60 + "\n" + "$ %s\n\n" % " ".join(cmd))
 
     start_time = time.time()
     state = {"last_output": start_time, "stopped": None, "stopped_at": 0.0, "closed": False}
@@ -229,8 +230,7 @@ def _run_step(job_id, step_index, cmd, cwd):
             # (exiftool, curl, tar workers), not just the bash shim.
             start_new_session=True,
         )
-        with jobs_lock:
-            jobs[job_id]["pid"] = proc.pid
+        job_manager.update(job_id, pid=proc.pid)
 
         finished = threading.Event()
 
@@ -256,12 +256,11 @@ def _run_step(job_id, step_index, cmd, cwd):
                     break
                 state["last_output"] = time.time()
                 progress = _parse_progress(line)
-                with jobs_lock:
-                    if progress is not None:
-                        progress["step"] = step_index
-                        jobs[job_id]["progress"] = progress
-                    else:
-                        jobs[job_id]["log"] += line
+                if progress is not None:
+                    progress["step"] = step_index
+                    job_manager.update(job_id, progress=progress)
+                else:
+                    job_manager.append(job_id, line)
 
         watchdog = threading.Thread(target=_watchdog, daemon=True)
         reader = threading.Thread(target=_reader, daemon=True)
@@ -278,47 +277,42 @@ def _run_step(job_id, step_index, cmd, cwd):
             finished.set()
 
         if state["stopped"] == "timeout":
-            with jobs_lock:
-                jobs[job_id]["log"] += ("\n[TIMEOUT] Step printed nothing for %d seconds and was stopped\n"
-                                        % STEP_IDLE_TIMEOUT_SECONDS)
+            job_manager.append(job_id, "\n[TIMEOUT] Step printed nothing for %d seconds and was stopped\n"
+                               % STEP_IDLE_TIMEOUT_SECONDS)
             if rc == 0:
                 rc = -signal.SIGTERM
     except Exception as exc:
         rc = -1
-        with jobs_lock:
-            jobs[job_id]["log"] += "\n[ERROR] %s\n" % str(exc)
+        job_manager.append(job_id, "\n[ERROR] %s\n" % str(exc))
         logger.error("Step %d failed: %s", step_index, exc)
 
     elapsed = time.time() - start_time
-    with jobs_lock:
-        jobs[job_id]["log"] += "\n[Exit code: %d] (%.1fs)\n" % (rc, elapsed)
-        jobs[job_id]["pid"] = None
+    job_manager.append(job_id, "\n[Exit code: %d] (%.1fs)\n" % (rc, elapsed))
+    job_manager.update(job_id, pid=None)
 
     return rc
 
 
 def _note_partial_failure(job_id, label, step_index):
-    with jobs_lock:
-        job = jobs[job_id]
+    with job_manager.edit(job_id) as job:
         job["warnings"] = job.get("warnings", 0) + 1
         steps = job.setdefault("warning_steps", [])
         if step_index not in steps:
             steps.append(step_index)
-        job["log"] += "\n[WARN] %s finished with per-file failures (see above)\n" % label
+    job_manager.append(job_id, "\n[WARN] %s finished with per-file failures (see above)\n" % label)
 
 
 def _finish_job(job_id, ok_message):
     """Mark a job done unless it was cancelled; mention warnings if any."""
-    with jobs_lock:
-        job = jobs[job_id]
+    with job_manager.edit(job_id) as job:
         if job["status"] == "cancelled":
             return
         job["status"] = "done"
         warnings = job.get("warnings", 0)
         if warnings:
-            job["log"] += "\n*** Completed with warnings in %d step(s) ***\n" % warnings
+            job_manager.append(job_id, "\n*** Completed with warnings in %d step(s) ***\n" % warnings)
         else:
-            job["log"] += "\n*** %s ***\n" % ok_message
+            job_manager.append(job_id, "\n*** %s ***\n" % ok_message)
 
 
 def _run_pipeline(job_id, steps, cwd):
@@ -333,9 +327,8 @@ def _run_pipeline(job_id, steps, cwd):
             _note_partial_failure(job_id, step["label"], i)
             continue
         if rc != 0:
-            with jobs_lock:
-                jobs[job_id]["status"] = "failed"
-                jobs[job_id]["log"] += "\n*** Pipeline stopped due to error ***\n"
+            job_manager.update(job_id, status="failed")
+            job_manager.append(job_id, "\n*** Pipeline stopped due to error ***\n")
             logger.info("Job %s failed at step %d", job_id, i)
             return
 
@@ -355,52 +348,48 @@ def _run_project_pipeline(job_id, data, folders):
         if _cancel_requested(job_id):
             return
         folder_name = os.path.basename(folder)
-        with jobs_lock:
-            job = jobs[job_id]
+        with job_manager.edit(job_id) as job:
             job["current_folder"] = fi
-            job["log"] += "\n" + "#" * 60 + "\n"
-            job["log"] += "# Folder %d/%d: %s\n" % (fi + 1, total, folder_name)
-            job["log"] += "#" * 60 + "\n"
             job["folders"][fi]["status"] = "running"
+        job_manager.append(job_id, "\n" + "#" * 60 + "\n" + "# Folder %d/%d: %s\n" % (fi + 1, total, folder_name)
+                           + "#" * 60 + "\n")
 
         # Build pipeline for this folder
         folder_data = dict(data)
         folder_data["photo_dir"] = folder
         steps = build_pipeline(folder_data)
         if not steps:
-            with jobs_lock:
-                jobs[job_id]["log"] += "\n*** No steps to run for %s ***\n" % folder_name
-                jobs[job_id]["folders"][fi]["status"] = "skipped"
+            job_manager.append(job_id, "\n*** No steps to run for %s ***\n" % folder_name)
+            with job_manager.edit(job_id) as job:
+                job["folders"][fi]["status"] = "skipped"
             continue
 
         folder_failed = False
         for i, step in enumerate(steps):
-            with jobs_lock:
-                jobs[job_id]["current_step"] = i
+            job_manager.update(job_id, current_step=i)
             rc = _run_step(job_id, i, step["cmd"], folder)
             if _cancel_requested(job_id):
-                with jobs_lock:
-                    jobs[job_id]["folders"][fi]["status"] = "cancelled"
+                with job_manager.edit(job_id) as job:
+                    job["folders"][fi]["status"] = "cancelled"
                 return
             if rc == PARTIAL_FAILURE_EXIT:
                 _note_partial_failure(job_id, "%s (%s)" % (step["label"], folder_name), i)
                 continue
             if rc != 0:
-                with jobs_lock:
-                    jobs[job_id]["log"] += "\n*** Folder %s failed at step %d — skipping ***\n" % (folder_name, i)
-                    jobs[job_id]["folders"][fi]["status"] = "failed"
+                job_manager.append(job_id, "\n*** Folder %s failed at step %d — skipping ***\n" % (folder_name, i))
+                with job_manager.edit(job_id) as job:
+                    job["folders"][fi]["status"] = "failed"
                 failed_folders.append(folder_name)
                 folder_failed = True
                 break
 
         if not folder_failed:
-            with jobs_lock:
-                jobs[job_id]["folders"][fi]["status"] = "done"
+            with job_manager.edit(job_id) as job:
+                job["folders"][fi]["status"] = "done"
 
     if failed_folders:
-        with jobs_lock:
-            jobs[job_id]["log"] += "\n*** Project finished with %d failed folder(s): %s ***\n" % (
-                len(failed_folders), ", ".join(failed_folders))
+        job_manager.append(job_id, "\n*** Project finished with %d failed folder(s): %s ***\n" % (
+            len(failed_folders), ", ".join(failed_folders)))
     _finish_job(job_id, "All %d folders completed successfully" % total)
     logger.info("Project job %s completed (%d folders, %d failed)", job_id, total, len(failed_folders))
 
@@ -2258,33 +2247,25 @@ def api_catalog_build():
                 cmd += ["--exclude-dir", excl]
     cmd.append(target)
 
-    job_id = str(uuid.uuid4())[:8]
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "running",
-            "log": "Catalog %s: %s\n" % (mode, target),
-            "current_step": 0,
-            "steps": ["Catalog " + mode],
-            "pid": None,
-            "created_at": time.time(),
-        }
+    try:
+        job_id = job_manager.create("catalog", ["Catalog " + mode], folder=target, lock="exclusive",
+                                    log="Catalog %s: %s\n" % (mode, target))
+    except FolderBusy as busy:
+        return _busy_response(busy)
 
     def _run_catalog():
         rc = _run_step(job_id, 0, cmd, target)
-        with jobs_lock:
-            job = jobs.get(job_id)
+        with job_manager.edit(job_id) as job:
             if job and job["status"] == "running":
                 if rc in (0, PARTIAL_FAILURE_EXIT):
                     job["status"] = "done"
-                    job["log"] += "\n*** Catalog %s completed%s ***\n" % (
-                        mode, " with warnings" if rc else "")
+                    job_manager.append(job_id, "\n*** Catalog %s completed%s ***\n" % (
+                        mode, " with warnings" if rc else ""))
                 else:
                     job["status"] = "failed"
-                    job["log"] += "\n*** Catalog %s failed (exit %d) ***\n" % (mode, rc)
+                    job_manager.append(job_id, "\n*** Catalog %s failed (exit %d) ***\n" % (mode, rc))
 
-    t = threading.Thread(target=_run_catalog)
-    t.daemon = True
-    t.start()
+    job_manager.start_thread(job_id, _run_catalog)
 
     return jsonify({"job_id": job_id, "mode": mode})
 
@@ -3065,18 +3046,13 @@ def api_quick_backup():
         "pigz": "pigz -0 (parallel, store)",
         "zstd": "zstd -1 (parallel, light)",
     }[compress]
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "running",
-            "log": "Creating backup: %s.[.partNN].%s\nWorkers: %s\nCompression: %s\n"
-                   % (archive_basename, ext, jobs_param, compress_label),
-            "current_step": 0,
-            "steps": ["Backup"],
-            "pid": None,
-            "created_at": time.time(),
-            "archive_prefix": archive_prefix,
-            "archive_ext": ext,
-        }
+    try:
+        job_manager.create("backup", ["Backup"], folder=target, lock="shared", job_id=job_id,
+                           log="Creating backup: %s.[.partNN].%s\nWorkers: %s\nCompression: %s\n"
+                               % (archive_basename, ext, jobs_param, compress_label),
+                           archive_prefix=archive_prefix, archive_ext=ext)
+    except FolderBusy as busy:
+        return _busy_response(busy)
 
     # Multi-part mode produces a subdirectory ${target}/${archive_basename}/
     # containing partNN.<ext> files + README.txt. Single-file mode (jobs=1)
@@ -3086,8 +3062,7 @@ def api_quick_backup():
 
     def _run_backup():
         rc = _run_step(job_id, 0, cmd, target)
-        with jobs_lock:
-            job = jobs.get(job_id)
+        with job_manager.edit(job_id) as job:
             if not job:
                 return
             if job["status"] == "cancelled":
@@ -3104,34 +3079,32 @@ def api_quick_backup():
                         os.remove(single_file); cleaned = True
                     except OSError:
                         pass
-                job["log"] += ("\nCancelled — leftover files removed\n" if cleaned
-                               else "\nCancelled — partial files cleaned up by script\n")
+                job_manager.append(job_id, "\nCancelled — leftover files removed\n" if cleaned
+                                   else "\nCancelled — partial files cleaned up by script\n")
             elif rc == 2:
                 job["status"] = "failed"
-                job["log"] += "\nRefused: insufficient disk space at destination\n"
+                job_manager.append(job_id, "\nRefused: insufficient disk space at destination\n")
             elif rc == 3:
                 job["status"] = "failed"
-                job["log"] += "\nRefused: destination too tight for safety (pass force=true to override)\n"
+                job_manager.append(job_id, "\nRefused: destination too tight for safety (pass force=true to override)\n")
             elif job["status"] == "running":
                 if os.path.isdir(output_dir):
                     parts = glob.glob(os.path.join(output_dir, "part*." + ext))
                     total = sum(os.path.getsize(p) for p in parts)
-                    job["log"] += ("\nBackup folder: %s (%d parts, %.1f MB)\n"
-                                   % (os.path.basename(output_dir), len(parts),
-                                      total / (1024 * 1024)))
+                    job_manager.append(job_id, "\nBackup folder: %s (%d parts, %.1f MB)\n"
+                                       % (os.path.basename(output_dir), len(parts),
+                                          total / (1024 * 1024)))
                     job["status"] = "done"
                 elif os.path.isfile(single_file):
                     size_mb = os.path.getsize(single_file) / (1024 * 1024)
-                    job["log"] += ("\nBackup file: %s (%.1f MB)\n"
-                                   % (os.path.basename(single_file), size_mb))
+                    job_manager.append(job_id, "\nBackup file: %s (%.1f MB)\n"
+                                       % (os.path.basename(single_file), size_mb))
                     job["status"] = "done"
                 else:
-                    job["log"] += "\nBackup may have failed — no archive found\n"
+                    job_manager.append(job_id, "\nBackup may have failed — no archive found\n")
                     job["status"] = "failed"
 
-    t = threading.Thread(target=_run_backup)
-    t.daemon = True
-    t.start()
+    job_manager.start_thread(job_id, _run_backup)
 
     # Multi-part mode returns the subdirectory name; single-file mode returns
     # the flat .tar/.tar.gz filename.
@@ -3352,25 +3325,19 @@ def api_run():
         if not valid_folders:
             return jsonify({"error": "No valid subfolders found"}), 400
 
-        job_id = str(uuid.uuid4())[:8]
         folder_info = [{"path": fp, "name": os.path.basename(fp), "status": "pending"}
                        for fp in valid_folders]
-        with jobs_lock:
-            jobs[job_id] = {
-                "status": "running",
-                "log": "Project mode: %d folders, %d steps each\n" % (len(valid_folders), len(steps)),
-                "current_step": 0,
-                "current_folder": 0,
-                "steps": [s["label"] for s in steps],
-                "folders": folder_info,
-                "pid": None,
-                "created_at": time.time(),
-            }
+        try:
+            job_id = job_manager.create(
+                "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
+                lock="exclusive" if photo_dir else None,
+                log="Project mode: %d folders, %d steps each\n" % (len(valid_folders), len(steps)),
+                current_folder=0, folders=folder_info)
+        except FolderBusy as busy:
+            return _busy_response(busy)
         logger.info("Project job %s: %d folders, %d steps", job_id, len(valid_folders), len(steps))
 
-        t = threading.Thread(target=_run_project_pipeline, args=(job_id, data, valid_folders))
-        t.daemon = True
-        t.start()
+        job_manager.start_thread(job_id, _run_project_pipeline, job_id, data, valid_folders)
 
         return jsonify({
             "job_id": job_id,
@@ -3380,37 +3347,33 @@ def api_run():
         })
 
     # Single-folder mode
-    job_id = str(uuid.uuid4())[:8]
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "running",
-            "log": "Photo directory: %s\nSteps: %d\n" % (photo_dir, len(steps)),
-            "current_step": 0,
-            "steps": [s["label"] for s in steps],
-            "pid": None,
-            "created_at": time.time(),
-        }
+    try:
+        job_id = job_manager.create(
+            "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
+            lock="exclusive" if photo_dir else None,
+            log="Photo directory: %s\nSteps: %d\n" % (photo_dir, len(steps)))
+    except FolderBusy as busy:
+        return _busy_response(busy)
     logger.info("Job %s created with %d steps for %s", job_id, len(steps), photo_dir)
 
     pipeline_cwd = photo_dir if photo_dir else os.path.expanduser("~")
-    t = threading.Thread(target=_run_pipeline, args=(job_id, steps, pipeline_cwd))
-    t.daemon = True
-    t.start()
+    job_manager.start_thread(job_id, _run_pipeline, job_id, steps, pipeline_cwd)
 
     return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps]})
 
 
 @app.route("/api/status/<job_id>")
 def api_status(job_id):
-    with jobs_lock:
-        job = jobs.get(job_id)
+    job = job_manager.get(job_id)
     if not job:
         return jsonify({"error": "not found"}), 404
     result = {
         "status": job["status"],
         "current_step": job["current_step"],
         "steps": job["steps"],
-        "log": job["log"],
+        # Only the tail: pollers that need every line use /api/log?since=N
+        "log": job_manager.tail(job_id, 200),
+        "log_lines": job_manager.line_count(job_id),
         "warnings": job.get("warnings", 0),
         "warning_steps": job.get("warning_steps", []),
         "progress": job.get("progress"),
@@ -3423,17 +3386,18 @@ def api_status(job_id):
 
 @app.route("/api/log/<job_id>")
 def api_log(job_id):
-    """Return new log content since a given byte offset."""
-    offset = max(0, int(request.args.get("offset", 0)))
-    with jobs_lock:
-        job = jobs.get(job_id)
+    """Return the log lines from absolute line index ``since`` (default 0)."""
+    try:
+        since = max(0, int(request.args.get("since", 0)))
+    except (TypeError, ValueError):
+        since = 0
+    job = job_manager.get(job_id)
     if not job:
         return jsonify({"error": "not found"}), 404
-    log_text = job["log"]
-    new_content = log_text[offset:] if offset < len(log_text) else ""
+    lines, next_index = job_manager.lines_since(job_id, since)
     result = {
-        "log": new_content,
-        "offset": len(log_text),
+        "lines": lines,
+        "next": next_index,
         "status": job["status"],
         "current_step": job["current_step"],
         "total_steps": len(job["steps"]),
@@ -3450,15 +3414,12 @@ def api_log(job_id):
 @app.route("/api/cancel/<job_id>", methods=["POST"])
 def api_cancel(job_id):
     logger.info("POST /api/cancel/%s", job_id)
-    with jobs_lock:
-        job = jobs.get(job_id)
-        if not job:
-            return jsonify({"error": "not found"}), 404
-        pid = job.get("pid")
-        archive_path = job.get("archive_path")
-        job["cancel_requested"] = True
-        job["status"] = "cancelled"
-        job["log"] += "\n*** Cancelled by user ***\n"
+    job = job_manager.get(job_id)
+    if not job:
+        return jsonify({"error": "not found"}), 404
+    archive_path = job.get("archive_path")
+    pid = job_manager.request_cancel(job_id)
+    job_manager.append(job_id, "\n*** Cancelled by user ***\n")
 
     if pid:
         # SIGTERM the whole process group now (e.g. backup_folder.sh + its
@@ -3473,10 +3434,7 @@ def api_cancel(job_id):
     if archive_path and os.path.isfile(archive_path):
         try:
             os.remove(archive_path)
-            with jobs_lock:
-                job = jobs.get(job_id)
-                if job:
-                    job["log"] += "Incomplete archive removed: %s\n" % os.path.basename(archive_path)
+            job_manager.append(job_id, "Incomplete archive removed: %s\n" % os.path.basename(archive_path))
         except OSError:
             pass
 
@@ -3510,21 +3468,11 @@ def api_search():
     if data.get("search_copy_to"):
         cmd += ["--copy-to", data["search_copy_to"]]
 
-    job_id = str(uuid.uuid4())[:8]
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "running",
-            "log": "Search directory: %s\nQuery: %s\n" % (photo_dir, query),
-            "current_step": 0,
-            "steps": ["Search EXIF/IPTC"],
-            "pid": None,
-            "created_at": time.time(),
-        }
+    job_id = job_manager.create("search", ["Search EXIF/IPTC"],
+                                log="Search directory: %s\nQuery: %s\n" % (photo_dir, query))
 
     step = {"label": "Search EXIF/IPTC", "cmd": cmd}
-    t = threading.Thread(target=_run_search, args=(job_id, step, photo_dir))
-    t.daemon = True
-    t.start()
+    job_manager.start_thread(job_id, _run_search, job_id, step, photo_dir)
 
     return jsonify({"job_id": job_id})
 
@@ -3532,15 +3480,15 @@ def api_search():
 def _run_search(job_id, step, cwd):
     """Execute a single search step."""
     rc = _run_step(job_id, 0, step["cmd"], cwd)
-    with jobs_lock:
-        if jobs[job_id]["status"] == "cancelled":
+    with job_manager.edit(job_id) as job:
+        if job["status"] == "cancelled":
             return
         if rc == 0:
-            jobs[job_id]["status"] = "done"
-            jobs[job_id]["log"] += "\n*** Search completed ***\n"
+            job["status"] = "done"
+            job_manager.append(job_id, "\n*** Search completed ***\n")
         else:
-            jobs[job_id]["status"] = "failed"
-            jobs[job_id]["log"] += "\n*** Search failed ***\n"
+            job["status"] = "failed"
+            job_manager.append(job_id, "\n*** Search failed ***\n")
 
 
 @app.route("/api/search/count")
@@ -3645,17 +3593,7 @@ def api_search_structured():
     if not os.path.isdir(target):
         return jsonify({"error": "Directory not found: %s" % target}), 404
 
-    job_id = str(uuid.uuid4())[:8]
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "running",
-            "log": "",
-            "current_step": 0,
-            "steps": ["Structured Search"],
-            "pid": None,
-            "created_at": time.time(),
-            "search_result": None,
-        }
+    job_id = job_manager.create("search", ["Structured Search"], search_result=None)
     logger.info("Structured search job %s started for %s", job_id, target)
 
     def _run():
@@ -3663,23 +3601,17 @@ def api_search_structured():
             result = structured_search(
                 target, filters, recursive=recursive, logic=logic,
             )
-            with jobs_lock:
-                jobs[job_id]["search_result"] = result
-                jobs[job_id]["status"] = "done"
-                jobs[job_id]["log"] = "Search complete: %d matches of %d scanned" % (
-                    result.get("matches", 0), result.get("total_scanned", 0))
+            job_manager.update(job_id, search_result=result, status="done")
+            job_manager.set_log(job_id, "Search complete: %d matches of %d scanned" % (
+                result.get("matches", 0), result.get("total_scanned", 0)))
         except Exception as exc:
             logger.error("structured_search job %s failed: %s", job_id, exc, exc_info=True)
-            with jobs_lock:
-                jobs[job_id]["status"] = "failed"
-                jobs[job_id]["log"] = "Error: %s" % str(exc)
-                jobs[job_id]["search_result"] = {
-                    "matches": 0, "total_scanned": 0, "results": [],
-                    "error": str(exc)}
+            job_manager.set_log(job_id, "Error: %s" % str(exc))
+            job_manager.update(job_id, status="failed", search_result={
+                "matches": 0, "total_scanned": 0, "results": [],
+                "error": str(exc)})
 
-    t = threading.Thread(target=_run)
-    t.daemon = True
-    t.start()
+    job_manager.start_thread(job_id, _run)
 
     return jsonify({"job_id": job_id})
 
@@ -3692,13 +3624,12 @@ def api_search_structured_status(job_id):
       page     - result page (1-based, default 1)
       per_page - results per page (default 50, max 200)
     """
-    with jobs_lock:
-        job = jobs.get(job_id)
+    job = job_manager.get(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
 
     status = job["status"]
-    response = {"status": status, "log": job.get("log", "")}
+    response = {"status": status, "log": job_manager.tail(job_id, 200)}
 
     if status == "done" and job.get("search_result"):
         result = job["search_result"]
@@ -3882,22 +3813,16 @@ def api_backup_run():
     if recursive:
         cmd.append("--recursive")
 
-    job_id = str(uuid.uuid4())[:8]
-    with jobs_lock:
-        jobs[job_id] = {
-            "status": "running",
-            "log": "Backup source: %s\nDestination: %s\nRecursive: %s\nWorkers: %s\nCompression: %s\n"
-                   % (source, dest, recursive, jobs_param, compress),
-            "current_step": 0,
-            "steps": ["Backup Folder"],
-            "pid": None,
-            "created_at": time.time(),
-        }
+    try:
+        job_id = job_manager.create(
+            "backup", ["Backup Folder"], folder=source, lock="shared",
+            log="Backup source: %s\nDestination: %s\nRecursive: %s\nWorkers: %s\nCompression: %s\n"
+                % (source, dest, recursive, jobs_param, compress))
+    except FolderBusy as busy:
+        return _busy_response(busy)
 
     step = {"label": "Backup Folder", "cmd": cmd}
-    t = threading.Thread(target=_run_backup, args=(job_id, step, source))
-    t.daemon = True
-    t.start()
+    job_manager.start_thread(job_id, _run_backup, job_id, step, source)
 
     return jsonify({"job_id": job_id})
 
@@ -3905,15 +3830,15 @@ def api_backup_run():
 def _run_backup(job_id, step, cwd):
     """Execute the backup step."""
     rc = _run_step(job_id, 0, step["cmd"], cwd)
-    with jobs_lock:
-        if jobs[job_id]["status"] == "cancelled":
+    with job_manager.edit(job_id) as job:
+        if job["status"] == "cancelled":
             return
         if rc == 0:
-            jobs[job_id]["status"] = "done"
-            jobs[job_id]["log"] += "\n*** Backup completed ***\n"
+            job["status"] = "done"
+            job_manager.append(job_id, "\n*** Backup completed ***\n")
         else:
-            jobs[job_id]["status"] = "failed"
-            jobs[job_id]["log"] += "\n*** Backup failed ***\n"
+            job["status"] = "failed"
+            job_manager.append(job_id, "\n*** Backup failed ***\n")
 
 
 def get_primary_ip():

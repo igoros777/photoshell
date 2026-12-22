@@ -3,23 +3,18 @@
 import json
 import threading
 import time
-import uuid
 
 import app as app_module
 from script_helpers import write_stub
 
 
 def _new_job(labels, folders=None):
-    job_id = uuid.uuid4().hex[:8]
-    job = {"status": "running", "log": "", "current_step": 0, "steps": labels,
-           "pid": None, "created_at": time.time()}
+    extra = {}
     if folders is not None:
-        job["folders"] = [{"path": f, "name": f.rsplit("/", 1)[-1], "status": "pending"}
-                          for f in folders]
-        job["current_folder"] = 0
-    with app_module.jobs_lock:
-        app_module.jobs[job_id] = job
-    return job_id
+        extra["folders"] = [{"path": f, "name": f.rsplit("/", 1)[-1], "status": "pending"}
+                            for f in folders]
+        extra["current_folder"] = 0
+    return app_module.job_manager.create("pipeline", labels, **extra)
 
 
 def _start(target, *args):
@@ -29,8 +24,9 @@ def _start(target, *args):
 
 
 def _job(job_id):
-    with app_module.jobs_lock:
-        return dict(app_module.jobs[job_id])
+    job = app_module.job_manager.get(job_id)
+    job["log"] = app_module.job_manager.log_text(job_id)
+    return job
 
 
 def test_cancel_stops_remaining_steps(client, tmp_path):
@@ -198,3 +194,78 @@ def test_cancel_sends_only_sigterm(client, tmp_path, monkeypatch):
     t.join(timeout=8)
     assert not t.is_alive()
     assert timers == []   # the step's watchdog escalates; no blind SIGKILL on a bare pid
+
+
+
+# ---- Phase 1, Task 2: line logs, tails and folder locks over HTTP ----
+
+def test_api_log_since_returns_new_lines(client):
+    jid = app_module.job_manager.create("pipeline", ["Step"])
+    app_module.job_manager.append(jid, "one\ntwo\n")
+    data = client.get("/api/log/%s?since=0" % jid).get_json()
+    assert data["lines"] == ["one", "two"] and data["next"] == 2
+    data = client.get("/api/log/%s?since=1" % jid).get_json()
+    assert data["lines"] == ["two"] and data["next"] == 2
+    assert data["status"] == "running" and data["total_steps"] == 1
+
+
+def test_api_status_has_tail_not_full_log(client):
+    jid = app_module.job_manager.create("pipeline", ["Step"])
+    app_module.job_manager.append(jid, "".join("line %d\n" % i for i in range(3000)))
+    data = client.get("/api/status/" + jid).get_json()
+    lines = data["log"].splitlines()
+    assert len(lines) == 200 and lines[-1] == "line 2999"
+    assert data["log_lines"] == 3000
+
+
+def test_parse_progress_survives_deep_nesting(tmp_path):
+    assert app_module._parse_progress("@@progress " + "[" * 100000) is None
+    cmd = ["bash", "-c", "p=@@; printf '%sprogress %s\\nafter\\n' \"$p\" \"$(printf '[%.0s' {1..100000})\""]
+    job_id, t, result = _run_single_step(cmd, str(tmp_path))
+    t.join(timeout=10)
+    log = _job(job_id)["log"]
+    assert "progress [[[[" in log and "after" in log
+    assert result["rc"] == 0
+
+
+def _slow_pipeline(monkeypatch):
+    monkeypatch.setattr(app_module, "build_pipeline",
+                        lambda data: [{"label": "Slow", "cmd": ["bash", "-c", "sleep 5"]}])
+    monkeypatch.setattr(app_module, "run_preflight", lambda enabled: {"ok": True, "missing": []})
+
+
+def test_run_conflict_returns_409(client, tmp_path, monkeypatch):
+    _slow_pipeline(monkeypatch)
+    photos = tmp_path / "photos"
+    (photos / "sub").mkdir(parents=True)
+    body = {"photo_dir": str(photos), "enable_blur": True}
+    first = client.post("/api/run", data=json.dumps(body), content_type="application/json")
+    assert first.status_code == 200, first.get_json()
+    first_id = first.get_json()["job_id"]
+    try:
+        for target in (photos, photos / "sub"):
+            again = client.post("/api/run", data=json.dumps(dict(body, photo_dir=str(target))),
+                                content_type="application/json")
+            assert again.status_code == 409
+            payload = again.get_json()
+            assert payload["error"] == "A run is already working on this folder"
+            assert payload["busy"]["job_id"] == first_id
+    finally:
+        client.post("/api/cancel/" + first_id)
+    deadline = time.time() + 8
+    while time.time() < deadline and app_module.job_manager.get(first_id)["status"] == "running":
+        time.sleep(0.1)
+
+
+def test_run_blocked_by_backup_of_parent(client, tmp_path, monkeypatch):
+    _slow_pipeline(monkeypatch)
+    photos = tmp_path / "lib" / "shoot"
+    photos.mkdir(parents=True)
+    backup = app_module.job_manager.create("backup", ["Backup"], folder=str(tmp_path / "lib"),
+                                           lock="shared")
+    r = client.post("/api/run", data=json.dumps({"photo_dir": str(photos), "enable_blur": True}),
+                    content_type="application/json")
+    assert r.status_code == 409
+    assert r.get_json()["busy"]["kind"] == "backup"
+    assert r.get_json()["error"] == "A backup of this folder is running"
+    app_module.job_manager.finish(backup)
