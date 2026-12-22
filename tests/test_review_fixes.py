@@ -171,9 +171,14 @@ def test_runs_list_reports_live_job_status(client, tmp_path, monkeypatch):
     listed = client.get("/api/runs", query_string={"dir": str(photos)}).get_json()["runs"][0]
     assert listed["live_job_id"] == job_id and listed["live_job_status"] == "running"
     client.post("/api/cancel/" + job_id)
+    # Still live (the job says cancelled) or already finished (the record
+    # says cancelled): either way the list never reports it running.
     listed = client.get("/api/runs", query_string={"dir": str(photos)}).get_json()["runs"][0]
-    assert listed["live_job_status"] == "cancelled"
+    assert listed["live_job_status"] == "cancelled" or (
+        listed["status"] == "cancelled" and listed["live_job_id"] is None), listed
     _wait(job_id)
+    listed = client.get("/api/runs", query_string={"dir": str(photos)}).get_json()["runs"][0]
+    assert listed["status"] == "cancelled" and listed["live_job_id"] is None
 
 
 def test_crashed_job_is_marked_failed():
