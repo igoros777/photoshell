@@ -71,3 +71,14 @@ def test_sync_keeps_export_icc_profile(tmp_path):
     synced = processed / "DSCF0004.jpg"
     assert read_tag(synced, "ICC_Profile:ProfileDescription") == profile
     assert read_tag(synced, "Model") == "X-T3"
+
+
+def test_sync_keeps_export_permissions(tmp_path):
+    import stat
+    processed, originals = _layout(tmp_path)
+    export = make_jpeg(processed / "DSCF0005-Edit.jpg")
+    export.chmod(0o600)
+    make_jpeg(originals / "DSCF0005.jpg", {"Model": "X-T3"})
+    proc = run_script("sync_exif_and_rename.sh", [processed, "--orig-dir", originals], cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert stat.S_IMODE((processed / "DSCF0005.jpg").stat().st_mode) == 0o600

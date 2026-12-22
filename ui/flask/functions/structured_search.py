@@ -40,7 +40,7 @@ _FIELD_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(:[A-Za-z][A-Za-z0-9_-]*)?$
 
 def is_valid_field_name(name):
     """Return True if ``name`` is safe to pass to exiftool as ``-<name>``."""
-    return isinstance(name, str) and bool(_FIELD_NAME_RE.match(name))
+    return isinstance(name, str) and bool(_FIELD_NAME_RE.fullmatch(name))
 
 # Fields with special filter modes (overrides the default for their type)
 # These are communicated to the frontend via the "filter_mode" property

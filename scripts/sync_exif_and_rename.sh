@@ -314,6 +314,8 @@ while IFS= read -r -d '' jpg; do
     if ! touch -r "$pick" "$tmp" 2>/dev/null; then
       echo "  WARN: Failed to sync timestamp from $rel_source"
     fi
+    # Keep the export's permissions (a new file gets the default umask)
+    chmod --reference="$jpg" "$tmp" 2>/dev/null || true
     if ! mv -f -- "$tmp" "$jpg"; then
       rm -f -- "$tmp"
       echo "  ERROR: Failed to replace $base with the synced copy"

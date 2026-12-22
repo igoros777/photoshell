@@ -187,3 +187,23 @@ def test_scrub_failure_counts_and_continues(tmp_path):
     proc = run_script("scrub_selected_metadata.sh", ["--iptc", "Keywords"], cwd=photos)
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert read_tag(a, "Keywords") == "" and read_tag(b, "Keywords") == ""
+
+
+def test_catalog_names_unreadable_file(tmp_path):
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg")
+    (photos / "empty.jpg").write_bytes(b"")
+    proc = run_script("catalog_build.sh", ["-m", "build", photos], cwd=photos)
+    assert proc.returncode == 3
+    assert "empty.jpg" in proc.stdout + proc.stderr
+
+
+def test_catalog_leaves_no_temp_file(tmp_path):
+    import os
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg")
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    proc = run_script("catalog_build.sh", ["-m", "build", photos], cwd=photos, env={"TMPDIR": str(tmp)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert os.listdir(tmp) == []

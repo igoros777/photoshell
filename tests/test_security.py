@@ -85,3 +85,10 @@ def test_config_path_must_end_config_sh(client, tmp_path):
     r = _save_config(client, target, [{"id": "cam", "path": "p", "equipment": "", "subfolders": ""}])
     assert r.status_code == 400
     assert not target.exists()
+
+
+def test_category_id_rejects_trailing_newline(client, tmp_path):
+    cfg = tmp_path / ".photoshell" / "pf.config.sh"
+    r = _save_config(client, cfg, [{"id": "drone\n", "path": "p", "equipment": "", "subfolders": ""}])
+    assert r.status_code == 400
+    assert not cfg.exists()

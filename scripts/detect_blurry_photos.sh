@@ -35,6 +35,7 @@ VISUAL_THRESHOLD="0.10"
 THUMB_SIZE=256
 PARALLEL_JOBS=0  # 0 = auto: min(nproc, available memory / 768 MB)
 SCORE_FAILURES=0  # images that could not be scored (unreadable/corrupt)
+declare -A SCORE_FAILED_SEEN=()  # counted once even when both passes hit them
 BLUR_MAX_EDGE=2048  # score on a copy no larger than this (bounded memory)
 
 declare -a IMAGES=()
@@ -234,7 +235,10 @@ _score_images_parallel() {
 
 # Note an unscorable image (counted for the exit status).
 _score_failed() {
-  SCORE_FAILURES=$((SCORE_FAILURES + 1))
+  if [[ -z "${SCORE_FAILED_SEEN["$1"]+x}" ]]; then
+    SCORE_FAILED_SEEN["$1"]=1
+    SCORE_FAILURES=$((SCORE_FAILURES + 1))
+  fi
   log "  FAIL  $(basename "$1") (could not score)"
 }
 

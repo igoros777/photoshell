@@ -22,7 +22,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
 
 from functions.advisory_checks import run_advisory_checks, scan_folder_metadata, extract_gps_data
 from functions.constants import (
@@ -971,6 +971,12 @@ PS_CONFIG = {
     # The default OSM tiles are light: darken them in CSS to match the theme.
     "darkenTiles": "PHOTOSHELL_TILE_URL" not in os.environ,
 }
+
+
+@app.route("/images/<path:name>")
+def repo_images(name):
+    """Images referenced by the docs (rendered in the help modal as ../images/...)."""
+    return send_from_directory(str(REPO_ROOT / "images"), name)
 
 
 @app.route("/")
@@ -2556,7 +2562,7 @@ def _write_photofolders_config(config_path, data):
 
     categories = data.get("categories", [])
     for cat in categories:
-        if not _CATEGORY_ID_RE.match(str(cat.get("id", ""))):
+        if not _CATEGORY_ID_RE.fullmatch(str(cat.get("id", ""))):
             raise ValueError("Invalid category id: %r" % cat.get("id"))
     q = lambda v: shlex.quote(str(v))  # noqa: E731 - values are sourced by bash
     cat_ids = ";".join(c["id"] for c in categories)
@@ -3455,11 +3461,11 @@ def api_cancel(job_id):
 
     if pid:
         # SIGTERM the whole process group now (e.g. backup_folder.sh + its
-        # tar workers, whose trap cleans up partial archives); SIGKILL after
-        # a grace period. Steps run in their own session, so pgid == pid.
-        # The runner's watchdog and loops also honour cancel_requested.
+        # tar workers, whose trap cleans up partial archives). Steps run in
+        # their own session, so pgid == pid. The step's watchdog sees
+        # cancel_requested and escalates to SIGKILL while the step is still
+        # alive; a blind timer here could hit a reused pid.
         _kill_group(pid, signal.SIGTERM)
-        threading.Timer(_KILL_GRACE_SECONDS, _kill_group, args=(pid, signal.SIGKILL)).start()
 
     # Clean up incomplete backup archive if present (single-file jobs).
     # Multi-part/bundled backups are cleaned up by the bash signal trap.

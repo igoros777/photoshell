@@ -73,3 +73,12 @@ def test_blur_scores_fit_the_per_worker_memory_budget(tmp_path):
         assert proc.returncode == 0, proc.stdout + proc.stderr
         scores[label] = _scored(photos / "analyzed")
     assert scores["capped"] == scores["free"]
+
+
+def test_blur_counts_each_bad_file_once(tmp_path):
+    photos = tmp_path / "photos"
+    _make_pair(photos)
+    (photos / "bad.jpg").write_bytes(os.urandom(4096))
+    proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "all", "-j", "2"], cwd=photos)
+    assert proc.returncode == 3
+    assert "Done. 1 image(s) could not be scored." in proc.stdout

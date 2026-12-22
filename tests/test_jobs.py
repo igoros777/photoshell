@@ -185,3 +185,16 @@ def test_step_returns_when_stray_process_holds_pipe(tmp_path):
     log = _job(job_id)["log"]
     assert "started" in log and "[TIMEOUT]" not in log
     assert time.time() - started < 5
+
+
+def test_cancel_sends_only_sigterm(client, tmp_path, monkeypatch):
+    job_id, t, result = _run_single_step(["bash", "-c", "sleep 5"], str(tmp_path))
+    time.sleep(0.5)
+    timers = []
+    real_timer = app_module.threading.Timer
+    monkeypatch.setattr(app_module.threading, "Timer",
+                        lambda *a, **k: timers.append(a) or real_timer(*a, **k))
+    client.post("/api/cancel/" + job_id)
+    t.join(timeout=8)
+    assert not t.is_alive()
+    assert timers == []   # the step's watchdog escalates; no blind SIGKILL on a bare pid

@@ -385,7 +385,8 @@ process_file_list() {
 
     if [[ "${#files_in_batch[@]}" -gt 0 ]]; then
       local count
-      count="$(process_batch "${db}" "${files_in_batch[@]}" 2>/dev/null)" || count=0
+      # stderr stays visible: it names files exiftool could not read
+      count="$(process_batch "${db}" "${files_in_batch[@]}")" || count=0
       processed=$((processed + count))
     fi
     completed=$((completed + 1))
@@ -410,7 +411,7 @@ run_build() {
 
   local tmpdir
   tmpdir="$(mktemp -d)"
-  trap "rm -rf '${tmpdir}'" EXIT
+  CLEANUP_PATHS+=("${tmpdir}")
 
   local total
   total="$(discover_files_to_list "${tmpdir}/all_files.txt")"
@@ -440,7 +441,7 @@ run_update() {
 
   local tmpdir
   tmpdir="$(mktemp -d)"
-  trap "rm -rf '${tmpdir}'" EXIT
+  CLEANUP_PATHS+=("${tmpdir}")
 
   # Discover current files on disk
   discover_files_to_list "${tmpdir}/current_files.txt" > /dev/null
@@ -625,7 +626,10 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
 # Per-file errors from all batches are summed here (batches run in subshells)
 CATALOG_ERRORS_FILE="$(mktemp)"
-trap 'rm -f "${CATALOG_ERRORS_FILE}"' EXIT
+# One EXIT trap for every temporary path (functions add theirs to the list;
+# a trap set inside a function would replace this one)
+CLEANUP_PATHS=("${CATALOG_ERRORS_FILE}")
+trap 'rm -rf "${CLEANUP_PATHS[@]}"' EXIT
 
 case "${MODE}" in
   build)   run_build "${DB_FILE}" ;;

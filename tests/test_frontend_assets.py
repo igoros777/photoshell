@@ -71,3 +71,9 @@ def test_app_css_and_js_have_no_cdn_urls():
         text = (REPO / "ui" / "flask" / rel).read_text()
         for host in CDN_HOSTS:
             assert host not in text, (rel, host)
+
+
+def test_docs_images_served(client):
+    assert client.get("/images/14kej7c98tnlup988xaxeaf1njo.jpg").status_code == 200
+    assert client.get("/images/../ui/flask/app.py").status_code == 404
+    assert client.get("/images/%2e%2e/VERSION").status_code == 404
