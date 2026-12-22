@@ -1626,6 +1626,226 @@ document.addEventListener("DOMContentLoaded", function() {
         });
     }
 
+    // ---- Preview: what the selected steps would change (/api/preview) ----
+
+    var previewPanel = document.getElementById("preview-panel");
+    var previewSections = document.getElementById("preview-sections");
+    var previewSummary = document.getElementById("preview-summary");
+    var btnPreview = document.getElementById("btn-preview");
+    var btnApply = document.getElementById("btn-apply");
+    var btnApplyLabel = document.getElementById("btn-apply-label");
+    var btnPreviewMore = document.getElementById("btn-preview-more");
+    var previewJobId = null;
+    var previewRequest = null;   // the settings the preview ran with; Apply reuses them
+    var previewRows = [];
+    var previewShown = 0;
+    var previewTicked = {};      // photo path -> included in Apply
+    var previewFolderOf = {};    // photo path -> its folder (project mode)
+    var previewTables = {};      // folder + "\u0000" + step -> tbody
+    var PREVIEW_PAGE = 200;
+
+    btnPreview.addEventListener("click", function() {
+        if (currentJobId) {
+            showToast("Wait for the current run to finish", "warning");
+            return;
+        }
+        var data = collectFormData();
+        if (detectedSubfolders.length > 0 && detectedPhotoCount === 0) {
+            data.project_folders = detectedSubfolders.map(function(f) { return f.path; });
+        }
+        previewRequest = JSON.parse(JSON.stringify(data));
+        closePreview();
+        postJson("/api/preview", data)
+            .then(function(r) {
+                var body = r.body || {};
+                if (r.status === 200) {
+                    previewJobId = body.job_id;
+                    attachToJob(body.job_id, body.steps || [], "Preview (dry run): nothing is changed\n", true);
+                } else if (body.busy) {
+                    showBusyToast(body);
+                } else {
+                    showToast(body.error || "Preview failed", "danger");
+                }
+            })
+            .catch(function() { showToast("Preview request failed", "danger"); });
+    });
+
+    document.getElementById("btn-preview-close").addEventListener("click", closePreview);
+
+    function closePreview() {
+        previewPanel.hidden = true;
+        previewSections.textContent = "";
+    }
+
+    function loadPreview(jobId) {
+        previewRows = [];
+        previewShown = 0;
+        previewTicked = {};
+        previewFolderOf = {};
+        var sections = [];
+        function page(offset) {
+            return fetch("/api/preview/" + jobId + "?limit=1000&offset=" + offset)
+                .then(function(res) { return res.json(); })
+                .then(function(data) {
+                    if (offset === 0) sections = data.sections || [];
+                    var rows = data.rows || [];
+                    previewRows = previewRows.concat(rows);
+                    if (rows.length && previewRows.length < data.total) return page(previewRows.length);
+                });
+        }
+        page(0).then(function() {
+            previewRows.forEach(function(row) {
+                previewTicked[row.file] = true;
+                previewFolderOf[row.file] = row.folder;
+            });
+            renderPreviewSections(sections);
+            showMorePreviewRows();
+            updateApplyButton();
+            previewPanel.hidden = false;
+            previewPanel.scrollIntoView({behavior: "smooth", block: "start"});
+        }).catch(function() { showToast("Could not load the preview", "danger"); });
+    }
+
+    function previewKey(folder, step) { return folder + "\u0000" + step; }
+
+    function renderPreviewSections(sections) {
+        previewSections.textContent = "";
+        previewTables = {};
+        var manyFolders = sections.some(function(s) { return s.folder !== sections[0].folder; });
+        sections.forEach(function(section) {
+            var box = document.createElement("div");
+            box.className = "preview-section";
+            var head = document.createElement("h3");
+            head.className = "preview-section-title";
+            head.textContent = section.step;
+            if (manyFolders) {
+                var where = document.createElement("span");
+                where.className = "run-row-folder";
+                where.textContent = baseName(section.folder);
+                head.appendChild(where);
+            }
+            box.appendChild(head);
+            var note = section.error || section.note ||
+                (section.rows_total ? "" : "Nothing would change.");
+            if (note) {
+                var p = document.createElement("p");
+                p.className = "preview-section-note" + (section.error ? " preview-section-error" : "");
+                p.textContent = note;
+                box.appendChild(p);
+            }
+            if (section.rows_total) {
+                var table = document.createElement("table");
+                table.className = "run-changes preview-table";
+                var headRow = table.createTHead().insertRow();
+                var allCell = document.createElement("th");
+                var all = document.createElement("input");
+                all.type = "checkbox";
+                all.checked = true;
+                all.setAttribute("aria-label", "Include every photo in " + section.step);
+                all.addEventListener("change", function() {
+                    previewRows.forEach(function(row) {
+                        if (row.folder === section.folder && row.step === section.step) {
+                            previewTicked[row.file] = all.checked;
+                        }
+                    });
+                    syncPreviewTicks();
+                });
+                allCell.appendChild(all);
+                headRow.appendChild(allCell);
+                ["Photo", "Field", "Now", "Would become"].forEach(function(h) {
+                    var th = document.createElement("th");
+                    th.textContent = h;
+                    headRow.appendChild(th);
+                });
+                previewTables[previewKey(section.folder, section.step)] = table.createTBody();
+                box.appendChild(table);
+            }
+            previewSections.appendChild(box);
+        });
+    }
+
+    function previewFieldLabel(row) {
+        if (row.tag === "*") return "All metadata";
+        if (row.tag === "FileName") return "File name";
+        return row.tag;
+    }
+
+    function showMorePreviewRows() {
+        var end = Math.min(previewRows.length, previewShown + PREVIEW_PAGE);
+        for (var i = previewShown; i < end; i++) {
+            var row = previewRows[i];
+            var body = previewTables[previewKey(row.folder, row.step)];
+            if (!body) continue;
+            var tr = body.insertRow();
+            var tickCell = tr.insertCell();
+            var tick = document.createElement("input");
+            tick.type = "checkbox";
+            tick.className = "preview-tick";
+            tick.dataset.file = row.file;
+            tick.checked = previewTicked[row.file] !== false;
+            tick.setAttribute("aria-label", "Include " + baseName(row.file));
+            tick.addEventListener("change", function(e) {
+                previewTicked[e.target.dataset.file] = e.target.checked;
+                syncPreviewTicks();
+            });
+            tickCell.appendChild(tick);
+            var photo = tr.insertCell();
+            photo.textContent = baseName(row.file);
+            photo.title = row.file;
+            tr.insertCell().textContent = previewFieldLabel(row);
+            var now = tr.insertCell();
+            now.textContent = formatValue(row.now);
+            if (row.now === null || row.now === undefined) now.className = "run-changes-empty";
+            var next = tr.insertCell();
+            if (row.ai) {
+                next.textContent = "written by the model";
+                next.className = "preview-ai";
+            } else if (row.note) {
+                next.textContent = row.note;
+            } else {
+                next.textContent = formatValue(row.new);
+                if (row.new === null) next.textContent = "(removed)";
+            }
+        }
+        previewShown = end;
+        var left = previewRows.length - previewShown;
+        btnPreviewMore.hidden = left <= 0;
+        btnPreviewMore.textContent = "Show more (" + left + " more changes)";
+    }
+    btnPreviewMore.addEventListener("click", showMorePreviewRows);
+
+    function syncPreviewTicks() {
+        previewSections.querySelectorAll(".preview-tick").forEach(function(tick) {
+            tick.checked = previewTicked[tick.dataset.file] !== false;
+        });
+        updateApplyButton();
+    }
+
+    function tickedPhotos() {
+        return Object.keys(previewTicked).filter(function(f) { return previewTicked[f]; });
+    }
+
+    function updateApplyButton() {
+        var total = Object.keys(previewTicked).length;
+        var n = tickedPhotos().length;
+        btnApplyLabel.textContent = "Apply to " + n + " photo" + (n === 1 ? "" : "s");
+        btnApply.disabled = n === 0;
+        previewSummary.textContent = previewRows.length + " change" + (previewRows.length === 1 ? "" : "s") +
+            " to " + total + " photo" + (total === 1 ? "" : "s");
+    }
+
+    btnApply.addEventListener("click", function() {
+        var files = {};
+        tickedPhotos().forEach(function(f) {
+            var folder = previewFolderOf[f];
+            (files[folder] = files[folder] || []).push(f);
+        });
+        var data = JSON.parse(JSON.stringify(previewRequest || collectFormData()));
+        data.files = files;
+        closePreview();
+        startPipeline(data);
+    });
+
     // A run still working (e.g. after a page reload): follow it in the log and strip
     function reattachToLiveRun(list) {
         if (currentJobId) return;
@@ -3637,7 +3857,7 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     // Follow a job that is already running (an undo, or a run found after a reload)
-    function attachToJob(jobId, labels, header) {
+    function attachToJob(jobId, labels, header, quiet) {
         if (pollTimer) clearInterval(pollTimer);
         btnRun.disabled = true;
         btnCancel.style.display = "inline-flex";
@@ -3653,7 +3873,7 @@ document.addEventListener("DOMContentLoaded", function() {
         renderStepBadges(pipelineStepLabels);
         if (pipelineStepLabels.length > 0) updatePipelineStrip(pipelineStepLabels, 0, "running");
         startPolling();
-        setRunsOpen(true);
+        if (!quiet) setRunsOpen(true);
     }
 
     // ---- Cancel ----
@@ -3691,10 +3911,15 @@ document.addEventListener("DOMContentLoaded", function() {
                     }
 
                     if (data.status !== "running") {
+                        var finishedJobId = currentJobId;
                         clearInterval(pollTimer);
                         btnRun.disabled = false;
                         btnCancel.style.display = "none";
                         currentJobId = null;
+                        if (finishedJobId && finishedJobId === previewJobId) {
+                            if (data.status === "done") loadPreview(finishedJobId);
+                            return;
+                        }
                         // Play completion sound
                         // Steps with per-file failures get the attention tone, not the chime
                         if (data.status === "done" && !data.warnings) playSuccessSound();

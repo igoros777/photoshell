@@ -2303,7 +2303,7 @@ body {
 }
 .run-row-meta { font-size: 12px; color: var(--ps-text-muted); }
 .run-row-actions { display: flex; gap: var(--ps-space-xs); flex: 0 0 auto; }
-.run-action { font-size: 12px; padding: 2px 8px; line-height: 1.5; }
+.run-action { font-size: 12px; padding: 2px 8px; line-height: 1.5; width: auto; }
 
 .run-status {
     flex: 0 0 auto;
@@ -2411,3 +2411,36 @@ body {
 @media (prefers-reduced-motion: reduce) {
     .run-status-running, .ps-toast, .runs-chevron { animation: none; transition: none; }
 }
+
+/* ---- Preview panel (dry-run table, ticks, Apply) ---- */
+
+.preview-panel {
+    background: var(--ps-surface);
+    border: 1px solid var(--ps-accent);
+    border-radius: var(--ps-radius-md);
+    margin-top: var(--ps-space-md);
+    padding: var(--ps-space-md) var(--ps-space-lg);
+}
+.preview-header { display: flex; align-items: center; gap: var(--ps-space-sm); }
+.preview-title { font-size: 14px; font-weight: 600; margin: 0; color: var(--ps-text); }
+.preview-summary { font-size: 12px; color: var(--ps-text-muted); }
+.preview-header .run-action { margin-left: auto; }
+.preview-note { font-size: 12px; color: var(--ps-text-muted); margin: var(--ps-space-xs) 0 var(--ps-space-md); }
+.preview-sections { max-height: 520px; overflow: auto; }
+.preview-section { margin-bottom: var(--ps-space-md); }
+.preview-section-title { font-size: 13px; font-weight: 600; color: var(--ps-text); margin: 0 0 var(--ps-space-xs); }
+.preview-section-note { font-size: 12px; color: var(--ps-text-muted); margin: 0 0 var(--ps-space-xs); }
+.preview-section-error { color: var(--ps-danger); }
+.preview-table td:first-child, .preview-table th:first-child { width: 28px; }
+.preview-table input[type=checkbox] { accent-color: var(--ps-accent); }
+.preview-ai { color: var(--ps-text-muted); font-style: italic; }
+.preview-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--ps-space-sm);
+    border-top: 1px solid var(--ps-border);
+    padding-top: var(--ps-space-md);
+}
+.preview-footer #btn-preview-more { margin-right: auto; }
+.preview-footer .btn-primary-ps { width: auto; }
+.preview-summary { white-space: nowrap; }

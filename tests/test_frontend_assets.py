@@ -81,3 +81,12 @@ def test_docs_images_served(client):
     assert client.get("/images/14kej7c98tnlup988xaxeaf1njo.jpg").status_code == 200
     assert client.get("/images/../ui/flask/app.py").status_code == 404
     assert client.get("/images/%2e%2e/VERSION").status_code == 404
+
+
+def test_preview_panel_present(client):
+    html = _index(client)
+    for el in ('id="btn-preview"', 'id="preview-panel"', 'id="btn-apply"', 'id="preview-sections"'):
+        assert el in html, el
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    for needed in ("/api/preview", "data.files", "Apply to ", "written by the model"):
+        assert needed in app_js, needed

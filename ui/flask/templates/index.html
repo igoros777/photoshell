@@ -367,6 +367,10 @@
                 <button type="button" class="btn btn-primary-ps" id="btn-run">
                     <i class="bi bi-play-fill"></i> Run Pipeline
                 </button>
+                <button type="button" class="btn btn-secondary-ps" id="btn-preview"
+                        title="Show what the selected steps would change, without changing anything">
+                    <i class="bi bi-eye"></i> Preview
+                </button>
                 <button type="button" class="btn btn-secondary-ps" id="btn-cancel" style="display:none">
                     <i class="bi bi-x-circle"></i> Cancel
                 </button>
@@ -1266,6 +1270,27 @@
 
         <!-- Log panel -->
         <pre class="log-panel" id="log-panel"></pre>
+
+        <!-- Preview: what the selected steps would change (a dry run) -->
+        <section class="preview-panel" id="preview-panel" aria-labelledby="preview-title" hidden>
+            <div class="preview-header">
+                <i class="bi bi-eye"></i>
+                <h2 class="preview-title" id="preview-title">Preview</h2>
+                <span class="preview-summary" id="preview-summary"></span>
+                <button type="button" class="btn btn-secondary-ps run-action" id="btn-preview-close">
+                    <i class="bi bi-x"></i> Close
+                </button>
+            </div>
+            <p class="preview-note">Nothing has been changed. Untick photos to leave them out.
+                Later steps are previewed against the photos as they are now.</p>
+            <div class="preview-sections" id="preview-sections"></div>
+            <div class="preview-footer">
+                <button type="button" class="btn btn-secondary-ps run-action" id="btn-preview-more" hidden></button>
+                <button type="button" class="btn btn-primary-ps" id="btn-apply" disabled>
+                    <i class="bi bi-play-fill"></i> <span id="btn-apply-label">Apply</span>
+                </button>
+            </div>
+        </section>
 
         <!-- Runs panel: this folder's run history, what each run changed, undo -->
         <section class="runs-panel" id="runs-panel" aria-labelledby="runs-panel-title">
