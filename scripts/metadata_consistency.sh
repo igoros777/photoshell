@@ -18,6 +18,7 @@
 # ****************************************************************************
 
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -76,43 +77,6 @@ die() {
 
 log() {
   echo "$*"
-}
-
-# ---------------------------------------------------------------------------
-# File discovery
-# ---------------------------------------------------------------------------
-
-discover_files() {
-  local outfile="$1"
-  local types="${FILE_TYPES:-${DEFAULT_TYPES}}"
-
-  local -a find_cmd=(find "${INPUT_DIR}")
-  if [[ "${RECURSIVE}" -eq 0 ]]; then
-    find_cmd+=(-maxdepth 1)
-  fi
-  find_cmd+=(-type f)
-
-  local -a ext_args=()
-  local first=1
-  local ext
-  IFS=',' read -ra EXTS <<< "${types}"
-  for ext in "${EXTS[@]}"; do
-    ext="$(echo "${ext}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    [[ -z "${ext}" ]] && continue
-    if [[ "${first}" -eq 1 ]]; then
-      first=0
-      ext_args+=( \( -iname "*.${ext}" )
-    else
-      ext_args+=( -o -iname "*.${ext}" )
-    fi
-  done
-  if [[ "${#ext_args[@]}" -gt 0 ]]; then
-    ext_args+=( \) )
-    find_cmd+=("${ext_args[@]}")
-  fi
-
-  "${find_cmd[@]}" 2>/dev/null > "${outfile}" || true
-  wc -l < "${outfile}" | tr -d ' '
 }
 
 # ---------------------------------------------------------------------------
@@ -404,17 +368,14 @@ while [[ $# -gt 0 ]]; do
       PROMPT_FILE="$2"; shift 2 ;;
     --fix)
       FIX_MODE=1; shift ;;
-    -r|--recursive)
-      RECURSIVE=1; shift ;;
-    -t|--types)
-      [[ $# -lt 2 ]] && die "$1 requires extensions"
-      FILE_TYPES="$2"; shift 2 ;;
-    -n|--dry-run)
-      DRY_RUN=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     -*)
-      die "Unknown option: $1" ;;
+      if ps_take_common_flag "recursive types dry_run files_from" "$@"; then
+        shift "${PS_SHIFT}"
+      else
+        die "Unknown option: $1"
+      fi ;;
     *)
       if [[ "${INPUT_DIR}" != "." ]]; then
         die "Only one DIRECTORY argument is supported"
@@ -422,6 +383,11 @@ while [[ $# -gt 0 ]]; do
       INPUT_DIR="$1"; shift ;;
   esac
 done
+
+# Common options (scripts/lib/common.sh)
+RECURSIVE="${PS_RECURSIVE}"
+DRY_RUN="${PS_DRY_RUN}"
+[[ -n "${PS_TYPES}" ]] && FILE_TYPES="${PS_TYPES}"
 
 # Validate
 if [[ ! -d "${INPUT_DIR}" ]]; then
@@ -456,12 +422,13 @@ log ""
 # Discover files
 tmpfile="$(mktemp)"
 trap "rm -f '${tmpfile}'" EXIT
-total="$(discover_files "${tmpfile}")"
+ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+total="${PS_FOUND}"
 log "Files found: ${total}"
 
 if [[ "${total}" -eq 0 ]]; then
   log "No matching files found."
-  exit 0
+  ps_exit_status
 fi
 
 # Load prompt from file
@@ -480,4 +447,8 @@ run_audit "${tmpfile}" || audit_rc=$?
 
 log ""
 log "Done."
+# Listed files that were missing make an otherwise clean audit a partial one
+if [[ "${audit_rc}" -eq 0 && "${PS_FAILED}" -gt 0 ]]; then
+  exit 3
+fi
 exit "${audit_rc}"

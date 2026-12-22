@@ -16,6 +16,7 @@
 # ****************************************************************************
 
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 
@@ -76,43 +77,6 @@ log() {
 }
 
 # ---------------------------------------------------------------------------
-# File discovery
-# ---------------------------------------------------------------------------
-
-discover_files() {
-  local outfile="$1"
-  local types="${FILE_TYPES:-${DEFAULT_TYPES}}"
-
-  local -a find_cmd=(find "${INPUT_DIR}")
-  if [[ "${RECURSIVE}" -eq 0 ]]; then
-    find_cmd+=(-maxdepth 1)
-  fi
-  find_cmd+=(-type f)
-
-  local -a ext_args=()
-  local first=1
-  local ext
-  IFS=',' read -ra EXTS <<< "${types}"
-  for ext in "${EXTS[@]}"; do
-    ext="$(echo "${ext}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-    [[ -z "${ext}" ]] && continue
-    if [[ "${first}" -eq 1 ]]; then
-      first=0
-      ext_args+=( \( -iname "*.${ext}" )
-    else
-      ext_args+=( -o -iname "*.${ext}" )
-    fi
-  done
-  if [[ "${#ext_args[@]}" -gt 0 ]]; then
-    ext_args+=( \) )
-    find_cmd+=("${ext_args[@]}")
-  fi
-
-  "${find_cmd[@]}" 2>/dev/null > "${outfile}" || true
-  wc -l < "${outfile}" | tr -d ' '
-}
-
-# ---------------------------------------------------------------------------
 # Check if a field is empty for a file
 # ---------------------------------------------------------------------------
 
@@ -127,17 +91,6 @@ field_is_empty() {
 # ---------------------------------------------------------------------------
 # Main processing
 # ---------------------------------------------------------------------------
-
-# Recode a file's existing IPTC to UTF-8 before writing with
-# CodedCharacterSet=UTF8. Without this, Latin-1 values written by older
-# PhotoShell versions or other tools (e.g. "©", "ë") would be relabelled as
-# UTF-8 and turn into mojibake. No-op when the file is already UTF-8.
-ensure_iptc_utf8() {
-  local file="$1"
-  [[ "$(exiftool -s3 -IPTC:CodedCharacterSet "${file}" 2>/dev/null)" == "UTF8" ]] && return 0
-  exiftool -q -q -m -overwrite_original -tagsfromfile @ -iptc:all -codedcharacterset=utf8 \
-    "${file}" >/dev/null 2>&1
-}
 
 process_file() {
   local file="$1"
@@ -218,14 +171,7 @@ process_file() {
     return 0
   fi
 
-  exif_args+=("-overwrite_original" "-codedcharacterset=utf8")
-
-  if ! ensure_iptc_utf8 "${file}"; then
-    echo "  FAIL   ${fname}  (could not convert existing IPTC to UTF-8)"
-    return 2
-  fi
-
-  if exiftool "${exif_args[@]}" "${file}" >/dev/null 2>&1; then
+  if ps_exiftool_write "${file}" "${exif_args[@]}"; then
     echo "  SET    ${fname}  (${fields_written} field(s) written)"
     return 0
   else
@@ -260,17 +206,14 @@ while [[ $# -gt 0 ]]; do
       SOURCE="$2"; shift 2 ;;
     -f|--force)
       FORCE=1; shift ;;
-    -r|--recursive)
-      RECURSIVE=1; shift ;;
-    -t|--types)
-      [[ $# -lt 2 ]] && die "$1 requires extensions"
-      FILE_TYPES="$2"; shift 2 ;;
-    -n|--dry-run)
-      DRY_RUN=1; shift ;;
     -h|--help)
       usage; exit 0 ;;
     -*)
-      die "Unknown option: $1" ;;
+      if ps_take_common_flag "recursive types dry_run files_from" "$@"; then
+        shift "${PS_SHIFT}"
+      else
+        die "Unknown option: $1"
+      fi ;;
     *)
       if [[ "${INPUT_DIR}" != "." ]]; then
         die "Only one DIRECTORY argument is supported"
@@ -278,6 +221,11 @@ while [[ $# -gt 0 ]]; do
       INPUT_DIR="$1"; shift ;;
   esac
 done
+
+# Common options (scripts/lib/common.sh)
+RECURSIVE="${PS_RECURSIVE}"
+DRY_RUN="${PS_DRY_RUN}"
+[[ -n "${PS_TYPES}" ]] && FILE_TYPES="${PS_TYPES}"
 
 # Validate
 if [[ ! -d "${INPUT_DIR}" ]]; then
@@ -310,12 +258,13 @@ log ""
 # Discover files
 tmpfile="$(mktemp)"
 trap "rm -f '${tmpfile}'" EXIT
-total="$(discover_files "${tmpfile}")"
+ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+total="${PS_FOUND}"
 log "Files found: ${total}"
 
 if [[ "${total}" -eq 0 ]]; then
   log "No matching files found."
-  exit 0
+  ps_exit_status
 fi
 
 # Process
@@ -323,8 +272,11 @@ updated=0
 skipped=0
 failed=0
 
+idx=0
 while IFS= read -r file; do
   [[ -z "${file}" ]] && continue
+  idx=$((idx + 1))
+  ps_progress "${idx}" "${total}" "${file}"
   result=0
   process_file "${file}" || result=$?
   case "${result}" in
@@ -336,6 +288,5 @@ done < "${tmpfile}"
 
 log ""
 log "Done: ${updated} updated, ${skipped} skipped, ${failed} failed"
-if [[ "${failed}" -gt 0 ]]; then
-  exit 3
-fi
+PS_FAILED=$((PS_FAILED + failed))
+ps_exit_status

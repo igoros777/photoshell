@@ -115,3 +115,75 @@ def test_replace_keyword_in_latin1_file(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     _assert_latin1_intact(jpg)
     assert read_tag(jpg, "Keywords") == "café, закат"
+
+
+# ---- Phase 0.5: shared discovery, --files-from, progress ----
+
+def _two_photos(tmp_path, tags=None):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", tags)
+    b = make_jpeg(photos / "b.jpg", tags)
+    listing = photos / "selection.txt"
+    listing.write_text("b.jpg\n")
+    return photos, a, b, listing
+
+
+def test_copyright_files_from_only_listed(tmp_path):
+    photos, a, b, listing = _two_photos(tmp_path)
+    proc = run_script("metadata_copyright.sh", ["-a", "Igor", "--files-from", listing], cwd=photos)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(b, "IPTC:By-line") == "Igor"
+    assert read_tag(a, "IPTC:By-line") == ""
+
+
+def test_replace_files_from_only_listed(tmp_path):
+    photos, a, b, listing = _two_photos(tmp_path, {"Caption-Abstract": "Sunset"})
+    proc = run_script("metadata_replace.sh", ["-s", "Sunset", "-R", "Dusk", "-F", "Caption-Abstract",
+                                              "--files-from", listing], cwd=photos)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(b, "Caption-Abstract") == "Dusk"
+    assert read_tag(a, "Caption-Abstract") == "Sunset"
+
+
+def test_scrub_files_from_only_listed(tmp_path):
+    photos, a, b, listing = _two_photos(tmp_path, {"Keywords": "secret"})
+    proc = run_script("scrub_selected_metadata.sh", ["--iptc", "Keywords", "--files-from", listing],
+                      cwd=photos)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(b, "Keywords") == ""
+    assert read_tag(a, "Keywords") == "secret"
+
+
+def test_writers_progress_lines(tmp_path):
+    photos, _, _, _ = _two_photos(tmp_path)
+    proc = run_script("metadata_copyright.sh", ["-a", "Igor"], cwd=photos,
+                      env={"PHOTOSHELL_PROGRESS": "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [l for l in proc.stdout.splitlines() if l.startswith("@@progress ")]
+    assert lines == ['@@progress {"i":1,"n":2,"file":"a.jpg"}', '@@progress {"i":2,"n":2,"file":"b.jpg"}']
+    assert "@@progress" not in run_script("metadata_copyright.sh", ["-a", "Igor"], cwd=photos).stdout
+
+
+def test_copyright_missing_listed_file_exit_3(tmp_path):
+    photos, a, b, listing = _two_photos(tmp_path)
+    listing.write_text("b.jpg\nmissing.jpg\n")
+    proc = run_script("metadata_copyright.sh", ["-a", "Igor", "--files-from", listing], cwd=photos)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "listed file not found: missing.jpg" in proc.stderr
+    assert read_tag(b, "IPTC:By-line") == "Igor"
+
+
+def test_writers_accept_no_recursive(tmp_path):
+    photos, a, _, _ = _two_photos(tmp_path)
+    sub = make_jpeg(photos / "sub" / "c.jpg")
+    proc = run_script("metadata_copyright.sh", ["-a", "Igor", "-r", "--no-recursive"], cwd=photos)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(a, "IPTC:By-line") == "Igor" and read_tag(sub, "IPTC:By-line") == ""
+
+
+def test_scrub_failure_counts_and_continues(tmp_path):
+    photos, a, b, _ = _two_photos(tmp_path, {"Keywords": "secret"})
+    (photos / "0bad.jpg").write_bytes(b"not a jpeg")
+    proc = run_script("scrub_selected_metadata.sh", ["--iptc", "Keywords"], cwd=photos)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert read_tag(a, "Keywords") == "" and read_tag(b, "Keywords") == ""

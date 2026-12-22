@@ -11,6 +11,7 @@
 # Scrub selected metadata fields from image files
 # ----------------------------------------------------------------------------
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 TARGET_DIR="."
@@ -121,7 +122,11 @@ while [[ $# -gt 0 ]]; do
       break
       ;;
     -*)
-      die "Unknown option: $1"
+      if ps_take_common_flag "files_from" "$@"; then
+        shift "${PS_SHIFT}"
+      else
+        die "Unknown option: $1"
+      fi
       ;;
     *)
       if [[ "${TARGET_DIR_SET}" -eq 1 ]]; then
@@ -183,14 +188,22 @@ build_find_args() {
   printf '%s\0' "${args[@]}"
 }
 
-readarray -d '' -t FIND_ARGS < <(build_find_args)
-while IFS= read -r -d '' file; do
-  FILES+=("${file}")
-done < <(find "${FIND_ARGS[@]}")
+SCRUB_TYPES="jpg,jpeg,tif,tiff,png,heic,heif,cr2,cr3,arw,dng,nef,raf,orf,rw2"
+if [[ -n "${PS_FILES_FROM}" ]]; then
+  list_tmp="$(mktemp)"
+  ps_discover_files "${list_tmp}" "${TARGET_DIR}" "${SCRUB_TYPES}" 0 "${PS_FILES_FROM}"
+  mapfile -t FILES < "${list_tmp}"
+  rm -f "${list_tmp}"
+else
+  readarray -d '' -t FIND_ARGS < <(build_find_args)
+  while IFS= read -r -d '' file; do
+    FILES+=("${file}")
+  done < <(find "${FIND_ARGS[@]}" | LC_ALL=C sort -z)
+fi
 
 if [[ "${#FILES[@]}" -eq 0 ]]; then
   echo "No matching image files found in: ${TARGET_DIR}"
-  exit 0
+  ps_exit_status
 fi
 
 declare -a TAG_ARGS
@@ -237,9 +250,18 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
 fi
 
 echo "Scrubbing metadata from ${#FILES[@]} file(s)..."
+idx=0
 for file in "${FILES[@]}"; do
-  exiftool -q -q "${TAG_ARGS[@]}" "${file}"
-  echo "Scrubbed: ${file}"
+  idx=$((idx + 1))
+  ps_progress "${idx}" "${#FILES[@]}" "${file}"
+  if exiftool -q -q "${TAG_ARGS[@]}" "${file}"; then
+    echo "Scrubbed: ${file}"
+    ps_ok
+  else
+    echo "FAIL: ${file}"
+    ps_fail
+  fi
 done
 
-echo "Done."
+echo "Done: ${PS_OK} scrubbed, ${PS_FAILED} failed."
+ps_exit_status
