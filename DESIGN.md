@@ -123,8 +123,8 @@ Pulse (running)   1.5s        ease-in-out (infinite)           Pipeline running 
 ### Pipeline column (top to bottom)
 1. Location fallback
 2. Preset dropdown + save/delete
-3. Step checklist (checkboxes + step names, grouped)
-4. Order warning (when the ticked order has concerns)
+3. Pipeline: the numbered steps in run order, then "+ Add step" (the grouped step checklist stays hidden as the form state)
+4. Order warning (when the order has concerns)
 5. Run (says what will happen), then Preview · Validate · Reset — sticky
 6. Keyboard shortcuts reference (dimmed)
 
@@ -140,10 +140,21 @@ Pulse (running)   1.5s        ease-in-out (infinite)           Pipeline running 
 ### Photo Grid
 - A `role="listbox"` (`aria-multiselectable`) of `role="option"` tiles; columns `repeat(auto-fill, minmax(168px, 1fr))`, gap 8px
 - Tile: 3:2 thumbnail (lazy-loaded via IntersectionObserver), file name in monospace with a middle ellipsis, subfolder (or, in library results, the folder as an accent link) in 11px muted text
-- Badges top-left on `rgba(0,0,0,.7)`: GPS (success colour), caption, keyword count, RAW (warning colour, monospace), video, Blur score (monospace); stock-check tags as before
+- Badges top-left on `rgba(0,0,0,.7)`: pick flag (success colour), reject mark (danger colour) or ★N (warning colour), GPS (success colour), caption, keyword count, RAW (warning colour, monospace), video, Blur score (monospace); stock-check tags as before. A rejected photo's thumbnail is at 40% opacity
 - Selected: 1px accent border, accent-muted background and a round accent check top-right; keyboard focus: 2px accent outline
 - Missing (a search result whose file is gone): 45% opacity, "missing" in the danger colour, never selectable
 - Hover: border brightens (no scale; flat)
+
+### Pipeline Builder
+- An ordered list (`role="list"`); each row: drag handle (grip, dim), step number (accent on accent-muted, 18px square), the step's icon and name (a button that opens its settings; it wraps rather than truncates), then 20px icon buttons: docs, ↑, ↓, × (danger on hover)
+- Row: `--ps-surface2`, 1px border; the step whose settings are open has an accent border; rows the order warning is about have a warning border and an outlined number
+- Dragging: the row at 50% opacity; the drop point is a 2px accent line above or below the row under the pointer
+- "+ Add step" opens an inline list grouped like the steps, each with a tick, the name and its description in 11px muted text; unavailable steps are dim and say why
+
+### Viewer
+- A full-window `role="dialog"` (`aria-modal`) over the workspace: a 48px bar (prev/next, file name and folder, "N of M", Rotate, Download, Close) and, below it, the photo on near-black and a 360px side panel (`--ps-surface`, 1px left border)
+- Side panel, top to bottom: the camera line; the editor (stars in the warning colour, reject in danger and pick in success when on; headline, caption, keyword chips; a status line); the tag filter; the tag groups (11px uppercase group names, then label/value rows with 1px dividers)
+- Focus stays inside while it's open; Esc closes it and returns focus to the photo's tile. Under 900px the side panel goes below the photo.
 
 ### Map View
 - OpenStreetMap tiles (street view only, no satellite toggle)

@@ -79,11 +79,14 @@ flowchart TD
 | | Stock Compliance | Validates photos against stock agency submission rules (file size, dimensions, format, color space, metadata) |
 | | Scrub Metadata | Clears selected EXIF/IPTC fields (destructive — use with care) |
 
-## Step Ordering
+## Pipeline builder
 
-Steps are organized into five groups in the sidebar. PhotoShell validates step order automatically. If steps are in a suboptimal order (e.g., Geo Rename before GPS Fill), a warning appears with a **Reorder** button to fix it.
+The left column shows the **pipeline**: the steps that will run, numbered, in the order they run.
 
-The recommended order follows a logical pipeline: ingest and prepare metadata first, then AI annotation and auditing, then organize and cull, then manual metadata editing, and finally catalog/output steps.
+- **+ Add step** lists every step by group, with what it does. A step you add goes in at its recommended place (ingest and prepare first, then AI annotation and auditing, organize and cull, metadata editing, and catalog/output steps last). Steps already in the pipeline are ticked; a step that can't be used here says why (e.g. Create Project Folders runs on its own; Geo steps need `GEOCODIO_API_KEY`).
+- **Reorder** by dragging a row, with its ↑/↓ buttons, or with **Alt+↑/↓** on its name. **×** removes it. Clicking its name opens its settings on the right.
+- **Order warnings:** PhotoShell still checks the order. If it's risky (e.g. Geo Rename before GPS Fill), the rows involved are marked and a warning above Run offers the suggested order or **Keep my order**.
+- **Presets** save the pipeline with its order and settings; loading one restores both (an older preset without an order gets the recommended one).
 
 ## Ollama Integration
 
@@ -178,17 +181,34 @@ Undo doesn't delete files a run created (contact sheets, Blur's folders, backups
 
 ## Workflow Presets
 
-Save your current step configuration as a named preset for reuse:
+Save your current pipeline and its settings as a named preset for reuse:
 
-- **Save** — click the floppy icon next to the preset dropdown, enter a name
-- **Load** — select a preset from the dropdown to fill all step settings
+- **Save** — click the floppy icon next to the preset dropdown, enter a name (the pipeline's order is saved too)
+- **Load** — select a preset from the dropdown: its steps, in its order, and all their settings; a step that isn't available here is left out, with a message
 - **Delete** — click the trash icon to remove the selected preset
 
 Presets are stored as JSON files in `.photoshell/presets/`.
 
-## Photo Preview
+## Viewer
 
-Double-click a photo (or **Open** in the inspector) for a full-size preview. Its buttons: **Rotate**, **EXIF** and **IPTC** (the full metadata in a table) and **Download** (the original file). The footer shows the path, headline, caption, description and keywords.
+**Space** on a photo (or a double-click, or **Open** in the inspector) opens the viewer: the photo full size, with its file name, folder and camera line.
+
+- **←/→** step through the grid's photos (further pages load as you go; missing photos are skipped); **Home/End** jump; **Esc** returns to the grid, on that photo.
+- **Rotate** turns the view only (the file isn't changed); **Download** fetches the original.
+- **Every tag**, grouped as Camera, Exposure, GPS, IPTC, XMP, File and Other. Type in the filter box (e.g. `iso`) to show only the matching rows; Esc clears it.
+- **Edit in place:** headline, caption and keywords (type a keyword and press Enter or a comma; × removes one). Enter or leaving the field saves; Esc reverts. Stars, reject and pick have buttons too. The status line says "Saving…", "Saved · Undo", or "Waiting for the run in this folder…" while a run holds the folder (the edit is saved after it).
+- **Ctrl/Cmd+Z** undoes the last change made in the viewer, then the one before.
+
+Each field is written in its IPTC and XMP forms, so Lightroom and Bridge see the same values: headline (`IPTC:Headline`, `XMP-photoshop:Headline`), caption (`IPTC:Caption-Abstract`, `XMP-dc:Description`), keywords (`IPTC:Keywords`, `XMP-dc:Subject`) and stars (`XMP-xmp:Rating`). A file type that can't hold a field (WebP and GIF take XMP but not IPTC) is reported. See <a href="#" class="docs-internal-link" data-doc="edit_metadata">edit_metadata.md</a>.
+
+## Ratings and picks
+
+As in Lightroom: **`0`–`5`** set the stars, **`X`** rejects, **`P`** picks, **`U`** clears the flags (pick and reject exclude each other). The keys act on the photo in the viewer, or on the selected photos in the grid, where one press is one run for all of them.
+
+- **Stars and reject** are written into the photo (`XMP:Rating`; −1 means rejected). RAW files are written in place, like every other step; note that Lightroom and Bridge read stars on proprietary RAW files from `.xmp` sidecars only.
+- **Picks** have no standard XMP field, so PhotoShell keeps them in the library catalog (set the library in Settings). They follow renames and survive catalog updates and rebuilds.
+- Tiles show a flag for picked photos, a red mark (and dimmed photo) for rejected ones, and ★N for stars. The **Rated** chip shows the photos with stars; search with `rating:>=3`, `has:rating`, `!rating`, `is:reject`, `is:pick`.
+- Every change is a recorded run: the Runs tab folds consecutive edits into one **Edits · N photos** row, which opens to each edit with its own Undo.
 
 ## Drag-and-Drop
 
@@ -207,7 +227,9 @@ Create a timestamped `.tar.gz` archive of the photo directory before processing.
 | `V` | Validate the workflow |
 | `?` | Show this help |
 | `Ctrl/Cmd-A` | Select every photo that matches |
-| `Esc` | Clear the selection; with nothing selected, cancel a running pipeline |
+| `Esc` | Close an open dialog or the viewer; else clear the selection; with nothing selected, cancel a running pipeline |
+| `←` / `→`, `Home` / `End` | In the viewer: previous / next photo, first / last |
+| `Alt+↑` / `Alt+↓` | On a pipeline step's name: move it up / down |
 | Arrows, `Enter` | In the grid: move, show in the inspector |
 | `Space` | Open the viewer (`Ctrl/Cmd+Space` selects or deselects the photo) |
 | `0`–`5`, `X`, `P`, `U` | Stars, reject, pick, clear the flags (the selected photos, or the photo in the viewer) |

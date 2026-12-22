@@ -1277,6 +1277,7 @@ DOCS_MAP = {
     "gopro_geo_rename": "gopro_geo_rename.md",
     "contact_sheet": "contact_sheet.md",
     "scrub_metadata": "scrub_selected_metadata.md",
+    "edit_metadata": "edit_metadata.md",
     "search_exif_iptc": "search_exif_iptc.md",
     "web_ui_help": "web_ui_help.md",
     "design_system": "../DESIGN.md",

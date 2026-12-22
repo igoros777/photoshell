@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.1.0 — 2026-12-22
+
+Look at a photo full size and fix its headline, caption, keywords, stars, reject and pick in place — every change recorded and undoable — and build the pipeline as an explicit ordered list.
+
+### Upgrading from 2.0.0
+- **Space opens the viewer** (it used to toggle the photo's selection): use **Ctrl/Cmd+Space** or Ctrl/Cmd-click to select. A double-click and the inspector's **Open** open the viewer too; the old preview window remains for the map.
+- **Steps run in the order the pipeline lists them**, not the order you ticked them: a new step goes in at its recommended place, and you can drag it. **Presets now keep their order**; an older preset gets the recommended one.
+- **Picks need the library**: they're kept in the library catalog (XMP has no pick flag). Set the library in Settings and build its catalog to use `P`, `is:pick` and the pick badge. Stars and reject are written into the photos and work anywhere.
+- **RAW files get their stars written into the file**, like every other PhotoShell step (no sidecars). Lightroom and Bridge read stars on proprietary RAW files from `.xmp` sidecars only, so they won't show stars set here on those files.
+- **Removed endpoints** the page no longer used: `POST /api/search`, `POST /api/search/structured` (and its status), `GET /api/catalog/search`, and `/api/ai_search` without a `scope`. The command-line `scripts/search_exif_iptc.sh` is unchanged.
+- **Folders named `analyzed` or `scenes`** are hidden only when they hold Blur's output (`NNNN_<name>` files; `scene_NNNNNNNNNN` folders); a folder of your own with one of those names is listed now.
+- `/api/copy_files` runs as a job (202 with its id; the result comes from `/api/status`). The library's coverage in Library scope needs its catalog.
+
+### Viewer and editing
+- **Viewer** (Space, double-click, or Open): the photo at 1600px; ←/→ through the grid's photos (loading further pages), Home/End; Rotate (view only) and Download; every tag grouped as Camera, Exposure, GPS, IPTC, XMP, File, Other, with a filter.
+- **Edit in place:** headline, caption and keyword chips (Enter or leaving the field saves, Esc reverts), stars, reject and pick. Each field is written in its IPTC and XMP forms; caption never touches `EXIF:ImageDescription`. A file type that can't hold a field (WebP, GIF: no IPTC) is reported. **Ctrl/Cmd+Z** undoes the last change made in the viewer.
+- **Every edit is a run** (the hidden Edit metadata step, `scripts/edit_metadata.sh`): recorded, listed in Runs and undoable. Edits go through one queue in order; an edit made while a run holds the folder waits for it.
+- **Stars, reject and pick, as in Lightroom:** `0`–`5`, `X`, `P`, `U` on the viewer's photo or on the grid's selection (one run for all of them). Tiles show a flag, a reject mark (and dim the photo) or ★N; the inspector shows them; a **Rated** chip filters to the photos with stars. Search: `rating:>=3`, `rating:1..3`, `has:rating`, `!rating`, `is:reject`, `is:pick`.
+- **Picks** live in the library catalog, recorded as runs (undo and redo), follow renames and survive catalog updates; a full Build now builds into a new file and swaps it in, so searches during a rebuild use the old catalog.
+- **Runs** fold consecutive edits into one "Edits · N photos" row; a pick's changes read "Pick: no → yes".
+
+### Pipeline builder
+- The steps that will run, numbered, in run order. **+ Add step** lists every step by group with its description and inserts it at its recommended place; drag, ↑/↓ or Alt+↑/↓ reorder; × removes; the name opens the settings. Order warnings mark the rows involved.
+- Presets save the order and apply steps the way a click does (step numbers and warnings update).
+
+### Fixes and smaller changes
+- Undo: shows its progress and can be cancelled (what it restored is recorded); rename chains are undone newest first; a file another photo has taken the name of is left alone; undoing a project's undo marks the project "redone".
+- Runs: Delete is refused while the run is being undone, and deleting an undo clears its original's "Undone"; a damaged `run.json` no longer breaks the listing; the listing is cached until a record changes (cheaper polling of project folders).
+- A project whose subfolders can't keep undo records asks before running without undo; so does a record that can't be created.
+- Sync EXIF & Rename through a symlinked folder restores the kept export byte for byte on undo.
+- Locks fold letter case on case-insensitive disks; the busy toast's "Show" opens the folder of the running job.
+- Set GPS Location's preview lists the XMP rows the run writes when EXIF can't be written.
+- Stored scope/view/drawer tab are checked; Esc closes an open dialog before clearing the selection; the selection follows photos a run renamed; the library check compares normalised paths.
+- Copy runs as a job with progress; an unwritable destination is reported per photo.
+- Summaries reuse the per-file cache; the Update Catalog step takes its catalog's lock; Unicode folder names match in either normal form; number filters reject NaN/Infinity.
+- Fixed: any step change re-enabled the Geo steps when `GEOCODIO_API_KEY` is missing.
+
 ## 2.0.0 — 2026-12-22
 
 A photo-centric workspace. The photos fill the middle of the screen; you select photos and run steps on exactly those — in one folder, across subfolders, or across shoots found by searching the whole library — with a preview first and undo afterwards. One search bar replaces the four-tab search panel, and the library catalog keeps itself up to date.

@@ -31,3 +31,7 @@ scripts/edit_metadata.sh --caption "" IMG_0003.jpg        # remove the caption
 ```
 
 Exit status: 0 all edited, 1 usage error, 3 some files failed.
+
+## From the web UI
+
+The viewer's fields and the star and flag keys (`0`–`5`, `X`, `U`; and `P`, which is a catalog change, not this script) run this script as the hidden **Edit metadata** step through the normal run path: the folder's lock, a before/after record and an entry in the Runs tab, so each edit can be undone. Edits are sent one at a time, in order; an edit made while a run holds the folder waits for it. The page never adds this step to the visible pipeline.

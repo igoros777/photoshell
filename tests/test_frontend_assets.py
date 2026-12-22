@@ -360,3 +360,11 @@ def test_presets_keep_the_order():
     apply = app_js[app_js.index("function applyPreset(config)"):][:3000]
     # steps go through the click's change path, then the saved order
     assert "setStepEnabled(" in apply and "restoreOrder(" in apply and "setStepOrder(" in apply
+
+
+def test_help_page_doc_links_resolve(client):
+    help_text = (REPO / "docs" / "web_ui_help.md").read_text()
+    keys = set(re.findall(r'data-doc="([^"]+)"', help_text))
+    assert "edit_metadata" in keys
+    for key in keys:
+        assert client.get("/api/docs/" + key).status_code == 200, key

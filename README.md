@@ -175,9 +175,12 @@ The server listens on `127.0.0.1` only. Under WSL, a browser on the same Windows
 
 One screen: the photos fill the middle, the steps are on the left (Run and Preview always in view), the clicked photo or step is on the right, and Runs / Log / Preview sit in a panel at the bottom. The header shows the open folder (click it for recent folders), its photo count, GPS share and dates, the library catalog's state and Settings. The last folder, recent folders, library, view, search and layout are remembered between visits.
 
-- **Photos and subfolders** — the grid shows the folder's photos and every photo below it, each with its subfolder; "This level only" shows just the folder. Hidden folders and Blur's output folders are never listed. Badges: GPS, caption, keyword count, RAW, video, Blur score, stock-check results.
-- **Selection** — click, Shift-click (range), Ctrl/Cmd-click (toggle), Ctrl/Cmd-A (every matching photo), Esc (none), All / None / Invert. **Run and Preview act on the selected photos** — in one folder, or across subfolders and shoots (one undoable record per folder); with nothing selected, on every photo-holding folder below the open one. The Run button says what will happen ("Run 2 steps on 3 photos").
-- **Coverage chips** — GPS 13/21 · Caption 0/21 · Keywords 2/21 · Headline 0/21. A chip shows the photos missing that field; "▸ Annotate" / "▸ Fill GPS" ticks the step that fills it in and selects those photos.
+- **Photos and subfolders** — the grid shows the folder's photos and every photo below it, each with its subfolder; "This level only" shows just the folder. Hidden folders and Blur's output folders are never listed. Badges: picked, rejected (the photo is dimmed) or its stars, GPS, caption, keyword count, RAW, video, Blur score, stock-check results.
+- **Viewer** — **Space** (or a double-click, or **Open** in the inspector) shows the photo full size: ←/→ step through the grid's photos, Home/End jump, Esc returns to the grid. Beside it, every tag grouped (Camera, Exposure, GPS, IPTC, XMP, File, Other) with a filter box, and the photo's headline, caption, keywords, stars and flags to edit in place: Enter (or leaving the field) saves, Esc reverts, **Ctrl/Cmd+Z** undoes the last change made there.
+- **Stars, reject and pick** — as in Lightroom: `0`–`5` set the stars, `X` rejects, `P` picks, `U` clears the flags — on the photo in the viewer, or on the selected photos in the grid (one run for all of them). Stars and reject are written into the photo (`XMP:Rating`, −1 for rejected); picks are kept in the library catalog (XMP has no pick flag), so they need the library set in Settings. Every change is a recorded run, so the Runs tab can undo it; consecutive edits fold into one "Edits · N photos" row there.
+- **Selection** — click, Shift-click (range), Ctrl/Cmd-click or Ctrl/Cmd+Space (toggle), Ctrl/Cmd-A (every matching photo), Esc (none), All / None / Invert. **Run and Preview act on the selected photos** — in one folder, or across subfolders and shoots (one undoable record per folder); with nothing selected, on every photo-holding folder below the open one. The Run button says what will happen ("Run 2 steps on 3 photos").
+- **Coverage chips** — GPS 13/21 · Caption 0/21 · Keywords 2/21 · Headline 0/21 · Rated 3/21. A chip shows the photos missing that field (Rated: the photos with stars); "▸ Annotate" / "▸ Fill GPS" ticks the step that fills it in and selects those photos.
+- **Pipeline** — the steps that will run, as a numbered list in the left column. **+ Add step** lists every step by group and puts it at its recommended place; drag a row (or its ↑/↓ buttons, or Alt+↑/↓) to reorder, × removes it, and its name opens its settings. Steps run in the order shown, and the order warning still flags risky orders. Presets save the list and its order.
 - **Copy selected to…** — copies the selected photos into another folder, never overwriting ("a (2).jpg").
 - **Inspector** — the clicked photo's preview, one-line camera summary (`X-T3 · XF16-55 @ 23mm · f/8 · 1/250 · ISO 160 · 2021-07-04 06:08 · Lewes, DE`), headline, caption, keywords and GPS; or the clicked step's settings.
 
@@ -192,7 +195,8 @@ One search bar: **This folder** (and below) or **Library** (every shoot). Narrow
 | A field | `camera:X-T3`, `lens:16-55`, `kw:sunset`, `caption:barn`, `place:Lewes`, `file:DSC_` |
 | Numbers | `iso:>3200`, `f:2.8..5.6`, `focal:35` |
 | Dates | `date:2025-06`, `date:2025-06-01..2025-06-09` |
-| Has / missing | `has:gps`, `!caption` (gps, caption, keywords, headline, description) |
+| Has / missing | `has:gps`, `!caption` (gps, caption, keywords, headline, description, rating) |
+| Stars and flags | `rating:>=3`, `rating:5`, `rating:1..3`, `has:rating` (any stars), `!rating`, `is:reject`, `is:pick` |
 | Media | `type:video` |
 | Any metadata field | `tag:EXIF:LensModel=XF16-55`, `tag:Headline~^Sun` (regex) |
 | EXIF or IPTC fields only | `exif:fujifilm`, `iptc:wedding` |
@@ -221,13 +225,13 @@ Set the library folder once in **Settings** (the folder holding all your shoots)
 - **Metadata replace** — find and replace text across 20 EXIF/IPTC/XMP fields with keyword-aware handling, regex, case-insensitive matching, and field discovery
 - **Copyright / Creator** — batch-write photographer name, copyright, email, website, credit, source to all photos with `%Y` year substitution
 - **Consistency audit** — Ollama-powered detection of outliers in AI-generated descriptions (wrong event names, location mismatches, tone drift) with 4 selectable prompts
-- **Photo preview** — double-click a photo for the full-size preview, with Rotate, EXIF and IPTC tables, and Download
+- **Photo viewer** — Space or a double-click shows the photo full size, with every tag grouped and filterable, Rotate (view only) and Download, and in-place editing of headline, caption, keywords, stars and flags
 - **Contact sheet splitting** — automatically split large collections across multiple sheets (configurable max images per sheet); in a run across folders, one sheet covers them all
 - **Stock compliance** — validate photos against stock agency submission rules (Shutterstock, Adobe Stock, Getty, Alamy, and 5 more) checking file size, dimensions, format, color space, and metadata. Per-file pass/fail/warning results shown as colored tags on thumbnails with a click-to-expand detail modal
 - **Author profiles** — save and load photographer identity (name, copyright, email, website, credit, source) as named profiles in the Copyright/Creator step. Dropdown with email + URL preview, auto-fill copyright from author name
 - **Create Project Folders** — wraps `photofolders.sh` to create standardized folder hierarchies with a visual equipment editor, config load/save, and dry-run preview
 - **Backup** — create timestamped archives with size estimation. Compression options: none (default for photos), pigz (parallel, `-0` store mode), gzip, or auto-detect. Cancel button removes incomplete archives
-- **Keyboard shortcuts** — `R` (run), `/` (folder), `V` (validate), `?` (help), `Ctrl/Cmd-A` (select all), `Esc` (clear the selection, or cancel a run)
+- **Keyboard shortcuts** — `R` (run), `/` (folder), `V` (validate), `?` (help), `Space` (viewer), `0`–`5` / `X` / `P` / `U` (stars and flags), `Ctrl/Cmd-A` (select all), `Esc` (close a dialog, clear the selection, or cancel a run)
 - **Completion sounds** — audio notification on pipeline success or failure
 
 ### Preview, undo and run history
@@ -237,7 +241,8 @@ Set the library folder once in **Settings** (the folder holding all your shoots)
 - **Undo this run** puts back every field the run changed and reverses its renames. A field changed again since the run (by hand, by another run or another app) is left alone and listed as skipped. Undo is itself a run, so it can be undone ("redone"). Sync EXIF & Rename keeps the exports it replaces for 14 days, so its undo restores them byte for byte; after that it restores fields and names only.
 - **What isn't undone:** files a run creates (contact sheets, Blur's `analyzed`/`selected` folders, backups, catalog and Stock Compliance results). Undo restores EXIF, IPTC and XMP fields and file names; it can't bring back embedded data a step deletes outright, such as an embedded thumbnail or camera maker notes removed by Scrub with `all`. Changes and the undo log name anything that can't be restored. Runs made before 1.9.0 have no record.
 - **Where it's kept:** `<photo folder>/.photoshell/runs/<run id>/` holds the run's log and what it changed (metadata only, never pixels). Runs are kept 90 days and at most 50 per folder; **Delete** removes one (it can't be undone after that).
-- **One run per folder:** a second run, preview or undo on a folder (or a parent or subfolder of it) that already has one running is refused with a "Show" link to the running one. Backups block runs in the folder they're archiving.
+- **Edits are runs too:** a headline, caption, keyword, star or reject change from the viewer or the grid is a run of the hidden **Edit metadata** step (`scripts/edit_metadata.sh`), and a pick or unpick is a recorded catalog change; both are listed and undone like any run. Undo shows its progress and can be cancelled (what it restored so far is kept, and can be undone).
+- **One run per folder:** a second run, preview or undo on a folder (or a parent or subfolder of it) that already has one running is refused with a "Show" link that opens the folder of the running one. Backups block runs in the folder they're archiving. An edit made while a run holds its folder waits for it ("Waiting for the run in this folder…") and is saved after it.
 - If a folder can't hold run records (read-only), the app asks before running without undo.
 
 ### Design
@@ -279,6 +284,7 @@ The photo-processing scripts share one helper, [`scripts/lib/common.sh`](scripts
 - [`scripts/geo_rename_photos.sh`](scripts/geo_rename_photos.sh): Rename photos using capture timestamp, camera model, and reverse-geocoded location, with optional date-based folder structure.
 - [`scripts/gopro_geo_rename.sh`](scripts/gopro_geo_rename.sh): Rename GoPro MP4 clips with capture time, reverse-geocoded location, duration, and original filename.
 - [`scripts/search_exif_iptc.sh`](scripts/search_exif_iptc.sh): Search EXIF/IPTC metadata text across supported image/raw/video files with field, type, and recursion filters.
+- [`scripts/edit_metadata.sh`](scripts/edit_metadata.sh): Set a photo's headline, caption, keywords and star rating (IPTC and XMP together); the web UI's viewer edits run it.
 - [`scripts/scrub_selected_metadata.sh`](scripts/scrub_selected_metadata.sh): Clear selected EXIF/IPTC fields with optional exact tag selectors (`--exif`, `--iptc`) and recursion control.
 - [`scripts/backup_folder.sh`](scripts/backup_folder.sh): Create timestamped `.tar.gz` archives of a photo directory with optional recursion.
 - [`scripts/catalog_build.sh`](scripts/catalog_build.sh): Scan photo directories and index EXIF/IPTC metadata into SQLite for fast searching. Supports file type filtering, depth limiting, filename/folder patterns, and parallel exiftool workers. Four modes: build, update, prune, stats.
@@ -301,6 +307,7 @@ The photo-processing scripts share one helper, [`scripts/lib/common.sh`](scripts
 - [`docs/geo_rename_photos.md`](docs/geo_rename_photos.md): Why this script exists, how naming and folder structure work, requirements, usage, and limitations.
 - [`docs/gopro_geo_rename.md`](docs/gopro_geo_rename.md): Why this script exists, how filename construction works, requirements, usage, and limitations.
 - [`docs/search_exif_iptc.md`](docs/search_exif_iptc.md): EXIF/IPTC metadata search behavior, field/media filters, recursive control, and examples.
+- [`docs/edit_metadata.md`](docs/edit_metadata.md): The fields edit_metadata.sh writes (IPTC and XMP pairs), what a file type can't hold, and how the viewer uses it.
 - [`docs/scrub_selected_metadata.md`](docs/scrub_selected_metadata.md): Metadata scrub behavior, default tags, exact EXIF/IPTC selector usage, recursion modes, and safety notes.
 
 ## Project
