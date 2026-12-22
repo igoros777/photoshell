@@ -149,3 +149,16 @@ def test_copyright_list_entry_with_leading_dash(tmp_path):
                       cwd=photos)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert read_tag(odd, "EXIF:Artist") == "Jane"
+
+
+def test_blur_parallel_workers_keep_records_whole(tmp_path):
+    # Many names with line breaks and 8 workers: records must never interleave
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"DateTimeOriginal": "2024:04:30 07:00:00"}, size="320x240")
+    for i in range(24):
+        shutil.copy(a, photos / ("odd %02d\nname.jpg" % i))
+    proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "analyze", "-j", "8"], cwd=photos, timeout=180)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "cannot stat" not in out and "FAIL" not in out
+    assert len(list((photos / "analyzed").iterdir())) == 25

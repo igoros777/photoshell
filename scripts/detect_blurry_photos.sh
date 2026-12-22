@@ -224,23 +224,49 @@ blur_score() {
 
 # Worker function for parallel blur scoring.
 # Outputs "score\tfilepath" per image ("ERR\tfilepath" if unscorable).
+# Each worker writes its record to a file of its own: bash's printf writes a
+# record containing a line break in two pieces, so records appended to one
+# shared file could interleave. ".part" files are renamed to ".rec" when
+# complete, which is what the progress watcher counts.
 _blur_score_worker() {
   local image="$1"
-  local score
+  local score part
   score="$(blur_score "${image}")"
-  printf '%s\t%s\0' "${score}" "${image}"
+  part="$(mktemp "${BLUR_PARTS_DIR}/XXXXXXXX.part")" || return 1
+  printf '%s\t%s\0' "${score}" "${image}" > "${part}" && mv -- "${part}" "${part%.part}.rec"
 }
 
 # Score images in parallel; appends NUL-terminated "score\tfilepath" records
-# to $1 (a file name may contain a line break).
+# to $1 (a file name may contain a line break). $BLUR_PARTS_DIR (an empty
+# temporary folder) collects the workers' records first.
 _score_images_parallel() {
   local out_file="$1"
   shift
   BLUR_CONVERT_STR="${CONVERT_CMD[*]}"
-  export BLUR_CONVERT_STR WINDOW BLUR_MAX_EDGE
+  export BLUR_CONVERT_STR WINDOW BLUR_MAX_EDGE BLUR_PARTS_DIR
   export -f blur_score _blur_score_worker
   printf '%s\0' "$@" | xargs -0 -P "$(_get_parallel_jobs)" -I{} \
-    bash -c '_blur_score_worker "$1"' _ {} >> "${out_file}"
+    bash -c '_blur_score_worker "$1"' _ {}
+  find "${BLUR_PARTS_DIR}" -maxdepth 1 -name '*.rec' -print0 | xargs -0 -r cat >> "${out_file}"
+}
+
+# Score into $1 using a fresh parts folder (removed afterwards); with
+# "@@progress" lines (_score_images) or without (_score_images_quietly,
+# for per-scene scoring, which reports progress by scene).
+_score_images() {
+  local out_file="$1"
+  shift
+  BLUR_PARTS_DIR="$(mktemp -d)" || die "Failed to create temp folder"
+  _score_images_with_progress "${out_file}" "$@"
+  rm -rf -- "${BLUR_PARTS_DIR}"
+}
+
+_score_images_quietly() {
+  local out_file="$1"
+  shift
+  BLUR_PARTS_DIR="$(mktemp -d)" || die "Failed to create temp folder"
+  _score_images_parallel "${out_file}" "$@"
+  rm -rf -- "${BLUR_PARTS_DIR}"
 }
 
 # Same, reporting "@@progress" (scored so far / total) while the parallel
@@ -258,10 +284,12 @@ _score_images_with_progress() {
   local scorer=$!
   while kill -0 "${scorer}" 2>/dev/null; do
     sleep 0.5
-    done_count="$(tr -cd '\0' < "${out_file}" | wc -c)"
+    done_count="$(find "${BLUR_PARTS_DIR}" -maxdepth 1 -name '*.rec' | wc -l)"
     done_count="${done_count// /}"
     if [[ "${done_count}" -gt 0 && "${done_count}" -ne "${printed}" ]]; then
-      last="$(tr '\0' '\n' < "${out_file}" | tail -n 1)"
+      # The newest record names the file just scored (part names are plain)
+      last="$(find "${BLUR_PARTS_DIR}" -maxdepth 1 -name '*.rec' -printf '%T@ %p\n' | sort -n | tail -n 1)"
+      last="$(tr '\0' '\n' < "${last#* }" 2>/dev/null | head -n 1)"
       ps_progress "${done_count}" "${total}" "${last#*$'\t'}"
       printed="${done_count}"
     fi
@@ -459,7 +487,7 @@ run_analyze() {
 
   # Score all images in parallel, collect results
   score_file="$(mktemp)" || die "Failed to create temp file"
-  _score_images_with_progress "${score_file}" "${IMAGES[@]}"
+  _score_images "${score_file}" "${IMAGES[@]}"
 
   # Process results
   while IFS=$'\t' read -r -d '' score image; do
@@ -669,7 +697,7 @@ pick_best_per_scene() {
     # Score scene images in parallel
     local scene_score_file
     scene_score_file="$(mktemp)" || die "Failed to create temp file"
-    _score_images_parallel "${scene_score_file}" "${scene_images[@]}"
+    _score_images_quietly "${scene_score_file}" "${scene_images[@]}"
 
     while IFS=$'\t' read -r -d '' score image; do
       [[ -z "${image}" ]] && continue
