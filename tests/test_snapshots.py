@@ -271,7 +271,8 @@ def test_diff_records_renames_of_files_without_snapshot(tmp_path):
     renamed = tmp_path / "20240501-GH010137.MP4"
     clip.rename(renamed)
     changes = snapshots.diff({}, {}, [(str(clip), str(renamed))])
-    assert changes == [{"path": str(clip), "new_path": str(renamed), "tags": {}, "state": None, "kept": False}]
+    assert changes == [{"path": str(clip), "new_path": str(renamed), "tags": {}, "state": None, "kept": False,
+                        "seq": 0}]
     result = snapshots.undo_changes(changes)
     assert result["renamed_back"] == 1 and clip.exists() and not renamed.exists()
 

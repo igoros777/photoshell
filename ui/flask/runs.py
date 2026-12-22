@@ -17,6 +17,7 @@ after KEPT_FILES_DAYS.
 """
 
 import json
+import math
 import os
 import re
 import secrets
@@ -151,8 +152,36 @@ def load_run(photo_dir, run_id):
         return None
     if not isinstance(run, dict) or run.get("id") != run_id:
         return None
+    _coerce(run)
     run["photo_dir"] = photo_dir      # the folder may have moved since
     return run
+
+
+def _number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if math.isfinite(number) else 0
+
+
+def _coerce(run):
+    """A damaged or hand-edited run.json must never break the listing: fix the field types."""
+    run["created_at"] = _number(run.get("created_at"))
+    if run.get("finished_at") is not None:
+        run["finished_at"] = _number(run.get("finished_at"))
+    if not isinstance(run.get("steps"), list):
+        run["steps"] = []
+    if not isinstance(run.get("counts"), dict):
+        run["counts"] = {}
+    if not isinstance(run.get("kind"), str):
+        run["kind"] = "run"
+    for key in ("undone_by", "redone_by", "undo_of", "project_id"):
+        if run.get(key) is not None and not isinstance(run[key], str):
+            run[key] = None
+    if "children" in run and not (isinstance(run["children"], list) and
+                                  all(isinstance(c, list) and len(c) == 2 for c in run["children"])):
+        run["children"] = []
 
 
 def append_log(run, text):

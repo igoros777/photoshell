@@ -22,13 +22,16 @@ import uuid
 from exiftool_service import get_service, parse_json
 
 SNAPSHOT_ARGS = ["-n", "-G1", "-a", "-struct", "-fast2", "-EXIF:all", "-IPTC:all", "-XMP:all",
-                 "-x", "IPTC:CodedCharacterSet"]
+                 "-File:ImageWidth", "-File:ImageHeight", "-x", "IPTC:CodedCharacterSet"]
 _EXCLUDED_GROUPS = {"MakerNotes", "Composite", "File", "System", "ExifTool"}
 _EXCLUDED_NAME = re.compile(r"(Offsets?|Length|ByteCounts|ThumbnailImage|PreviewImage)$")
 
 
 # Not restorable, but its loss must be reported: an embedded thumbnail
 THUMBNAIL_MARKER = "~thumbnail"
+# Which photo this is: capture time, camera and size (a different photo that
+# later took the same name has another)
+IDENTITY = "~id"
 
 
 def _keep(tag, value):
@@ -40,10 +43,32 @@ def _keep(tag, value):
     return not (isinstance(value, str) and value.startswith("(Binary data"))
 
 
+def _first(record, names):
+    for name in names:
+        value = record.get(name)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def fingerprint(record):
+    """DateTimeOriginal|SubSecTimeOriginal|Model|WxH of an exiftool -G1 record, or None."""
+    parts = [_first(record, ["ExifIFD:DateTimeOriginal", "XMP-exif:DateTimeOriginal"]),
+             _first(record, ["ExifIFD:SubSecTimeOriginal"]),
+             _first(record, ["IFD0:Model"]).strip(),
+             "%sx%s" % (_first(record, ["File:ImageWidth"]), _first(record, ["File:ImageHeight"]))]
+    if not any(parts[:3]) and parts[3] == "x":
+        return None
+    return "|".join(parts)
+
+
 def _record_tags(record):
     tags = {t: v for t, v in record.items() if _keep(t, v)}
     if any(k.startswith("IFD1:Thumbnail") for k in record):
         tags[THUMBNAIL_MARKER] = "present"
+    identity = fingerprint(record)
+    if identity:
+        tags[IDENTITY] = identity
     return tags
 
 
@@ -88,16 +113,19 @@ def file_state(path):
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
-def final_paths(renames):
-    """Map each original path to where a sequence of renames left it."""
+def final_paths(renames, sequence=None):
+    """Map each original path to where a sequence of renames left it.
+
+    ``sequence``, if given, gets each original path's last rename's index."""
     final = {}
-    for frm, to in renames:
+    for i, (frm, to) in enumerate(renames):
         moved = [orig for orig, cur in final.items() if cur == frm]
-        if moved:
-            for orig in moved:
-                final[orig] = to
-        else:
-            final[frm] = to
+        if not moved:
+            moved = [frm]
+        for orig in moved:
+            final[orig] = to
+            if sequence is not None:
+                sequence[orig] = i
     return final
 
 
@@ -107,12 +135,14 @@ def diff(before, after, renames=()):
     ``after`` is keyed by each file's path after the renames. Unchanged files
     are omitted unless they were renamed.
     """
-    final = final_paths(renames)
+    sequence = {}
+    final = final_paths(renames, sequence)
     entries = []
     # Renamed files that had no snapshot (e.g. videos): the rename is still undoable
     for orig, new_path in final.items():
         if orig not in before and new_path != orig:
-            entries.append({"path": orig, "new_path": new_path, "tags": {}, "state": None, "kept": False})
+            entries.append({"path": orig, "new_path": new_path, "tags": {}, "state": None, "kept": False,
+                            "seq": sequence[orig]})
     for path, old_tags in before.items():
         new_path = final.get(path)
         if new_path == path:
@@ -121,7 +151,8 @@ def diff(before, after, renames=()):
         new_tags = after.get(current)
         if new_tags is None:
             if new_path:
-                entries.append({"path": path, "new_path": new_path, "tags": {}, "state": None, "kept": False})
+                entries.append({"path": path, "new_path": new_path, "tags": {}, "state": None, "kept": False,
+                                "seq": sequence[path]})
             continue
         changed = {}
         for tag in sorted(set(old_tags) | set(new_tags)):
@@ -139,6 +170,10 @@ def diff(before, after, renames=()):
         except OSError:
             state = None
         entry = {"path": path, "new_path": new_path, "tags": changed, "state": state, "kept": False}
+        if new_path:
+            entry["seq"] = sequence[path]
+        if new_tags.get(IDENTITY):
+            entry["id"] = new_tags[IDENTITY]          # the photo as the run left it
         if lost:
             entry["lost"] = lost
         entries.append(entry)
@@ -218,9 +253,12 @@ def _inside(path, folder):
 def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=None):
     """Undo a run's recorded ``changes``; return counts, the renames made and the skipped items.
 
-    Entries are undone newest first. For each file: reverse its rename; put
-    back a kept copy (Sync) if the file is exactly as the run left it;
-    otherwise write back each tag that still holds the run's value.
+    Entries are undone newest first: renames in the reverse of the order the
+    run made them (a->b after b->c is undone first), the rest after. A file
+    whose identity differs from the photo the run left (another photo took
+    its name) is left alone. For each file: reverse its rename; put back a
+    kept copy (Sync) if the file is exactly as the run left it; otherwise
+    write back each tag that still holds the run's value.
 
     ``keep_dir``/``keep_base``: before a kept copy is put back, the file it
     replaces is moved to ``keep_dir/<its path relative to keep_base when the
@@ -235,7 +273,9 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
     def skip(path, what, reason):
         result["skipped"].append({"path": path, "what": what, "reason": reason})
 
-    for entry in reversed(changes):
+    # stable: records without rename order (older ones) keep their order
+    ordered = sorted(changes, key=lambda e: e.get("seq", -1) if isinstance(e.get("seq"), int) else -1)
+    for entry in reversed(ordered):
         old = entry["path"]
         current = entry.get("new_path") or old
         start = current
@@ -245,6 +285,12 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
         if not os.path.lexists(current):
             skip(current, "file", "missing")
             continue
+        now = None
+        if entry.get("id"):
+            now = snapshot([current])[0].get(current, {})
+            if now.get(IDENTITY) and now[IDENTITY] != entry["id"]:
+                skip(current, "file", "a different photo now has this name")
+                continue
         if entry.get("new_path"):
             if os.path.lexists(old) and not _same_file(old, current):
                 skip(current, "rename", "name taken: %s" % os.path.basename(old))
@@ -276,7 +322,8 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
             skip(current, "embedded thumbnail", "can't be restored")
         if not entry["tags"]:
             continue
-        now = snapshot([current])[0].get(current, {})
+        if now is None:                 # (a rename back doesn't change the content read above)
+            now = snapshot([current])[0].get(current, {})
         values, deletions = {}, []
         for tag, (before, after) in entry["tags"].items():
             if thumbnail_lost and tag.startswith("IFD1:"):
@@ -308,7 +355,8 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
                 # held only ApplicationRecordVersion). Put back any field the
                 # run never touched that this write removed.
                 after_write = snapshot([current])[0].get(current, {})
-                lost = {t: v for t, v in now.items() if t not in entry["tags"] and t not in after_write}
+                lost = {t: v for t, v in now.items()
+                        if t not in entry["tags"] and t not in after_write and not t.startswith("~")}
                 if lost:
                     error = _write_tags(current, lost, [])
                     if error:

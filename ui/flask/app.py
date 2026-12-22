@@ -4583,11 +4583,29 @@ def _runs_folder():
 
 
 def _live_job_for_run(run_id):
-    """The job still working on a run (even one already marked cancelled), or None."""
+    """The job still working on a run, or undoing it (even one already marked cancelled), or None."""
     for job in job_manager.active_jobs():
-        if run_id in (job.get("run_ids") or []):
+        if run_id in (job.get("run_ids") or []) or job.get("undo_of") == run_id:
             return job["id"]
     return None
+
+
+def _unmark_undone(folder, target_id, undo_id):
+    """The record of undo ``undo_id`` was deleted: its target is no longer marked undone.
+
+    If that undo was itself a redo, the run it redid is undone again (by the
+    undo the redo reversed)."""
+    target = runs.load_run(folder, target_id)
+    if target is None or target.get("undone_by") != undo_id:
+        return
+    target["undone_by"] = None
+    runs.save_run(target)
+    if target.get("undo_of"):
+        first = runs.load_run(folder, target["undo_of"])
+        if first is not None and first.get("redone_by") == undo_id:
+            first["redone_by"] = None
+            first["undone_by"] = target["id"]
+            runs.save_run(first)
 
 
 def _recover_in_background(run):
@@ -4754,7 +4772,7 @@ def _mark_undone(run, undo_run):
     run = runs.load_run(run["photo_dir"], run["id"]) or run
     run["undone_by"] = undo_run["id"]
     runs.save_run(run)
-    if run.get("kind") == "undo" and run.get("undo_of"):
+    if run.get("undo_of"):
         target = runs.load_run(run["photo_dir"], run["undo_of"])
         if target is not None:
             target["undone_by"] = None
@@ -4822,7 +4840,7 @@ def api_run_undo(run_id):
         return jsonify({"error": "This run changed nothing that can be undone"}), 409
     try:
         job_id = job_manager.create("undo", ["Undo"], folder=folder, lock="exclusive",
-                                    library=_library_arg(body.get("library")))
+                                    library=_library_arg(body.get("library")), undo_of=run_id)
     except FolderBusy as busy:
         return _busy_response(busy)
     try:
@@ -4849,8 +4867,10 @@ def api_run_delete(run_id):
     if error:
         return error
     if run.get("status") == "running" or _live_job_for_run(run_id):
-        return jsonify({"error": "The run is still working"}), 409
+        return jsonify({"error": "The run is still working (or being undone)"}), 409
     runs.delete_run(run)
+    if run.get("undo_of"):
+        _unmark_undone(run["photo_dir"], run["undo_of"], run["id"])
     return jsonify({"ok": True})
 
 
