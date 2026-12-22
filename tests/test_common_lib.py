@@ -1,0 +1,142 @@
+"""scripts/lib/common.sh: the shared helper sourced by the photo scripts."""
+
+import json
+import os
+import subprocess
+
+from script_helpers import SCRIPTS
+
+LIB = SCRIPTS / "lib" / "common.sh"
+
+
+def run_probe(tmp_path, body, env=None, args=(), cwd=None, name="probe.sh"):
+    """Run a bash script that sources the library, then executes ``body``."""
+    probe = tmp_path / name
+    probe.write_text('#!/usr/bin/env bash\nset -euo pipefail\nsource "%s"\n%s\n' % (LIB, body))
+    run_env = dict(os.environ)
+    run_env.pop("PHOTOSHELL_PROGRESS", None)
+    run_env.update(env or {})
+    return subprocess.run(["bash", str(probe)] + [str(a) for a in args], cwd=str(cwd or tmp_path),
+                          env=run_env, capture_output=True, text=True, timeout=60)
+
+
+def _touch(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    return path
+
+
+DISCOVER = 'ps_discover_files "$1" "$2" "$3" "$4" "${5:-}"; echo "FOUND=$PS_FOUND FAILED=$PS_FAILED SKIPPED=$PS_SKIPPED"'
+
+
+def test_lib_discovers_by_type_and_recursion(tmp_path):
+    photos = tmp_path / "photos"
+    for rel in ("a.JPG", "b.png", "c.txt", "sub/d.jpg"):
+        _touch(photos / rel)
+    out = tmp_path / "list.txt"
+    proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg,png", 0))
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(os.path.relpath(p, photos) for p in out.read_text().splitlines()) == ["a.JPG", "b.png"]
+    assert "FOUND=2" in proc.stdout
+    proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg,png", 1))
+    assert sorted(os.path.relpath(p, photos) for p in out.read_text().splitlines()) == \
+        ["a.JPG", "b.png", "sub/d.jpg"]
+
+
+def test_lib_files_from_resolves_relative_and_reports_missing(tmp_path):
+    photos = tmp_path / "photos"
+    a = _touch(photos / "a.jpg")
+    _touch(photos / "note.txt")
+    listing = photos / "selection.txt"
+    listing.write_text("a.jpg\n# a comment\n\nmissing.jpg\nnote.txt\n")
+    out = tmp_path / "list.txt"
+    proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg", 0, listing))
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_text().splitlines() == [str(a)]
+    assert "FOUND=1 FAILED=1 SKIPPED=1" in proc.stdout
+    assert "listed file not found: missing.jpg" in proc.stderr
+
+
+def test_lib_files_from_leading_dash_name(tmp_path):
+    photos = tmp_path / "photos"
+    _touch(photos / "-n.jpg")
+    listing = photos / "selection.txt"
+    listing.write_text("-n.jpg\n")
+    out = tmp_path / "list.txt"
+    proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg", 0, listing))
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_text().splitlines() == [str(photos / "-n.jpg")]
+
+
+FLAGS = '''
+ALLOWED="${ALLOWED:-recursive types dry_run files_from}"
+while [[ $# -gt 0 ]]; do
+  if ps_take_common_flag "$ALLOWED" "$@"; then shift "$PS_SHIFT"; else echo "OTHER=$1"; shift; fi
+done
+echo "R=$PS_RECURSIVE T=$PS_TYPES N=$PS_DRY_RUN F=$PS_FILES_FROM"
+'''
+
+
+def test_lib_common_flags(tmp_path):
+    proc = run_probe(tmp_path, FLAGS, args=("-n", "-r", "-t", "jpg,png", "--files-from", "x.txt",
+                                            "--location", "y"))
+    assert proc.returncode == 0, proc.stderr
+    assert "R=1 T=jpg,png N=1 F=x.txt" in proc.stdout
+    assert "OTHER=--location" in proc.stdout
+    proc = run_probe(tmp_path, FLAGS, args=("--recursive", "--no-recursive", "--dry-run", "--types", "nef"))
+    assert "R=0 T=nef N=1 F=" in proc.stdout
+    proc = run_probe(tmp_path, FLAGS, args=("--files-from",))
+    assert proc.returncode == 1 and "--files-from requires a value" in proc.stderr
+    proc = run_probe(tmp_path, FLAGS, args=("-r",), env={"ALLOWED": "dry_run"})
+    assert proc.returncode == 1 and "-r is not supported" in proc.stderr
+
+
+def test_lib_progress_only_when_enabled(tmp_path):
+    body = 'ps_progress 2 5 "x/a \\"b\\".jpg"'
+    assert run_probe(tmp_path, body).stdout == ""
+    proc = run_probe(tmp_path, body, env={"PHOTOSHELL_PROGRESS": "1"})
+    line = proc.stdout.strip()
+    assert line.startswith("@@progress ")
+    assert json.loads(line[len("@@progress "):]) == {"i": 2, "n": 5, "file": 'a "b".jpg'}
+
+
+def test_lib_progress_escapes_backslash_and_unicode(tmp_path):
+    proc = run_probe(tmp_path, 'ps_progress 1 1 "dir/Été\\\\x.jpg"', env={"PHOTOSHELL_PROGRESS": "1"})
+    assert json.loads(proc.stdout.strip()[len("@@progress "):])["file"] == "Été\\x.jpg"
+
+
+def test_lib_exit_status(tmp_path):
+    assert run_probe(tmp_path, "ps_ok; ps_skip; ps_exit_status").returncode == 0
+    assert run_probe(tmp_path, "ps_ok; ps_fail; ps_exit_status").returncode == 3
+
+
+def test_lib_check_env_rejects_old_bash(tmp_path):
+    proc = run_probe(tmp_path, "if ps_check_env 3 2; then echo OK; else echo REJECTED; fi")
+    assert "REJECTED" in proc.stdout
+    assert "brew install bash coreutils gawk" in proc.stderr
+    assert "OK" in run_probe(tmp_path, "ps_check_env 5 2 && echo OK").stdout
+
+
+def test_lib_messages(tmp_path):
+    proc = run_probe(tmp_path, 'ps_log "hello"; ps_warn "careful"; ps_die "boom"')
+    assert proc.returncode == 1
+    assert proc.stdout == "hello\n"
+    assert "Warning: careful" in proc.stderr and "Error: boom" in proc.stderr
+
+
+def test_lib_found_via_symlinked_script(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "lib").symlink_to(SCRIPTS / "lib")
+    script = real / "tool.sh"
+    script.write_text('#!/usr/bin/env bash\nset -euo pipefail\n'
+                      'source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"\n'
+                      'ps_log "loaded $PS_PHOTO_TYPES"\n')
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "link.sh").symlink_to(script)
+    third = tmp_path / "third"
+    third.mkdir()
+    proc = subprocess.run(["bash", str(other / "link.sh")], cwd=str(third), capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("loaded jpg,jpeg,jpe,png,")
