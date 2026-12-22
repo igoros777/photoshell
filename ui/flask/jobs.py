@@ -70,6 +70,9 @@ class JobManager:
                 "lines": [],
                 "line_base": 0,
                 "log_sink": log_sink,
+                # True until the job's work has really ended (its thread returned),
+                # which can be later than its status says (e.g. cancelled)
+                "active": True,
             }
             job.update(extra)
             self._jobs[job_id] = job
@@ -92,6 +95,8 @@ class JobManager:
         """Drop the job's folder lock and flush its last partial line (idempotent)."""
         with self.lock:
             self._locks.pop(job_id, None)
+            if job_id in self._jobs:
+                self._jobs[job_id]["active"] = False
             partial = self._partial.get(job_id)
             if partial:
                 self._partial[job_id] = ""
@@ -143,6 +148,12 @@ class JobManager:
         with self.lock:
             return job_id in self._jobs
 
+    def hook(self, job_id, name):
+        """One field of the live record (e.g. a callback), without copying the job."""
+        with self.lock:
+            job = self._jobs.get(job_id)
+            return job.get(name) if job else None
+
     @contextlib.contextmanager
     def edit(self, job_id):
         """Hold the manager lock and yield the live job record (or None)."""
@@ -169,6 +180,11 @@ class JobManager:
         with self.lock:
             job = self._jobs.get(job_id)
             return bool(job and (job.get("cancel_requested") or job.get("status") == "cancelled"))
+
+    def active_jobs(self):
+        """Jobs whose work hasn't ended yet, whatever their status (copies)."""
+        with self.lock:
+            return [self.get(jid) for jid, job in self._jobs.items() if job.get("active")]
 
     def live_jobs(self, folder=None):
         with self.lock:

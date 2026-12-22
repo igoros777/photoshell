@@ -54,6 +54,16 @@ def run_dir(run):
     return os.path.join(runs_root(run["photo_dir"]), run["id"])
 
 
+def can_record(photo_dir):
+    """True if ``photo_dir`` can hold run records (creates .photoshell/runs if needed)."""
+    root = runs_root(photo_dir)
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:
+        return False
+    return os.access(root, os.W_OK)
+
+
 def create_run(photo_dir, kind, steps, argv, project_id=None, undo_of=None):
     """Create a run folder and its run.json (status "running"); raise RunsNotWritable."""
     root = runs_root(photo_dir)

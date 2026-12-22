@@ -136,3 +136,12 @@ def test_get_returns_copy():
     job = jm.get(jid)
     job["status"] = "hacked"
     assert jm.get(jid)["status"] == "running"
+
+
+def test_job_active_until_released():
+    jm = JobManager()
+    jid = jm.create("pipeline", ["S"])
+    jm.request_cancel(jid)                      # status says cancelled...
+    assert [j["id"] for j in jm.active_jobs()] == [jid]   # ...but the work is still ending
+    jm.release(jid)
+    assert jm.active_jobs() == []

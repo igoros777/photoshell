@@ -37,6 +37,8 @@ from functions.catalog import catalog_exists, catalog_stats, catalog_search, cat
 from functions.structured_search import count_photo_files, discover_fields, is_valid_field_name, structured_search
 from exiftool_service import ExifToolError, get_service
 from jobs import FolderBusy, JobManager
+import run_recorder
+import runs
 import thumbs
 
 logging.basicConfig(
@@ -150,6 +152,11 @@ def _cleanup_stale_jobs():
         logger.info("Cleaned up %d stale jobs", len(stale))
 
 
+def _needs_confirm_response():
+    """HTTP 409: the folder can't hold run records; the UI asks before running without undo."""
+    return jsonify({"error": "This folder can't store undo information", "needs_confirm": True}), 409
+
+
 def _busy_response(busy):
     """HTTP 409 for a job that couldn't take its folder lock."""
     if busy.kind == "backup":
@@ -192,6 +199,38 @@ def _parse_progress(line):
     return {"i": i, "n": n, "file": str(data.get("file", ""))}
 
 
+def _parse_at_line(line, kind):
+    """The JSON object of a script's '@@<kind> {...}' line (rename, plan), or None."""
+    prefix = "@@%s " % kind
+    if not line.startswith(prefix):
+        return None
+    try:
+        data = json.loads(line[len(prefix):])
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _handle_machine_line(job_id, step_index, line):
+    """Route @@rename / @@plan lines to the job's hooks; False if ``line`` is ordinary log text."""
+    rename = _parse_at_line(line, "rename")
+    if rename is not None and isinstance(rename.get("from"), str) and isinstance(rename.get("to"), str):
+        hook = job_manager.hook(job_id, "on_rename")
+        if hook:
+            try:
+                hook(rename["from"], rename["to"])
+            except Exception as exc:  # noqa: BLE001
+                job_manager.append(job_id, "[WARN] could not record a rename for undo: %s\n" % exc)
+        return True
+    plan = _parse_at_line(line, "plan")
+    if plan is not None and isinstance(plan.get("file"), str) and isinstance(plan.get("tag"), str):
+        hook = job_manager.hook(job_id, "on_plan")
+        if hook:
+            hook(step_index, plan)
+        return True
+    return False
+
+
 def _cancel_requested(job_id):
     return job_manager.cancel_requested(job_id)
 
@@ -200,7 +239,7 @@ def _cancel_requested(job_id):
 # Helper: stream a subprocess and append to the job log
 # ---------------------------------------------------------------------------
 
-def _run_step(job_id, step_index, cmd, cwd):
+def _run_step(job_id, step_index, cmd, cwd, env_extra=None):
     """Run one pipeline step, streaming output into the job log.
 
     A watchdog stops the step's whole process group when the job is
@@ -227,8 +266,9 @@ def _run_step(job_id, step_index, cmd, cwd):
             bufsize=1,
             encoding="utf-8",
             errors="replace",
-            # Scripts report per-file progress as @@progress lines
-            env=dict(os.environ, PHOTOSHELL_PROGRESS="1"),
+            # Scripts report per-file progress as @@progress lines (and
+            # @@rename / @@plan lines for undo and preview)
+            env=dict(os.environ, PHOTOSHELL_PROGRESS="1", **(env_extra or {})),
             # Own process group, so cancel and timeout stop every descendant
             # (exiftool, curl, tar workers), not just the bash shim.
             start_new_session=True,
@@ -262,7 +302,7 @@ def _run_step(job_id, step_index, cmd, cwd):
                 if progress is not None:
                     progress["step"] = step_index
                     job_manager.update(job_id, progress=progress)
-                else:
+                elif not _handle_machine_line(job_id, step_index, line):
                     job_manager.append(job_id, line)
 
         watchdog = threading.Thread(target=_watchdog, daemon=True)
@@ -318,38 +358,142 @@ def _finish_job(job_id, ok_message):
             job_manager.append(job_id, "\n*** %s ***\n" % ok_message)
 
 
-def _run_pipeline(job_id, steps, cwd):
-    """Execute a sequence of steps; stop on the first hard failure or cancel."""
+def _record_before(job_id, recorder):
+    """Snapshot the photos a writing run may change; False if cancelled or impossible."""
+    if not recorder.writes:
+        return True
+    job_manager.append(job_id, "Recording metadata of %d photo(s) for undo...\n" % len(recorder.files))
+
+    def progress(i, n):
+        job_manager.update(job_id, progress={"step": -1, "i": i, "n": n, "file": ""})
+        if _cancel_requested(job_id):
+            raise run_recorder.SnapshotCancelled()
+
+    try:
+        recorder.start(progress)
+    except run_recorder.SnapshotCancelled:
+        return False
+    except Exception as exc:  # noqa: BLE001 - never write without the undo record
+        job_manager.append(job_id, "\n[ERROR] Could not record metadata for undo: %s\n" % exc)
+        return False
+    finally:
+        job_manager.update(job_id, progress=None)
+    for path in recorder.run.get("unrecorded", []):
+        job_manager.append(job_id, "SKIP %s: can't record (line break in name)\n" % path)
+    return True
+
+
+def _record_after(job_id, recorder, outcome):
+    """Work out what the run changed and save its record (whatever the outcome)."""
+    if recorder.writes:
+        job_manager.append(job_id, "\nWorking out what changed (for undo)...\n")
+    warnings = job_manager.hook(job_id, "warnings") or 0
+    error = recorder.finish(outcome, warnings)
+    if error:
+        job_manager.append(job_id, "[WARN] %s\n" % error)
+
+
+def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None):
+    """Run ``steps`` in order; return (outcome, failed step index).
+
+    The outcome is "done", "failed" (a step exited non-zero, other than the
+    partial-failure code 3) or "cancelled".
+    """
+    env = recorder.env if recorder is not None else None
     for i, step in enumerate(steps):
         if _cancel_requested(job_id):
-            return
-        rc = _run_step(job_id, i, step["cmd"], cwd)
+            return "cancelled", None
+        job_manager.update(job_id, current_step=i)
+        rc = _run_step(job_id, i, step["cmd"], cwd, env)
         if _cancel_requested(job_id):
-            return
+            return "cancelled", None
         if rc == PARTIAL_FAILURE_EXIT:
-            _note_partial_failure(job_id, step["label"], i)
+            label = step["label"] if folder_name is None else "%s (%s)" % (step["label"], folder_name)
+            _note_partial_failure(job_id, label, i)
             continue
         if rc != 0:
-            job_manager.update(job_id, status="failed")
-            job_manager.append(job_id, "\n*** Pipeline stopped due to error ***\n")
-            logger.info("Job %s failed at step %d", job_id, i)
-            return
-
-    _finish_job(job_id, "All steps completed successfully")
-    logger.info("Job %s completed", job_id)
+            return "failed", i
+    return "done", None
 
 
-def _run_project_pipeline(job_id, data, folders):
+def _run_recorded(job_id, steps, cwd, recorder=None, folder_name=None):
+    """``_execute_steps`` wrapped in the undo record (snapshot before, changes after)."""
+    outcome, failed_at = "done", None
+    try:
+        if recorder is not None and not _record_before(job_id, recorder):
+            outcome = "cancelled" if _cancel_requested(job_id) else "failed"
+        else:
+            outcome, failed_at = _execute_steps(job_id, steps, cwd, recorder, folder_name)
+    finally:
+        if recorder is not None:
+            _record_after(job_id, recorder, outcome)
+    return outcome, failed_at
+
+
+def _run_pipeline(job_id, steps, cwd, recorder=None):
+    """Execute a sequence of steps; stop on the first hard failure or cancel."""
+    outcome, failed_at = _run_recorded(job_id, steps, cwd, recorder)
+    if outcome == "failed":
+        job_manager.update(job_id, status="failed")
+        job_manager.append(job_id, "\n*** Pipeline stopped due to error ***\n")
+        logger.info("Job %s failed at step %s", job_id, failed_at)
+    elif outcome == "done":
+        _finish_job(job_id, "All steps completed successfully")
+        logger.info("Job %s completed", job_id)
+
+
+def _run_log_sink(*records):
+    """A job log sink that appends to each run record's log.txt."""
+    def sink(text):
+        for record in records:
+            try:
+                runs.append_log(record, text)
+            except OSError:
+                pass
+    return sink
+
+
+def _new_recorder(job_id, run, folder, steps, files=None):
+    """A RunRecorder for ``run`` covering the photos ``steps`` may change."""
+    writes = any(s.get("writes") for s in steps)
+    recursive = any(s.get("recursive") for s in steps if s.get("writes"))
+    recorder = run_recorder.RunRecorder(run, run_recorder.target_files(folder, recursive, files), writes=writes)
+    with job_manager.edit(job_id) as job:
+        job.setdefault("run_ids", []).append(run["id"])
+        job["on_rename"] = recorder.on_rename
+    return recorder
+
+
+def _child_recorder(job_id, project_run, folder, steps, files=None):
+    """Create a subfolder's run record inside a project run; None if the folder can't hold one."""
+    try:
+        child = runs.create_run(folder, "run", [s["label"] for s in steps], [s["cmd"] for s in steps],
+                                project_id=project_run["id"])
+    except runs.RunsNotWritable:
+        job_manager.append(job_id, "[WARN] %s can't store undo information; running without undo\n" % folder)
+        return None
+    runs.prune_runs(folder)
+    project_run["children"].append([folder, child["id"]])
+    runs.save_run(project_run)
+    job_manager.update(job_id, log_sink=_run_log_sink(project_run, child))
+    job_manager.append(job_id, "Run %s\n" % child["id"])
+    return _new_recorder(job_id, child, folder, steps, files)
+
+
+def _run_project_pipeline(job_id, data, folders, project_run=None, files_by_folder=None):
     """Run the full pipeline for each folder in sequence.
 
     Skips failed folders and continues with the next; stops entirely on
-    cancel. Updates job["folders"] with per-folder status.
+    cancel. Updates job["folders"] with per-folder status. With a project
+    run record, each folder gets its own run record (undoable on its own).
     """
     total = len(folders)
     failed_folders = []
+    cancelled = False
     for fi, folder in enumerate(folders):
         if _cancel_requested(job_id):
-            return
+            cancelled = True
+            break
         folder_name = os.path.basename(folder)
         with job_manager.edit(job_id) as job:
             job["current_folder"] = fi
@@ -367,34 +511,51 @@ def _run_project_pipeline(job_id, data, folders):
                 job["folders"][fi]["status"] = "skipped"
             continue
 
-        folder_failed = False
-        for i, step in enumerate(steps):
-            job_manager.update(job_id, current_step=i)
-            rc = _run_step(job_id, i, step["cmd"], folder)
-            if _cancel_requested(job_id):
-                with job_manager.edit(job_id) as job:
-                    job["folders"][fi]["status"] = "cancelled"
-                return
-            if rc == PARTIAL_FAILURE_EXIT:
-                _note_partial_failure(job_id, "%s (%s)" % (step["label"], folder_name), i)
-                continue
-            if rc != 0:
-                job_manager.append(job_id, "\n*** Folder %s failed at step %d — skipping ***\n" % (folder_name, i))
-                with job_manager.edit(job_id) as job:
-                    job["folders"][fi]["status"] = "failed"
-                failed_folders.append(folder_name)
-                folder_failed = True
-                break
-
-        if not folder_failed:
+        recorder = None
+        if project_run is not None:
+            folder_files = (files_by_folder or {}).get(folder)
+            recorder = _child_recorder(job_id, project_run, folder, steps, folder_files)
+        outcome, failed_at = _run_recorded(job_id, steps, folder, recorder, folder_name)
+        if project_run is not None:
+            job_manager.update(job_id, log_sink=_run_log_sink(project_run))
+        if outcome == "cancelled":
+            with job_manager.edit(job_id) as job:
+                job["folders"][fi]["status"] = "cancelled"
+            cancelled = True
+            break
+        if outcome == "failed":
+            job_manager.append(job_id, "\n*** Folder %s failed at step %s — skipping ***\n" % (folder_name, failed_at))
+            with job_manager.edit(job_id) as job:
+                job["folders"][fi]["status"] = "failed"
+            failed_folders.append(folder_name)
+        else:
             with job_manager.edit(job_id) as job:
                 job["folders"][fi]["status"] = "done"
 
+    if project_run is not None:
+        _finish_project_run(project_run, "cancelled" if cancelled else "done", failed_folders)
+    if cancelled:
+        return
     if failed_folders:
         job_manager.append(job_id, "\n*** Project finished with %d failed folder(s): %s ***\n" % (
             len(failed_folders), ", ".join(failed_folders)))
     _finish_job(job_id, "All %d folders completed successfully" % total)
     logger.info("Project job %s completed (%d folders, %d failed)", job_id, total, len(failed_folders))
+
+
+def _finish_project_run(project_run, status, failed_folders):
+    counts = {"changed": 0, "renamed": 0, "skipped": 0}
+    for folder, child_id in project_run["children"]:
+        child = runs.load_run(folder, child_id) or {}
+        for k in counts:
+            counts[k] += (child.get("counts") or {}).get(k, 0)
+    project_run.update(status=status, counts=counts, finished_at=time.time(),
+                       has_changes=counts["changed"] > 0 or counts["renamed"] > 0,
+                       failed_folders=failed_folders, warnings=len(failed_folders))
+    try:
+        runs.save_run(project_run)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -681,8 +842,39 @@ def _build_step(key, data):
 # DEFAULT_STEP_ORDER is imported from functions.constants
 
 
+# Steps that change photos (metadata or names): the runner records them for undo
+WRITE_STEP_KEYS = frozenset([
+    "enable_sync_exif", "enable_gps_gap_fill", "enable_gps_set_loc", "enable_extract_summary",
+    "enable_annotate_desc", "enable_annotate_kw", "enable_annotate_hl", "enable_geo_rename",
+    "enable_gopro", "enable_metadata_replace", "enable_metadata_copyright", "enable_scrub",
+    "enable_metadata_consistency",
+])
+# The form field that makes a writing step include subfolders
+_RECURSIVE_FIELDS = {
+    "enable_gps_set_loc": "gps_set_recursive", "enable_annotate_desc": "desc_recursive",
+    "enable_annotate_kw": "kw_recursive", "enable_annotate_hl": "hl_recursive",
+    "enable_metadata_replace": "mr_recursive", "enable_metadata_copyright": "mc_recursive",
+    "enable_metadata_consistency": "mcon_recursive", "enable_scrub": "scrub_recursive",
+}
+
+
+def _describe_step(key, step, data):
+    """Add key, writes, takes_files and recursive to a built step."""
+    writes = key in WRITE_STEP_KEYS and "--dry-run" not in step["cmd"]
+    if key == "enable_metadata_consistency":
+        writes = writes and "--fix" in step["cmd"]
+    step.update(
+        key=key,
+        writes=writes,
+        # Consistency compares across the whole folder, so it never gets a file list
+        takes_files=writes and key != "enable_metadata_consistency",
+        recursive=bool(data.get(_RECURSIVE_FIELDS.get(key, ""), False)),
+    )
+    return step
+
+
 def build_pipeline(data):
-    """Return a list of {label, cmd} dicts in the user's selection order."""
+    """Return a list of {label, cmd, key, writes, takes_files, recursive} in the user's order."""
     step_order = data.get("step_order", DEFAULT_STEP_ORDER)
     steps = []
     seen = set()
@@ -692,13 +884,13 @@ def build_pipeline(data):
         seen.add(key)
         step = _build_step(key, data)
         if step:
-            steps.append(step)
+            steps.append(_describe_step(key, step, data))
     # Catch any enabled steps not in step_order (safety fallback)
     for key in DEFAULT_STEP_ORDER:
         if key not in seen:
             step = _build_step(key, data)
             if step:
-                steps.append(step)
+                steps.append(_describe_step(key, step, data))
     return steps
 
 
@@ -3329,17 +3521,31 @@ def api_run():
 
         folder_info = [{"path": fp, "name": os.path.basename(fp), "status": "pending"}
                        for fp in valid_folders]
+        writes = any(s.get("writes") for s in steps)
+        if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
+            return _needs_confirm_response()
         try:
             job_id = job_manager.create(
                 "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
                 lock="exclusive" if photo_dir else None,
-                log="Project mode: %d folders, %d steps each\n" % (len(valid_folders), len(steps)),
                 current_folder=0, folders=folder_info)
         except FolderBusy as busy:
             return _busy_response(busy)
+        project_run = None
+        if photo_dir:
+            try:
+                project_run = runs.create_run(photo_dir, "project", [s["label"] for s in steps],
+                                              [s["cmd"] for s in steps])
+            except runs.RunsNotWritable:
+                project_run = None
+        if project_run is not None:
+            runs.prune_runs(photo_dir)
+            job_manager.update(job_id, run_ids=[project_run["id"]], log_sink=_run_log_sink(project_run))
+            job_manager.append(job_id, "Run %s\n" % project_run["id"])
+        job_manager.append(job_id, "Project mode: %d folders, %d steps each\n" % (len(valid_folders), len(steps)))
         logger.info("Project job %s: %d folders, %d steps", job_id, len(valid_folders), len(steps))
 
-        job_manager.start_thread(job_id, _run_project_pipeline, job_id, data, valid_folders)
+        job_manager.start_thread(job_id, _run_project_pipeline, job_id, data, valid_folders, project_run)
 
         return jsonify({
             "job_id": job_id,
@@ -3349,17 +3555,31 @@ def api_run():
         })
 
     # Single-folder mode
+    writes = any(s.get("writes") for s in steps)
+    if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
+        return _needs_confirm_response()
     try:
         job_id = job_manager.create(
             "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
-            lock="exclusive" if photo_dir else None,
-            log="Photo directory: %s\nSteps: %d\n" % (photo_dir, len(steps)))
+            lock="exclusive" if photo_dir else None)
     except FolderBusy as busy:
         return _busy_response(busy)
+    recorder = None
+    if photo_dir:
+        try:
+            run = runs.create_run(photo_dir, "run", [s["label"] for s in steps], [s["cmd"] for s in steps])
+        except runs.RunsNotWritable:
+            run = None            # confirmed (no_undo), or nothing to undo
+        if run is not None:
+            runs.prune_runs(photo_dir)
+            job_manager.update(job_id, log_sink=_run_log_sink(run))
+            job_manager.append(job_id, "Run %s\n" % run["id"])
+            recorder = _new_recorder(job_id, run, photo_dir, steps)
+    job_manager.append(job_id, "Photo directory: %s\nSteps: %d\n" % (photo_dir, len(steps)))
     logger.info("Job %s created with %d steps for %s", job_id, len(steps), photo_dir)
 
     pipeline_cwd = photo_dir if photo_dir else os.path.expanduser("~")
-    job_manager.start_thread(job_id, _run_pipeline, job_id, steps, pipeline_cwd)
+    job_manager.start_thread(job_id, _run_pipeline, job_id, steps, pipeline_cwd, recorder)
 
     return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps]})
 
@@ -3440,6 +3660,145 @@ def api_cancel(job_id):
         except OSError:
             pass
 
+    return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# Run history (records written by pipelines; see runs.py and run_recorder.py)
+# ---------------------------------------------------------------------------
+
+_recovering = set()
+_recovering_lock = threading.Lock()
+
+
+def _project_subfolders(target):
+    """Subfolders of ``target`` that hold photos (what project mode runs on)."""
+    found = []
+    try:
+        for entry in os.scandir(target):
+            if not entry.is_dir() or entry.name.startswith("."):
+                continue
+            try:
+                if _count_photos_in_directory(entry.path) > 0:
+                    found.append(entry.path)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return sorted(found, key=lambda p: os.path.basename(p).casefold())
+
+
+def _runs_folder():
+    """The ``dir`` query argument as a sanitized existing folder, or raise ValueError."""
+    raw = request.args.get("dir", "").strip()
+    if not raw:
+        raise ValueError("dir is required")
+    folder = _sanitize_dir_path(_normalize_browser_path(raw))
+    if not os.path.isdir(folder):
+        raise ValueError("Directory not found")
+    return folder
+
+
+def _live_job_for_run(run_id):
+    """The job still working on a run (even one already marked cancelled), or None."""
+    for job in job_manager.active_jobs():
+        if run_id in (job.get("run_ids") or []):
+            return job["id"]
+    return None
+
+
+def _recover_in_background(run):
+    with _recovering_lock:
+        if run["id"] in _recovering:
+            return
+        _recovering.add(run["id"])
+
+    def _work():
+        try:
+            run_recorder.recover(run)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Recovering run %s failed: %s", run["id"], exc)
+        finally:
+            with _recovering_lock:
+                _recovering.discard(run["id"])
+
+    threading.Thread(target=_work, daemon=True).start()
+
+
+def _public_run(run):
+    out = {k: v for k, v in run.items() if k not in ("argv", "unrecorded")}
+    out["live_job_id"] = _live_job_for_run(run["id"]) if run.get("status") == "running" else None
+    with _recovering_lock:
+        out["recovering"] = run["id"] in _recovering
+    return out
+
+
+@app.route("/api/runs")
+def api_runs():
+    """List the runs of a folder (and of its photo subfolders when it is a project folder)."""
+    try:
+        folder = _runs_folder()
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    subfolders = [] if _count_photos_in_directory(folder) else _project_subfolders(folder)
+    listed = runs.list_runs(folder, subfolders, is_live=lambda rid: _live_job_for_run(rid) is not None)
+    for run in listed:
+        if run.get("status") == "interrupted" and os.path.exists(
+                os.path.join(runs.run_dir(run), "before.json.gz")):
+            _recover_in_background(run)
+    return jsonify({"runs": [_public_run(r) for r in listed]})
+
+
+def _load_run_or_404(run_id):
+    try:
+        folder = _runs_folder()
+    except ValueError as exc:
+        return None, (jsonify({"error": str(exc)}), 400)
+    run = runs.load_run(folder, run_id)
+    if run is None:
+        return None, (jsonify({"error": "Run not found"}), 404)
+    return run, None
+
+
+@app.route("/api/runs/<run_id>", methods=["GET"])
+def api_run_get(run_id):
+    run, error = _load_run_or_404(run_id)
+    if error:
+        return error
+    out = _public_run(run)
+    if request.args.get("log") == "1":
+        out["log"] = runs.read_log_tail(run, 2000)
+    return jsonify(out)
+
+
+@app.route("/api/runs/<run_id>/changes")
+def api_run_changes(run_id):
+    """What a run changed: per file, tags before/after and renames (paged)."""
+    run, error = _load_run_or_404(run_id)
+    if error:
+        return error
+    try:
+        offset = max(0, int(request.args.get("offset", 0)))
+        limit = min(1000, max(1, int(request.args.get("limit", 200))))
+    except (TypeError, ValueError):
+        offset, limit = 0, 200
+    path = os.path.join(runs.run_dir(run), "changes.json.gz")
+    try:
+        import snapshots
+        changes = snapshots.read_changes(path)
+    except (OSError, ValueError):
+        changes = []
+    return jsonify({"total": len(changes), "items": changes[offset:offset + limit]})
+
+
+@app.route("/api/runs/<run_id>", methods=["DELETE"])
+def api_run_delete(run_id):
+    run, error = _load_run_or_404(run_id)
+    if error:
+        return error
+    if run.get("status") == "running" or _live_job_for_run(run_id):
+        return jsonify({"error": "The run is still working"}), 409
+    runs.delete_run(run)
     return jsonify({"ok": True})
 
 

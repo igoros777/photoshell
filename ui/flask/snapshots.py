@@ -63,7 +63,7 @@ def file_state(path):
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
-def _final_paths(renames):
+def final_paths(renames):
     """Map each original path to where a sequence of renames left it."""
     final = {}
     for frm, to in renames:
@@ -82,7 +82,7 @@ def diff(before, after, renames=()):
     ``after`` is keyed by each file's path after the renames. Unchanged files
     are omitted unless they were renamed.
     """
-    final = _final_paths(renames)
+    final = final_paths(renames)
     entries = []
     for path, old_tags in before.items():
         new_path = final.get(path)

@@ -1,0 +1,157 @@
+"""Record what a pipeline run changes, so that it can be shown and undone.
+
+A RunRecorder belongs to one run record (runs.py) and one photo folder:
+
+- ``start()`` snapshots the target photos' metadata before the first step
+  (only when the run has a writing step);
+- ``on_rename()`` collects the @@rename lines the scripts print;
+- ``finish()`` snapshots again, works out the changes (snapshots.diff),
+  marks Sync's kept exports, and saves the record with its final status.
+
+Paths are made canonical (real directory + file name) so the snapshot, the
+scripts' rename reports and the later undo all name a file the same way.
+"""
+
+import json
+import os
+import threading
+import time
+
+import runs
+import snapshots
+
+# The photo types the scripts handle (scripts/lib/common.sh PS_PHOTO_TYPES)
+PHOTO_EXTS = frozenset(
+    "jpg jpeg jpe png tif tiff heic heif webp bmp gif dng arw cr2 cr3 nef nrw orf raf rw2 pef srw x3f".split())
+
+
+def canonical(path):
+    """``realpath(dirname)/basename``: stable even when the file itself has gone."""
+    path = os.path.abspath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def target_files(photo_dir, recursive=False, files=None):
+    """The photos a run may touch: ``files`` if given, else the folder's photos (hidden folders skipped)."""
+    if files is not None:
+        return [canonical(f) for f in files]
+    root = os.path.realpath(photo_dir)
+    found = []
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            found.extend(os.path.join(dirpath, f) for f in filenames)
+    else:
+        try:
+            found = [e.path for e in os.scandir(root) if e.is_file()]
+        except OSError:
+            found = []
+    return sorted(f for f in found
+                  if not os.path.basename(f).startswith(".")
+                  and os.path.splitext(f)[1][1:].lower() in PHOTO_EXTS)
+
+
+def _read_renames(run):
+    path = os.path.join(runs.run_dir(run), "renames.jsonl")
+    out = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    item = json.loads(line)
+                    out.append((item["from"], item["to"]))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return out
+
+
+def compute_changes(run, progress=None):
+    """Turn a run's before-snapshot and renames into changes.json.gz; update counts. Saves the run."""
+    d = runs.run_dir(run)
+    before_path = os.path.join(d, "before.json.gz")
+    before = snapshots.read_snapshot(before_path)
+    renames = _read_renames(run)
+    final = snapshots.final_paths(renames)
+    after, _ = snapshots.snapshot([final.get(p, p) for p in before], progress=progress)
+    changes = snapshots.diff(before, after, renames)
+    kept_root = os.path.join(d, "replaced")
+    photo_root = os.path.realpath(run["photo_dir"])
+    for entry in changes:
+        rel = os.path.relpath(entry["path"], photo_root)
+        if not rel.startswith("..") and os.path.exists(os.path.join(kept_root, rel)):
+            entry["kept"] = True
+            entry["kept_rel"] = rel
+    snapshots.write_changes(os.path.join(d, "changes.json.gz"), changes)
+    os.unlink(before_path)
+    run["counts"] = {
+        "changed": sum(1 for c in changes if c["tags"] or c.get("kept")),
+        "renamed": sum(1 for c in changes if c.get("new_path")),
+        "skipped": run.get("counts", {}).get("skipped", 0),
+    }
+    run["has_changes"] = bool(changes)
+    run["sync_kept"] = os.path.isdir(kept_root)
+    runs.save_run(run)
+    return changes
+
+
+class SnapshotCancelled(Exception):
+    pass
+
+
+class RunRecorder:
+    def __init__(self, run, files, writes=True):
+        self.run = run
+        self.files = files
+        self.writes = writes
+        self.dir = runs.run_dir(run)
+        self._lock = threading.Lock()
+
+    @property
+    def env(self):
+        return {"PHOTOSHELL_RUN_DIR": self.dir}
+
+    def log(self, text):
+        try:
+            runs.append_log(self.run, text)
+        except OSError:
+            pass
+
+    def start(self, progress=None):
+        """Snapshot the target photos (writing runs only). ``progress(i, n)`` may raise SnapshotCancelled."""
+        if not self.writes:
+            return
+        data, skipped = snapshots.snapshot(self.files, progress=progress)
+        snapshots.write_snapshot(os.path.join(self.dir, "before.json.gz"), data)
+        self.run["counts"]["skipped"] = len(skipped)
+        self.run["unrecorded"] = skipped
+        runs.save_run(self.run)
+
+    def on_rename(self, frm, to):
+        item = {"from": canonical(frm), "to": canonical(to)}
+        with self._lock:
+            with open(os.path.join(self.dir, "renames.jsonl"), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    def finish(self, status, warnings=0, progress=None):
+        """Work out what changed (if a snapshot was taken) and save the final status."""
+        error = None
+        if os.path.exists(os.path.join(self.dir, "before.json.gz")):
+            try:
+                compute_changes(self.run, progress=progress)
+            except Exception as exc:  # noqa: BLE001 - the run's status must still be saved
+                error = str(exc)
+        self.run["status"] = status
+        self.run["warnings"] = warnings
+        self.run["finished_at"] = time.time()
+        if error:
+            self.run["error"] = "could not work out the changes: %s" % error
+        runs.save_run(self.run)
+        return error
+
+
+def recover(run):
+    """For a run interrupted by an app restart: work out what it changed before it stopped."""
+    if os.path.exists(os.path.join(runs.run_dir(run), "before.json.gz")):
+        compute_changes(run)
