@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 import listing
+import picks as picks_store
 from exiftool_service import get_service
 from functions import query as Q
 from functions.constants import RAW_EXTENSIONS, VIDEO_EXTENSIONS, exiftool_tag_arg, skip_folder
@@ -91,7 +92,7 @@ def _utf8(path):
         return False
 
 
-def _exif_table(folder, this_level, q):
+def _exif_table(folder, this_level, q, library=None):
     """In-memory ``photos`` table for the files in ``folder``; (conn, tag_columns, notes)."""
     files = [i["path"] for i in listing.list_media(folder, not this_level, media="all")]
     notes = []
@@ -122,6 +123,12 @@ def _exif_table(folder, this_level, q):
         row += [_value(extra_recs.get(p, {}), tag) for _c, tag in extra]
         rows.append(row)
     conn.executemany("INSERT INTO photos (%s) VALUES (%s)" % (", ".join(cols), ",".join("?" * len(cols))), rows)
+    if "pick" in q.get("is", []):
+        if library and picks_store.available(library):
+            conn.executemany("INSERT OR IGNORE INTO picks (file_path, pick) VALUES (?, 1)",
+                             [(p,) for p in picks_store.picked_under(library, folder)])
+        else:
+            notes.append("is:pick needs the library catalog")
     return conn, tag_columns, notes
 
 
@@ -166,7 +173,7 @@ def run(q, scope, folder=None, library=None, this_level=False, page=1, per_page=
         if conn is not None:
             engine, scope_dir, in_root, tag_columns = "catalog", folder, library, Q.TAG_COLUMNS
         else:
-            conn, tag_columns, notes = _exif_table(folder, this_level, q)
+            conn, tag_columns, notes = _exif_table(folder, this_level, q, library)
             engine, scope_dir = "exiftool", folder
             in_root = library if library and listing_inside(folder, library) else folder
     try:

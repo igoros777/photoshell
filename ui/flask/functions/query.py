@@ -285,7 +285,7 @@ def compile_query(q, in_root, scope_dir, this_level=False, tag_columns=None):
         if name == "reject":
             where.append("rating = -1")
         else:
-            notes.append("is:pick isn't available here yet; ignored")
+            where.append("file_path IN (SELECT file_path FROM picks WHERE pick = 1)")
     for group, words in q["groups"].items():
         for word in words:
             where.append("instr(%s, ?) > 0" % _concat(GROUP_COLUMNS[group]))
@@ -371,6 +371,7 @@ def create_table(conn, extra_columns=()):
     cols = ["%s %s" % (name, kind) for name, (_tag, kind) in COLUMNS.items()]
     cols += ["%s TEXT" % c for c in extra_columns]
     conn.execute("CREATE TABLE photos (%s)" % ", ".join(cols))
+    conn.execute("CREATE TABLE picks (file_path TEXT PRIMARY KEY, pick INTEGER NOT NULL, updated_at TEXT)")
 
 
 def folder_names(dirs, root, prefix, limit=50):

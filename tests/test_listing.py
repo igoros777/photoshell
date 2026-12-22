@@ -60,9 +60,9 @@ def test_photos_badges(client, tmp_path):
     make_jpeg(shoot / "c.jpg")
     data = _get(client, "/api/photos", path=str(shoot), badges=1)
     badges = {f["name"]: f["badges"] for f in data["files"]}
-    assert badges["a.jpg"] == {"gps": True, "caption": False, "keywords": 0, "raw": False, "video": False, "rating": None}
-    assert badges["b.jpg"] == {"gps": False, "caption": True, "keywords": 2, "raw": False, "video": False, "rating": None}
-    assert badges["c.jpg"] == {"gps": False, "caption": False, "keywords": 0, "raw": False, "video": False, "rating": None}
+    assert badges["a.jpg"] == {"gps": True, "caption": False, "keywords": 0, "raw": False, "video": False, "rating": None, "pick": None}
+    assert badges["b.jpg"] == {"gps": False, "caption": True, "keywords": 2, "raw": False, "video": False, "rating": None, "pick": None}
+    assert badges["c.jpg"] == {"gps": False, "caption": False, "keywords": 0, "raw": False, "video": False, "rating": None, "pick": None}
     assert "badges" not in _get(client, "/api/photos", path=str(shoot))["files"][0]
 
 

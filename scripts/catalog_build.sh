@@ -166,8 +166,30 @@ CREATE INDEX IF NOT EXISTS idx_photos_gps ON photos(gps_latitude, gps_longitude)
 CREATE INDEX IF NOT EXISTS idx_photos_keywords ON photos(keywords);
 CREATE INDEX IF NOT EXISTS idx_photos_headline ON photos(headline);
 CREATE INDEX IF NOT EXISTS idx_photos_caption ON photos(caption);
+
+-- PhotoShell's pick flag (no XMP standard for it); kept through builds
+CREATE TABLE IF NOT EXISTS picks (
+    file_path TEXT PRIMARY KEY,
+    pick INTEGER NOT NULL,
+    updated_at TEXT
+);
 SQL
   upgrade_db "${db}"
+}
+
+# Copy the picks from catalog $2 (if it has any) into catalog $1.
+carry_picks() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+new, old = sys.argv[1:3]
+conn = sqlite3.connect(new)
+conn.execute("ATTACH DATABASE ? AS old", (old,))
+if conn.execute("SELECT 1 FROM old.sqlite_master WHERE type='table' AND name='picks'").fetchone():
+    conn.execute("INSERT OR REPLACE INTO picks (file_path, pick, updated_at) "
+                 "SELECT file_path, pick, updated_at FROM old.picks")
+conn.commit()
+conn.close()
+PY
 }
 
 # Add any column an older catalog lacks (catalogs are upgraded in place).
@@ -457,25 +479,28 @@ run_build() {
   log "Database: ${db}"
   log "Batch size: ${BATCH_SIZE}"
 
-  # Drop and recreate
-  rm -f "${db}"
-  init_db "${db}"
+  # Build a fresh catalog next to the old one, then swap it in: searches
+  # keep using the old catalog meanwhile, and the picks are carried over.
+  local building="${db}.building"
+  rm -f "${building}"
+  CLEANUP_PATHS+=("${building}")
+  init_db "${building}"
 
   local tmpdir
   tmpdir="$(mktemp -d)"
   CLEANUP_PATHS+=("${tmpdir}")
 
-  local total
+  local total processed=0
   total="$(discover_files_to_list "${tmpdir}/all_files.txt")"
   log "Files found: ${total}"
 
   if [[ "${total}" -eq 0 ]]; then
     log "No files to index"
-    return
+  else
+    processed="$(process_file_list "${building}" "${tmpdir}/all_files.txt" "${total}")"
   fi
-
-  local processed
-  processed="$(process_file_list "${db}" "${tmpdir}/all_files.txt" "${total}")"
+  [[ -f "${db}" ]] && carry_picks "${building}" "${db}"
+  mv -f -- "${building}" "${db}"
   log "Catalog built: ${processed} files indexed"
 }
 

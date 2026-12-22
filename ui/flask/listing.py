@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 
+import picks as picks_store
 from exiftool_service import ExifToolError, get_service
 from functions.constants import PHOTO_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, skip_folder
 
@@ -209,11 +210,13 @@ def add_badges(items, library=None):
     rest = [i["path"] for i in items if i["path"] not in facts and not i.get("video")]
     for path, rec in _read_tags(rest, _BADGE_TAGS).items():
         facts[path] = _exif_facts(rec)
+    picked = picks_store.get(library, [i["path"] for i in items]) if library else None
     for item in items:
         f = facts.get(item["path"], {})
         item["badges"] = {"gps": bool(f.get("gps")), "caption": bool(f.get("caption")),
                           "keywords": f.get("keywords", 0), "raw": item["ext"] in RAW_EXTENSIONS,
-                          "video": bool(item.get("video")), "rating": f.get("rating")}
+                          "video": bool(item.get("video")), "rating": f.get("rating"),
+                          "pick": None if picked is None else picked.get(item["path"], False)}
     return items
 
 

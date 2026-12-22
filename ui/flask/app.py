@@ -42,6 +42,7 @@ from exiftool_service import ExifToolError, get_service
 from jobs import FolderBusy, JobManager
 import run_recorder
 import listing
+import picks
 import runs
 import search
 from functions.query import QueryError, normalize as normalize_query
@@ -407,10 +408,22 @@ def _record_after(job_id, recorder, outcome):
         job_manager.append(job_id, "[WARN] %s\n" % error)
     counts = recorder.run.get("counts") or {}
     library = job_manager.hook(job_id, "library")
+    if library and counts.get("renamed"):
+        picks.rename(library, _renamed_pairs(recorder.run))
     if library and (counts.get("changed") or counts.get("renamed")):
         target = _changed_folder(recorder.run)
         if _queue_catalog_update(library, target):
             job_manager.append(job_id, "Updating the library catalog for %s\n" % target)
+
+
+def _renamed_pairs(run):
+    """(old path, new path) for each file ``run`` renamed."""
+    import snapshots
+    try:
+        changes = snapshots.read_changes(os.path.join(runs.run_dir(run), "changes.json.gz"))
+    except (OSError, ValueError):
+        return []
+    return [(c["path"], c["new_path"]) for c in changes if c.get("new_path")]
 
 
 def _changed_folder(run):
@@ -4367,6 +4380,55 @@ def api_query_folders():
 
 
 # ---------------------------------------------------------------------------
+# Picks (the library catalog's pick flag; each change is a recorded run)
+# ---------------------------------------------------------------------------
+
+@app.route("/api/picks", methods=["POST"])
+def api_picks():
+    """Pick or unpick photos of the library; recorded as a run at the library."""
+    body = request.get_json(force=True, silent=True) or {}
+    library, error = _folder_param(body.get("library"), "library")
+    if error or not library:
+        return jsonify({"error": error or "Picks need the library folder"}), 400
+    if not picks.available(library):
+        return jsonify({"error": "Picks need the library catalog: build it in Settings"}), 400
+    files = body.get("files")
+    if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+        return jsonify({"error": "files must be a list of photo paths"}), 400
+    if not isinstance(body.get("pick"), bool):
+        return jsonify({"error": "pick must be true or false"}), 400
+    paths = []
+    for raw in files:
+        try:
+            path = _sanitize_path(raw)
+        except ValueError:
+            return jsonify({"error": "invalid path: %s" % raw}), 400
+        if not _inside_folder(path, library) or not os.path.isfile(path):
+            return jsonify({"error": "Only photos in the library can be picked: %s" % raw}), 400
+        paths.append(path)
+    if not runs.can_record(library):
+        return jsonify({"error": "The library folder can't store undo information, so picks can't be recorded"}), 409
+    # A short catalog lock: a Build swaps in a new catalog file at its end
+    try:
+        lock_id = job_manager.create("picks", ["Pick"], folder=picks.db_path(library), lock="exclusive",
+                                     lock_scope="catalog")
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    try:
+        changes = picks.set_many(library, paths, body["pick"])
+    finally:
+        job_manager.finish(lock_id, "done")
+    if not changes:
+        return jsonify({"run_id": None, "changed": 0})
+    run = runs.create_run(library, "edit", ["Pick" if body["pick"] else "Unpick"], [])
+    run.update(status="done", finished_at=time.time(), picks=changes, has_changes=True,
+               counts={"changed": len(changes), "renamed": 0, "skipped": 0})
+    runs.save_run(run)
+    runs.prune_runs(library)
+    return jsonify({"run_id": run["id"], "changed": len(changes)})
+
+
+# ---------------------------------------------------------------------------
 # Copy selected photos (creates new files only; never overwrites)
 # ---------------------------------------------------------------------------
 
@@ -4572,6 +4634,8 @@ def api_run_changes(run_id):
         changes = snapshots.read_changes(path)
     except (OSError, ValueError):
         changes = []
+    changes = [{"path": p["path"], "tag": "PhotoShell:Pick", "before": p["before"], "after": p["after"]}
+               for p in run.get("picks") or []] + changes
     return jsonify({"total": len(changes), "items": changes[offset:offset + limit]})
 
 
@@ -4602,6 +4666,12 @@ def _undo_one(job_id, run, undo_run):
                 keep_base=os.path.realpath(run["photo_dir"]))
             for frm, to in result["renames"]:
                 recorder.on_rename(frm, to)
+            if run.get("picks"):
+                done, skipped = picks.revert(run["photo_dir"], run["picks"])
+                undo_run["picks"] = done
+                for path in skipped:
+                    result["skipped"].append({"path": path, "what": "pick", "reason": "changed since"})
+                job_manager.append(job_id, "Picks restored: %d\n" % len(done))
             for item in result["skipped"]:
                 job_manager.append(job_id, "SKIP %s: %s (%s)\n" % (item["path"], item["what"], item["reason"]))
             job_manager.append(job_id, "Restored %d field(s), %d file(s), renamed back %d; skipped %d\n" % (
@@ -4616,6 +4686,11 @@ def _undo_one(job_id, run, undo_run):
                                    if k != "renames"}
         undo_run["skipped_items"] = result["skipped"][:200]
         _record_after(job_id, recorder, outcome)
+        if undo_run.get("picks"):            # catalog changes count as changes too
+            counts = undo_run.setdefault("counts", {})
+            counts["changed"] = (counts.get("changed") or 0) + len(undo_run["picks"])
+            undo_run["has_changes"] = True
+            runs.save_run(undo_run)
     if outcome == "done":
         _mark_undone(run, undo_run)
     return outcome
