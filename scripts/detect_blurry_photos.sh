@@ -233,6 +233,32 @@ _score_images_parallel() {
     bash -c '_blur_score_worker "$1"' _ {} >> "${out_file}"
 }
 
+# Same, reporting "@@progress" (scored so far / total) while the parallel
+# workers run: the workers can't count, so the main shell watches the
+# results file. A final line is always printed when the scoring is done.
+_score_images_with_progress() {
+  local out_file="$1"
+  shift
+  local total="$#" done_count last
+  if [[ "${PHOTOSHELL_PROGRESS:-}" != "1" ]]; then
+    _score_images_parallel "${out_file}" "$@"
+    return
+  fi
+  _score_images_parallel "${out_file}" "$@" &
+  local scorer=$!
+  while kill -0 "${scorer}" 2>/dev/null; do
+    sleep 0.5
+    done_count="$(wc -l < "${out_file}")"
+    if [[ "${done_count// /}" -gt 0 ]]; then
+      last="$(tail -n 1 "${out_file}")"
+      ps_progress "${done_count// /}" "${total}" "${last#*$'\t'}"
+    fi
+  done
+  wait "${scorer}" || true
+  last="$(tail -n 1 "${out_file}" 2>/dev/null)"
+  ps_progress "${total}" "${total}" "${last#*$'\t'}"
+}
+
 # Note an unscorable image (counted for the exit status).
 _score_failed() {
   if [[ -z "${SCORE_FAILED_SEEN["$1"]+x}" ]]; then
@@ -419,7 +445,7 @@ run_analyze() {
 
   # Score all images in parallel, collect results
   score_file="$(mktemp)" || die "Failed to create temp file"
-  _score_images_parallel "${score_file}" "${IMAGES[@]}"
+  _score_images_with_progress "${score_file}" "${IMAGES[@]}"
 
   # Process results
   while IFS=$'\t' read -r score image; do
@@ -602,7 +628,10 @@ pick_best_per_scene() {
 
   prepare_dir "${SELECTED_DIR}"
 
+  local scene_idx=0
   for scene_dir in "${SCENE_DIRS[@]}"; do
+    scene_idx=$((scene_idx + 1))
+    ps_progress "${scene_idx}" "${#SCENE_DIRS[@]}" "${scene_dir}"
     scene_name="$(basename "${scene_dir}")"
     scene_data="${SCENE_IMAGES[${scene_dir}]-}"
     mapfile -t scene_images < <(printf '%s\n' "${scene_data}" | sed '/^$/d')

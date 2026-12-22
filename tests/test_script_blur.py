@@ -82,3 +82,17 @@ def test_blur_counts_each_bad_file_once(tmp_path):
     proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "all", "-j", "2"], cwd=photos)
     assert proc.returncode == 3
     assert "Done. 1 image(s) could not be scored." in proc.stdout
+
+
+def test_blur_reports_progress(tmp_path):
+    import json
+    photos = tmp_path / "photos"
+    _make_pair(photos)
+    proc = run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "analyze", "-j", "2"], cwd=photos,
+                      env={"PHOTOSHELL_PROGRESS": "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = [json.loads(l[len("@@progress "):]) for l in proc.stdout.splitlines()
+             if l.startswith("@@progress ")]
+    assert lines and lines[-1]["i"] == 2 and lines[-1]["n"] == 2
+    assert "@@progress" not in run_script("detect_blurry_photos.sh", ["-i", photos, "-m", "analyze",
+                                                                      "-j", "2"], cwd=photos).stdout
