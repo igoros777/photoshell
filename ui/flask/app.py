@@ -1387,6 +1387,8 @@ PS_CONFIG = {
         '\u00a9 <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'),
     # The default OSM tiles are light: darken them in CSS to match the theme.
     "darkenTiles": "PHOTOSHELL_TILE_URL" not in os.environ,
+    # The pipeline builder adds a step at its place in this order
+    "stepOrder": list(DEFAULT_STEP_ORDER),
 }
 
 

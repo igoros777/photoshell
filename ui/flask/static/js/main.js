@@ -10,6 +10,7 @@ import { initGrid } from "./modules/grid.js";
 import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
+import { initBuilder } from "./modules/builder.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
 import { foldEdits } from "./modules/runlist.js";
 
@@ -136,6 +137,7 @@ legacy().then((bridge) => {
     settings,
     filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),
+    builder: initBuilder({ legacy: bridge }),
     inspector: initInspector({ store, legacy: bridge, viewer }),
     drawer: initDrawer({ store, legacy: bridge }),
     header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder

@@ -130,10 +130,18 @@
                 </div>
             </div>
 
-            <!-- Step checklist -->
-            <div class="sidebar-section">
-                <label class="sidebar-section-label">Workflow Steps</label>
-                <div id="sidebar-steps">
+            <!-- The pipeline (builder.js): the steps that will run, in order -->
+            <div class="sidebar-section ps-builder-section">
+                <div class="sidebar-section-label" id="ps-builder-label">Pipeline</div>
+                <ol class="ps-builder" id="ps-builder" role="list" aria-label="Pipeline steps, in run order"></ol>
+                <p class="ps-builder-empty" id="ps-builder-empty">No steps yet. Add the steps to run; they go in the recommended order, and you can drag them.</p>
+                <button type="button" class="btn btn-secondary-ps ps-add-step-button" id="ps-add-step-button"
+                        aria-haspopup="true" aria-expanded="false" aria-controls="ps-add-step">
+                    <i class="bi bi-plus-lg" aria-hidden="true"></i> Add step
+                </button>
+                <div class="ps-add-step" id="ps-add-step" role="group" aria-label="Steps to add" hidden></div>
+                <!-- The step checklist: hidden, it stays the form state app.js reads -->
+                <div id="sidebar-steps" hidden>
 
                     <!-- Group 1: Ingest & Prepare -->
                     <div class="step-group">

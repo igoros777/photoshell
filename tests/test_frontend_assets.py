@@ -334,3 +334,20 @@ def test_rating_keys_are_documented(client):
     help_text = (REPO / "docs" / "web_ui_help.md").read_text()
     assert "**Space** opens the viewer" in help_text and "Ctrl/Cmd+Space" in help_text
     assert "`0`\u2013`5`" in help_text and "`X`" in help_text and "`P`" in help_text and "`U`" in help_text
+
+
+def test_pipeline_builder_markup(client):
+    import json as _json
+    from functions.constants import DEFAULT_STEP_ORDER
+    html = _index(client)
+    builder = re.search(r'<(ol|ul)[^>]*id="ps-builder"[^>]*>', html).group(0)
+    assert 'role="list"' in builder and "aria-label=" in builder
+    tree = _tree(client)
+    for element_id in ("ps-builder", "ps-add-step-button", "ps-add-step"):
+        assert _inside(tree, element_id, container_class="ps-pipeline"), element_id
+    assert re.search(r'<button[^>]*id="ps-add-step-button"[^>]*aria-expanded="false"', html)
+    assert re.search(r'<div[^>]*id="sidebar-steps"[^>]*\bhidden\b', html), "the checklist stays as the form state, hidden"
+    config = _json.loads(re.search(r"window\.PS_CONFIG = (\{.*?\});</script>", html).group(1))
+    assert config["stepOrder"] == DEFAULT_STEP_ORDER
+    main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
+    assert "initBuilder" in main

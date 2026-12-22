@@ -488,7 +488,6 @@ document.addEventListener("DOMContentLoaded", function() {
             }
         }
         selectionOrder = activeOrder;
-        psEmit("ps:steps", {count: selectionOrder.length});
 
         // Update all badges: show sequence number or reset
         for (var key in stepBadges) {
@@ -525,6 +524,9 @@ document.addEventListener("DOMContentLoaded", function() {
                 stepBadges[rule.after].classList.add("step-warn");
             }
         }
+
+        // after the warnings are marked: the pipeline builder draws them
+        psEmit("ps:steps", {count: selectionOrder.length});
 
         // Compute suggested order for reuse
         var suggested = activeOrder.slice().sort(function(a, b) {
@@ -762,6 +764,9 @@ document.addEventListener("DOMContentLoaded", function() {
 
     // ---- Toggle step enable/disable based on checkboxes ----
 
+    // Steps the environment rules out (no GEOCODIO_API_KEY): name -> reason
+    var envDisabled = {};
+
     // Photofolders is mutually exclusive with all other steps
     function _syncPhotofoldersExclusion() {
         var pfCb = document.querySelector('input[name="enable_photofolders"]');
@@ -778,6 +783,9 @@ document.addEventListener("DOMContentLoaded", function() {
                     var idx = selectionOrder.indexOf(other.name);
                     if (idx >= 0) selectionOrder.splice(idx, 1);
                 }
+                if (step) step.style.opacity = "0.35";
+            } else if (envDisabled[other.name]) {
+                other.disabled = true;                 // still missing what it needs
                 if (step) step.style.opacity = "0.35";
             } else {
                 other.disabled = false;
@@ -823,6 +831,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 GEOCODIO_STEPS.forEach(function(stepKey) {
                     var cb = document.querySelector('input[name="' + stepKey + '"]');
                     if (!cb) return;
+                    envDisabled[stepKey] = "Requires GEOCODIO_API_KEY environment variable";
                     cb.disabled = true;
                     cb.title = "Requires GEOCODIO_API_KEY environment variable";
                     var step = cb.closest(".sidebar-step");
@@ -4920,6 +4929,56 @@ document.addEventListener("DOMContentLoaded", function() {
         collectFormData: collectFormData,
         showToast: showToast,
         stepCount: function() { return selectionOrder.length; },
+        // The pipeline builder (builder.js) draws the hidden checklist as an ordered list
+        steps: function() {
+            var pfOn = !!(document.querySelector('input[name="enable_photofolders"]') || {}).checked;
+            var out = [];
+            document.querySelectorAll("#sidebar-steps .sidebar-step").forEach(function(el) {
+                var cb = el.querySelector("input.section-toggle");
+                if (!cb) return;
+                var group = el.closest(".step-group");
+                var groupLabel = group && group.querySelector(".step-group-label");
+                var tip = el.querySelector(".step-tooltip");
+                var docLink = el.querySelector(".step-docs-link");
+                var icon = el.querySelector(".sidebar-step-label i");
+                var badge = el.querySelector(".step-badge");
+                var reason = "";
+                if (cb.disabled) {
+                    reason = cb.title || el.title ||
+                        (pfOn && cb.name !== "enable_photofolders" ? "Create Project Folders runs on its own" : "Not available");
+                }
+                out.push({
+                    key: cb.name, dataStep: el.dataset.step, label: STEP_LABELS[cb.name] || el.textContent.trim(),
+                    group: groupLabel ? groupLabel.textContent.trim() : "", disabled: cb.disabled, reason: reason,
+                    checked: cb.checked, position: selectionOrder.indexOf(cb.name),
+                    description: tip ? (tip.getAttribute("data-bs-content") || tip.getAttribute("data-bs-original-title") || "") : "",
+                    doc: docLink ? docLink.dataset.doc : "", icon: icon ? icon.className : "",
+                    warn: !!(badge && badge.classList.contains("step-warn"))
+                });
+            });
+            return out;
+        },
+        // The run order: ``keys`` (ticked steps only); any ticked step missing keeps its place at the end
+        setStepOrder: function(keys) {
+            var next = keys.filter(function(key) {
+                var cb = document.querySelector('input.section-toggle[name="' + key + '"]');
+                return cb && cb.checked;
+            });
+            selectionOrder.forEach(function(key) { if (next.indexOf(key) < 0) next.push(key); });
+            selectionOrder = next;
+            updateStepSequencing();
+        },
+        // Tick or untick a step the way a click does (the same change path)
+        setStepEnabled: function(key, on) {
+            var cb = document.querySelector('input.section-toggle[name="' + key + '"]');
+            if (!cb || (on && cb.disabled)) return false;
+            if (cb.checked !== !!on) {
+                cb.checked = !!on;
+                cb.dispatchEvent(new Event("change", {bubbles: true}));
+            }
+            return true;
+        },
+        openDocs: function(docKey) { openDocsModal(docKey); },
         activeStep: function() { return activeStepKey; },
         closeInspector: closeInspector,
         showStep: function(key) {
