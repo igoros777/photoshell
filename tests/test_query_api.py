@@ -27,10 +27,11 @@ def library(tmp_path):
         "Model": "X-T3", "ISO": "200", "FNumber": "8", "DateTimeOriginal": "2024:07:10 05:30:00"})
     make_jpeg(lib / "2025-05 Longwood Gardens" / "l1.jpg", dict(GPS, **{
         "IPTC:Caption-Abstract": "Main fountain show", "IPTC:Keywords": ["fountain", "garden"],
-        "Model": "X-T3", "ISO": "6400", "FNumber": "2.8", "DateTimeOriginal": "2025:05:18 21:10:00"}))
+        "Model": "X-T3", "ISO": "6400", "FNumber": "2.8", "DateTimeOriginal": "2025:05:18 21:10:00",
+        "XMP-xmp:Rating": "4"}))
     make_jpeg(lib / "2025-05 Longwood Gardens" / "l2.jpg", {
         "IPTC:Caption-Abstract": "Orchid house", "IPTC:Keywords": ["orchid"], "Model": "iPhone 15",
-        "ISO": "400", "FNumber": "1.8", "DateTimeOriginal": "2025:05:18 14:00:00"})
+        "ISO": "400", "FNumber": "1.8", "DateTimeOriginal": "2025:05:18 14:00:00", "XMP-xmp:Rating": "-1"})
     make_jpeg(lib / "2025-05 Longwood Gardens" / "l3.jpg", {"Model": "X-T3", "ISO": "800"})
     make_jpeg(lib / "2025-06 Beach" / "processed" / "exports" / "b1.jpg", {
         "IPTC:Caption-Abstract": "Beach fountain", "IPTC:Keywords": ["beach"], "Model": "X-T3",
@@ -42,7 +43,7 @@ def library(tmp_path):
 
 def _query(client, status=200, **body):
     base = {"in": [], "text": [], "regex": [], "filters": [], "has": [], "missing": [], "type": None,
-            "tags": [], "groups": {"exif": [], "iptc": []}}
+            "tags": [], "is": [], "groups": {"exif": [], "iptc": []}}
     base.update(body)
     r = client.post("/api/query", data=json.dumps(base), content_type="application/json")
     assert r.status_code == status, r.get_json()
@@ -138,6 +139,9 @@ QUERIES = [
     {"groups": {"exif": [], "iptc": ["orchid"]}},
     {"regex": ["^l[12]\\."]},
     {"tags": [{"tag": "EXIF:Model", "op": "eq", "value": "x-t3"}]},
+    {"filters": [{"field": "rating", "op": ">=", "value": 3}]},
+    {"is": ["reject"]},
+    {"has": ["rating"]},
 ]
 
 
@@ -297,3 +301,10 @@ def test_query_skips_names_that_are_not_utf8(client, tmp_path):
     data = _query(client, scope="folder", folder=str(outside), text=["fountain"])
     assert _names(data) == ["a.jpg"]
     assert any("can't be searched" in n for n in data["notes"])
+
+
+
+def test_query_library_ratings(client, library):
+    assert _names(_query(client, scope="library", library=str(library),
+                         filters=[{"field": "rating", "op": ">=", "value": 3}])) == ["l1.jpg"]
+    assert _names(_query(client, scope="library", library=str(library), **{"is": ["reject"]})) == ["l2.jpg"]

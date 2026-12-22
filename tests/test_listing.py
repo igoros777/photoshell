@@ -60,9 +60,9 @@ def test_photos_badges(client, tmp_path):
     make_jpeg(shoot / "c.jpg")
     data = _get(client, "/api/photos", path=str(shoot), badges=1)
     badges = {f["name"]: f["badges"] for f in data["files"]}
-    assert badges["a.jpg"] == {"gps": True, "caption": False, "keywords": 0, "raw": False, "video": False}
-    assert badges["b.jpg"] == {"gps": False, "caption": True, "keywords": 2, "raw": False, "video": False}
-    assert badges["c.jpg"] == {"gps": False, "caption": False, "keywords": 0, "raw": False, "video": False}
+    assert badges["a.jpg"] == {"gps": True, "caption": False, "keywords": 0, "raw": False, "video": False, "rating": None}
+    assert badges["b.jpg"] == {"gps": False, "caption": True, "keywords": 2, "raw": False, "video": False, "rating": None}
+    assert badges["c.jpg"] == {"gps": False, "caption": False, "keywords": 0, "raw": False, "video": False, "rating": None}
     assert "badges" not in _get(client, "/api/photos", path=str(shoot))["files"][0]
 
 
@@ -167,3 +167,23 @@ def test_photos_rejects_bad_paging(client, tmp_path):
     assert client.get("/api/photos", query_string={"path": str(tmp_path), "page": "x"}).status_code == 400
     data = _get(client, "/api/photos", path=str(tmp_path), per_page=500)
     assert data["per_page"] == 200
+
+
+
+@EXIF
+def test_badges_and_summary_have_ratings(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    make_jpeg(shoot / "a.jpg", {"XMP-xmp:Rating": "3"})
+    make_jpeg(shoot / "b.jpg", {"XMP-xmp:Rating": "-1"})
+    make_jpeg(shoot / "c.jpg")
+    files = _get(client, "/api/photos", path=str(shoot), badges=1)["files"]
+    assert {f["name"]: f["badges"]["rating"] for f in files} == {"a.jpg": 3, "b.jpg": -1, "c.jpg": None}
+    summary = _get(client, "/api/folder_summary", path=str(shoot))
+    assert summary["rated"] == 1 and summary["rejected"] == 1
+    lib = tmp_path
+    proc = run_script("catalog_build.sh", ["-d", lib / ".photoshell" / "catalog.db", lib], cwd=lib)
+    assert proc.returncode == 0
+    cat = _get(client, "/api/folder_summary", path=str(shoot), library=str(lib))
+    assert cat["source"] == "catalog" and cat["rated"] == 1 and cat["rejected"] == 1
+    files = _get(client, "/api/photos", path=str(shoot), badges=1, library=str(lib))["files"]
+    assert {f["name"]: f["badges"]["rating"] for f in files} == {"a.jpg": 3, "b.jpg": -1, "c.jpg": None}

@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS photos (
     city TEXT,
     state TEXT,
     country TEXT,
+    rating INTEGER,
     -- Catalog
     indexed_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now'))
@@ -185,7 +186,7 @@ COLUMNS = [
     ("image_description", "TEXT"), ("user_comment", "TEXT"), ("headline", "TEXT"),
     ("caption", "TEXT"), ("keywords", "TEXT"), ("copyright", "TEXT"), ("credit", "TEXT"),
     ("source", "TEXT"), ("city", "TEXT"), ("state", "TEXT"), ("country", "TEXT"),
-    ("indexed_at", "TEXT"), ("updated_at", "TEXT"),
+    ("indexed_at", "TEXT"), ("updated_at", "TEXT"), ("rating", "INTEGER"),
 ]
 conn = sqlite3.connect(sys.argv[1])
 have = {row[1] for row in conn.execute("PRAGMA table_info(photos)")}
@@ -290,6 +291,7 @@ EXIFTOOL_TAGS=(
   "-IPTC:Headline" "-IPTC:Caption-Abstract" "-IPTC:Keywords"
   "-IPTC:CopyrightNotice" "-IPTC:Credit" "-IPTC:Source"
   "-IPTC:City" "-IPTC:Province-State" "-IPTC:Country-PrimaryLocationName"
+  "-XMP-xmp:Rating"
   -Error
 )
 
@@ -348,9 +350,9 @@ for rec in data:
         exposure_program, metering_mode, flash, white_balance, color_space,
         image_description, user_comment,
         headline, caption, keywords, copyright, credit, source,
-        city, state, country, updated_at
+        city, state, country, rating, updated_at
     ) VALUES (
-        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')
+        ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')
     )''', (
         fp,
         rec.get('FileName', ''),
@@ -389,6 +391,7 @@ for rec in data:
         rec.get('City', ''),
         rec.get('Province-State', ''),
         rec.get('Country-PrimaryLocationName', ''),
+        rec.get('Rating'),
     ))
 
 conn.commit()

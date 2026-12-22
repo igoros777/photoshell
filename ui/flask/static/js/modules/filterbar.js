@@ -51,7 +51,8 @@ export function suggestionKind(token) {
 
 export function isEmptyQuery(q) {
   return !q.in.length && !q.text.length && !q.regex.length && !q.filters.length && !q.has.length
-    && !q.missing.length && !q.type && !q.tags.length && !q.groups.exif.length && !q.groups.iptc.length;
+    && !q.missing.length && !q.type && !q.tags.length && !q.groups.exif.length && !q.groups.iptc.length
+    && !(q.is || []).length;
 }
 
 // What a newly opened folder means for the search: reopening the last

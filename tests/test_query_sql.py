@@ -15,7 +15,7 @@ LIB = "/lib"
 
 def _q(**parts):
     base = {"in": [], "text": [], "regex": [], "filters": [], "has": [], "missing": [], "type": None,
-            "tags": [], "groups": {"exif": [], "iptc": []}}
+            "tags": [], "is": [], "groups": {"exif": [], "iptc": []}}
     base.update(parts)
     return Q.normalize(base)
 
@@ -124,8 +124,7 @@ def test_has_and_missing():
             _row("/lib/c.jpg", gps_latitude=0.0)]
     assert _match(rows, has=["gps"]) == ["a.jpg", "c.jpg"]
     assert _match(rows, missing=["caption"]) == ["b.jpg", "c.jpg"]
-    sql, params, notes = _where(has=["rating"])
-    assert notes == ["has:rating isn't in the library catalog yet; ignored"]
+    assert _match(rows, has=["rating"]) == []
 
 
 def test_media_type():
@@ -182,3 +181,17 @@ def test_regex_anchors_apply_to_each_field():
     assert _match(rows, regex=["\\.jpg$"]) == ["IMG_1.jpg"]
     assert _match(rows, regex=["^sunset"]) == ["IMG_1.jpg"]
     assert _match(rows, regex=["^sun"]) == ["IMG_1.jpg", "c.tif"]
+
+
+
+def test_rating_filters_and_flags():
+    rows = [_row("/lib/a.jpg", rating=5), _row("/lib/b.jpg", rating=3), _row("/lib/c.jpg", rating=0),
+            _row("/lib/d.jpg", rating=-1), _row("/lib/e.jpg")]
+    assert _match(rows, filters=[{"field": "rating", "op": ">=", "value": 3}]) == ["a.jpg", "b.jpg"]
+    assert _match(rows, filters=[{"field": "rating", "op": "=", "value": 5}]) == ["a.jpg"]
+    assert _match(rows, filters=[{"field": "rating", "op": "range", "min": 1, "max": 3}]) == ["b.jpg"]
+    assert _match(rows, has=["rating"]) == ["a.jpg", "b.jpg"]
+    assert _match(rows, missing=["rating"]) == ["c.jpg", "e.jpg"]
+    assert _match(rows, **{"is": ["reject"]}) == ["d.jpg"]
+    with pytest.raises(Q.QueryError):
+        _q(**{"is": ["blue"]})

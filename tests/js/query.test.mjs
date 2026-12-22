@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseQuery, describeQuery, removeToken } from "../../ui/flask/static/js/modules/query.js";
 
 const EMPTY = {
-  in: [], text: [], regex: [], filters: [], has: [], missing: [], type: null, tags: [],
+  in: [], text: [], regex: [], filters: [], has: [], missing: [], type: null, tags: [], is: [],
   groups: { exif: [], iptc: [] }, errors: [],
 };
 
@@ -100,4 +100,15 @@ test("removeToken removes exactly that token", () => {
   assert.equal(removeToken("in:2025 sunrise", "in:2025"), "sunrise");
   assert.equal(removeToken('a in:"Longwood Gardens" b', 'in:"Longwood Gardens"'), "a b");
   assert.equal(removeToken("in:2025x in:2025", "in:2025"), "in:2025x");
+});
+
+
+test("ratings: rating:, has:rating, !rating, is:reject, is:pick", () => {
+  const q = parseQuery("rating:>=3 is:reject has:rating !rating is:pick rating:1..2");
+  assert.deepEqual(q.filters, [{ field: "rating", op: ">=", value: 3 }, { field: "rating", op: "range", min: 1, max: 2 }]);
+  assert.deepEqual(q.is, ["reject", "pick"]);
+  assert.deepEqual(q.has, ["rating"]);
+  assert.deepEqual(q.missing, ["rating"]);
+  assert.deepEqual(parseQuery("is:blue").errors, ["unknown is: blue"]);
+  assert.deepEqual(describeQuery(parseQuery("is:reject is:pick")).map((c) => c.label), ["rejected", "picked"]);
 });

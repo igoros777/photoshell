@@ -24,15 +24,16 @@ FIELDS = {
     "camera": ["model"], "lens": ["lens_model"], "iso": ["iso"], "f": ["f_number"],
     "focal": ["focal_length"], "date": ["date_time_original"], "kw": ["keywords"],
     "caption": ["caption"], "headline": ["headline"], "description": ["image_description"],
-    "place": ["city", "state", "country"], "file": ["file_name"],
+    "place": ["city", "state", "country"], "file": ["file_name"], "rating": ["rating"],
 }
-NUMBER_FIELDS = {"iso", "f", "focal"}
+NUMBER_FIELDS = {"iso", "f", "focal", "rating"}
 TEXT_OPS = {"contains"}
 NUMBER_OPS = {"=", ">", ">=", "<", "<=", "range"}
 DATE_OPS = {"prefix", "range", ">", ">=", "<", "<="}
 HAS = {"gps": "gps_latitude", "caption": "caption", "keywords": "keywords",
-       "headline": "headline", "description": "image_description"}
-HAS_UNSUPPORTED = {"rating"}
+       "headline": "headline", "description": "image_description", "rating": "rating"}
+HAS_UNSUPPORTED = set()
+IS_FLAGS = {"reject", "pick"}
 
 TEXT_COLUMNS = ["file_name", "make", "model", "lens_model", "image_description", "user_comment",
                 "headline", "caption", "keywords", "city", "state", "country"]
@@ -54,6 +55,7 @@ COLUMNS = {
     "copyright": ("IPTC:CopyrightNotice", "TEXT"), "credit": ("IPTC:Credit", "TEXT"),
     "source": ("IPTC:Source", "TEXT"), "city": ("IPTC:City", "TEXT"),
     "state": ("IPTC:Province-State", "TEXT"), "country": ("IPTC:Country-PrimaryLocationName", "TEXT"),
+    "rating": ("XMP-xmp:Rating", "INTEGER"),
 }
 
 # tag: tokens the catalog can answer (the tag name, with or without a group).
@@ -64,6 +66,7 @@ TAG_COLUMNS = {
     "usercomment": "user_comment", "headline": "headline", "caption-abstract": "caption",
     "keywords": "keywords", "copyrightnotice": "copyright", "credit": "credit", "source": "source",
     "city": "city", "province-state": "state", "country-primarylocationname": "country",
+    "rating": "rating",
 }
 _TAG_GROUPS_IGNORED = {"exif", "iptc", "file", "ifd0", "exififd", "composite", ""}
 _TAG_NAME = re.compile(r"^(?:([A-Za-z][A-Za-z0-9_-]*):)?([A-Za-z][A-Za-z0-9_-]*)$")
@@ -161,6 +164,7 @@ def normalize(body):
         "has": _strings(body.get("has"), "has"),
         "missing": _strings(body.get("missing"), "missing"),
         "type": kind or None,
+        "is": _strings(body.get("is"), "is"),
         "tags": [],
         "groups": {"exif": _strings(groups.get("exif"), "exif"), "iptc": _strings(groups.get("iptc"), "iptc")},
     }
@@ -172,6 +176,9 @@ def normalize(body):
     for name in q["has"] + q["missing"]:
         if name not in HAS and name not in HAS_UNSUPPORTED:
             raise QueryError("unknown has: %s" % name)
+    for name in q["is"]:
+        if name not in IS_FLAGS:
+            raise QueryError("unknown is: %s" % name)
     return q
 
 
@@ -261,13 +268,24 @@ def compile_query(q, in_root, scope_dir, this_level=False, tag_columns=None):
             notes.append("has:%s isn't in the library catalog yet; ignored" % name)
             continue
         col = HAS[name]
+        if name == "rating":
+            where.append("coalesce(rating, 0) >= 1")
+            continue
         where.append("%s IS NOT NULL" % col if name == "gps" else _present(col))
     for name in q["missing"]:
         if name in HAS_UNSUPPORTED:
             notes.append("!%s isn't in the library catalog yet; ignored" % name)
             continue
         col = HAS[name]
+        if name == "rating":
+            where.append("coalesce(rating, 0) = 0")
+            continue
         where.append("%s IS NULL" % col if name == "gps" else "NOT %s" % _present(col))
+    for name in q["is"]:
+        if name == "reject":
+            where.append("rating = -1")
+        else:
+            notes.append("is:pick isn't available here yet; ignored")
     for group, words in q["groups"].items():
         for word in words:
             where.append("instr(%s, ?) > 0" % _concat(GROUP_COLUMNS[group]))

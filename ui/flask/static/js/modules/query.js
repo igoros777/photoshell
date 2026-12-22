@@ -12,7 +12,8 @@
 // Pure: no DOM, so Node can test it.
 
 const TEXT_FIELDS = ["camera", "lens", "kw", "caption", "headline", "description", "place", "file"];
-const NUMBER_FIELDS = ["iso", "f", "focal"];
+const NUMBER_FIELDS = ["iso", "f", "focal", "rating"];
+const IS_FLAGS = { reject: "rejected", pick: "picked" };
 const HAS_FIELDS = ["gps", "caption", "keywords", "headline", "description", "rating"];
 
 // Split on spaces, keeping "double quoted" parts together (quotes stay in
@@ -65,7 +66,7 @@ function parseDateFilter(value) {
 
 export function parseQuery(text) {
   const q = {
-    in: [], text: [], regex: [], filters: [], has: [], missing: [], type: null, tags: [],
+    in: [], text: [], regex: [], filters: [], has: [], missing: [], type: null, tags: [], is: [],
     groups: { exif: [], iptc: [] }, errors: [], tokens: [],
   };
   const keep = (raw) => q.text.push(unquote(raw));
@@ -113,6 +114,15 @@ export function parseQuery(text) {
         q.errors.push("unknown type: " + value);
         keep(raw);
       }
+    } else if (key === "is") {
+      const flag = value.toLowerCase();
+      if (IS_FLAGS[flag]) {
+        q.is.push(flag);
+        q.tokens.push({ kind: "is", label: IS_FLAGS[flag], token: raw });
+      } else {
+        q.errors.push("unknown is: " + value);
+        keep(raw);
+      }
     } else if (key === "tag") {
       const m = value.match(/^([^=~]+)([=~])(.*)$/);
       if (m) {
@@ -158,7 +168,7 @@ export function parseQuery(text) {
 
 // Chips for the structured tokens (folder limits, filters, has/!), in order.
 export function describeQuery(parsed) {
-  return parsed.tokens.filter((t) => ["in", "filter", "has", "missing", "type", "tag", "exif", "iptc", "regex"]
+  return parsed.tokens.filter((t) => ["in", "filter", "has", "missing", "type", "tag", "exif", "iptc", "regex", "is"]
     .includes(t.kind)).map(({ kind, label, token }) => ({ kind: kind === "has" ? "has" : kind, label, token }));
 }
 

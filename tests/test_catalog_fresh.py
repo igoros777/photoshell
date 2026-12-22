@@ -185,3 +185,22 @@ def test_catalog_status_notices_a_catalog_of_another_folder(client, tmp_path):
     assert data["exists"] and data["paths_elsewhere"] == str(lib)
     fresh = client.get("/api/catalog/status", query_string={"path": str(tmp_path / "moved-lib")}).get_json()
     assert fresh["paths_elsewhere"]
+
+
+
+def test_catalog_records_rating_and_upgrades(tmp_path):
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "a" / "r.jpg", {"XMP-xmp:Rating": "4"})
+    make_jpeg(lib / "a" / "n.jpg")
+    db = _build(lib)
+    conn = sqlite3.connect(str(db))
+    rows = dict(conn.execute("SELECT file_name, rating FROM photos"))
+    conn.close()
+    assert rows == {"r.jpg": 4, "n.jpg": None}
+    subprocess.run(["sqlite3", str(db), "ALTER TABLE photos DROP COLUMN rating;"], check=True)
+    write_tags(lib / "a" / "n.jpg", {"XMP-xmp:Rating": "2"})
+    proc = run_script("catalog_build.sh", ["-d", db, "-m", "update", lib / "a"], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    conn = sqlite3.connect(str(db))
+    assert dict(conn.execute("SELECT file_name, rating FROM photos"))["n.jpg"] == 2
+    conn.close()

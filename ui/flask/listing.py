@@ -128,7 +128,7 @@ def catalog_rows(library, paths=None, prefix=None):
         return None
     if conn is None:
         return None
-    cols = "file_path, gps_latitude, caption, keywords, headline, date_time_original, model"
+    cols = "file_path, gps_latitude, caption, keywords, headline, date_time_original, model, rating"
     rows = {}
     try:
         conn.row_factory = sqlite3.Row
@@ -165,7 +165,7 @@ def _present(value):
 # Badges and summaries
 # ---------------------------------------------------------------------------
 
-_BADGE_TAGS = ["-fast2", "-n", "-GPSLatitude", "-IPTC:Caption-Abstract", "-IPTC:Keywords"]
+_BADGE_TAGS = ["-fast2", "-n", "-GPSLatitude", "-IPTC:Caption-Abstract", "-IPTC:Keywords", "-XMP-xmp:Rating"]
 _SUMMARY_TAGS = _BADGE_TAGS + ["-IPTC:Headline", "-DateTimeOriginal", "-Model"]
 
 
@@ -179,16 +179,24 @@ def _read_tags(paths, tags):
     return out
 
 
+def _rating(value):
+    """XMP:Rating as a whole number (-1 rejected, 0 none, 1-5 stars), or None."""
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
 def _exif_facts(rec):
     return {"gps": "GPSLatitude" in rec, "caption": _present(rec.get("Caption-Abstract")),
             "keywords": _keyword_count(rec.get("Keywords")), "headline": _present(rec.get("Headline")),
-            "date": rec.get("DateTimeOriginal"), "model": rec.get("Model")}
+            "date": rec.get("DateTimeOriginal"), "model": rec.get("Model"), "rating": _rating(rec.get("Rating"))}
 
 
 def _row_facts(row):
     return {"gps": row.get("gps_latitude") is not None, "caption": _present(row.get("caption")),
             "keywords": _keyword_count(row.get("keywords")), "headline": _present(row.get("headline")),
-            "date": row.get("date_time_original"), "model": row.get("model")}
+            "date": row.get("date_time_original"), "model": row.get("model"), "rating": _rating(row.get("rating"))}
 
 
 def add_badges(items, library=None):
@@ -205,7 +213,7 @@ def add_badges(items, library=None):
         f = facts.get(item["path"], {})
         item["badges"] = {"gps": bool(f.get("gps")), "caption": bool(f.get("caption")),
                           "keywords": f.get("keywords", 0), "raw": item["ext"] in RAW_EXTENSIONS,
-                          "video": bool(item.get("video"))}
+                          "video": bool(item.get("video")), "rating": f.get("rating")}
     return items
 
 
@@ -236,6 +244,8 @@ def summarize(items, library=None, folder=None):
         "caption": sum(1 for f in facts if f["caption"]),
         "keywords": sum(1 for f in facts if f["keywords"]),
         "headline": sum(1 for f in facts if f["headline"]),
+        "rated": sum(1 for f in facts if (f["rating"] or 0) >= 1),
+        "rejected": sum(1 for f in facts if f["rating"] == -1),
         "date_min": min(days) if days else None,
         "date_max": max(days) if days else None,
         "cameras": dict(cameras.most_common()),
