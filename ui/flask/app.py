@@ -3415,9 +3415,10 @@ def api_quick_backup():
 
 @app.route("/api/file_metadata")
 def api_file_metadata():
-    """Return full EXIF and/or IPTC metadata for a single file."""
+    """Return full EXIF or IPTC metadata for a single file, or (group=summary)
+    the handful of fields the inspector shows (GPS as signed numbers)."""
     path = request.args.get("path", "").strip()
-    group = request.args.get("group", "exif").lower()  # "exif" or "iptc"
+    group = request.args.get("group", "exif").lower()  # "exif", "iptc" or "summary"
     if not path:
         return jsonify({"error": "No path specified"}), 400
 
@@ -3429,13 +3430,18 @@ def api_file_metadata():
     if not os.path.isfile(filepath):
         return jsonify({"error": "File not found"}), 404
 
-    if group == "iptc":
-        tags = ["-IPTC:all"]
+    if group == "summary":
+        args = ["-Model", "-LensModel", "-FocalLength", "-FNumber", "-ExposureTime", "-ISO",
+                "-DateTimeOriginal", "-IPTC:Headline", "-IPTC:Caption-Abstract", "-IPTC:Keywords",
+                "-IPTC:City", "-IPTC:Province-State", "-IPTC:Country-PrimaryLocationName",
+                "-Composite:GPSLatitude#", "-Composite:GPSLongitude#", "-ImageSize", "-FileSize"]
+    elif group == "iptc":
+        args = ["-G", "-IPTC:all"]
     else:
-        tags = ["-EXIF:all"]
+        args = ["-G", "-EXIF:all"]
 
     try:
-        data = get_service().json([filepath], ["-G"] + tags, timeout=15)
+        data = get_service().json([filepath], args, timeout=15)
         if data and isinstance(data, list):
             # Remove SourceFile from output
             record = data[0]

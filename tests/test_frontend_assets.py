@@ -203,3 +203,25 @@ def test_drawer_tabs_are_accessible(client):
     for tab in ("runs", "log", "preview"):
         assert re.search(r'role="tab"[^>]*data-tab="%s"|data-tab="%s"[^>]*role="tab"' % (tab, tab), html), tab
     assert 'role="tablist"' in html and 'role="separator"' in html
+
+
+def test_run_and_preview_pinned_in_pipeline(client):
+    tree = _tree(client)
+    for element_id in ("btn-run", "btn-preview", "btn-run-label"):
+        assert _inside(tree, element_id, container_class="sidebar-actions"), element_id
+        assert _inside(tree, element_id, container_class="ps-pipeline"), element_id
+    css = (REPO / "ui" / "flask" / "static" / "css" / "style.css").read_text()
+    assert re.search(r"\.ps-pipeline \.sidebar-actions \{[^}]*position: sticky", css)
+
+
+def test_old_cards_left_the_photo_area(client):
+    html = _index(client)
+    js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    assert "Select a workflow step" not in html and "Select a workflow step" not in js
+    tree = _tree(client)
+    for element_id in ("validation-result", "advisory-panel"):
+        assert _inside(tree, element_id, container_id="ps-status-popover"), element_id
+    assert _inside(tree, "order-warning", container_class="ps-pipeline")
+    for element_id in ("validation-result", "advisory-panel", "order-warning", "inspector-panel"):
+        assert not _inside(tree, element_id, container_class="ps-canvas"), element_id
+    assert "ps-inspector-photo" in tree.ids and _inside(tree, "ps-inspector-photo", container_class="ps-inspector")

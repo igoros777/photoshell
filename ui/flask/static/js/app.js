@@ -491,6 +491,7 @@ document.addEventListener("DOMContentLoaded", function() {
             }
         }
         selectionOrder = activeOrder;
+        psEmit("ps:steps", {count: selectionOrder.length});
 
         // Update all badges: show sequence number or reset
         for (var key in stepBadges) {
@@ -712,8 +713,9 @@ document.addEventListener("DOMContentLoaded", function() {
         document.querySelectorAll(".sidebar-step").forEach(function(s) {
             s.classList.remove("active");
         });
-        inspectorTitle.textContent = "Select a workflow step";
+        inspectorTitle.textContent = "";
         activeStepKey = "";
+        psEmit("ps:step", {key: ""});
     }
 
     document.querySelectorAll(".sidebar-step").forEach(function(el) {
@@ -738,6 +740,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
             el.classList.add("active");
             activeStepKey = stepKey;
+            psEmit("ps:step", {key: stepKey});
 
             // Show the selected config in the inspector
             var configId = STEP_CONFIG_MAP[enableKey];
@@ -972,7 +975,9 @@ document.addEventListener("DOMContentLoaded", function() {
                     photoDirInput.classList.add("is-valid");
                     folderValid = true;
                     psEmit("ps:folder", {path: resolvedPath, photoCount: data.photo_count || 0,
-                                         subfolders: (data.subfolders || []).length});
+                                         subfolders: (data.subfolders || []).length,
+                                         total: (data.photo_count || 0) || (data.subfolders || []).reduce(
+                                             function(n, f) { return n + (f.photo_count || 0); }, 0)});
                     autoDefaultMaxPerSheet(data.photo_count);
                     showContentViewTabs();
                     showBackupRow();
@@ -2227,6 +2232,11 @@ document.addEventListener("DOMContentLoaded", function() {
             item.appendChild(metaDiv);
 
             item.addEventListener("click", function() {
+                var idx = parseInt(item.dataset.idx, 10);
+                psEmit("ps:photo", {path: file.path, name: file.name, ext: file.ext,
+                                    list: thumbFiles.map(function(f) { return f.path; }), index: idx});
+            });
+            item.addEventListener("dblclick", function() {
                 openThumbPreview(parseInt(item.dataset.idx, 10));
             });
 
@@ -6827,6 +6837,13 @@ document.addEventListener("DOMContentLoaded", function() {
         setRunsOpen: setRunsOpen,
         collectFormData: collectFormData,
         showToast: showToast,
+        stepCount: function() { return selectionOrder.length; },
+        activeStep: function() { return activeStepKey; },
+        closeInspector: closeInspector,
+        showStep: function(key) {
+            var el = document.querySelector('.sidebar-step[data-step="' + key + '"]');
+            if (el && activeStepKey !== key) el.click();
+        },
         openPhotoPreview: function(paths, index) {
             window._searchFiles = paths.slice();
             openPhotoPreview(index || 0);

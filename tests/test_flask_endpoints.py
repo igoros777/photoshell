@@ -193,3 +193,22 @@ class TestRunEndpoint:
                         content_type="application/json")
         data = r.get_json()
         assert "error" in data
+
+
+def test_file_metadata_summary(client, tmp_path):
+    import shutil
+    if not shutil.which("exiftool") or not shutil.which("convert"):
+        import pytest
+        pytest.skip("needs exiftool and convert")
+    from script_helpers import make_jpeg
+    photo = make_jpeg(tmp_path / "a.jpg", {
+        "Model": "X-T3", "FNumber": "8", "ExposureTime": "0.004", "ISO": "160",
+        "DateTimeOriginal": "2021:07:04 06:08:50", "IPTC:Caption-Abstract": "Sunrise",
+        "IPTC:Keywords": ["beach", "sun"], "IPTC:City": "Lewes",
+        "GPSLatitude": "38.7745", "GPSLatitudeRef": "N", "GPSLongitude": "75.1393", "GPSLongitudeRef": "W"})
+    r = client.get("/api/file_metadata", query_string={"path": str(photo), "group": "summary"})
+    assert r.status_code == 200
+    meta = r.get_json()["metadata"]
+    assert meta["Model"] == "X-T3" and meta["ExposureTime"] == "1/250" and meta["City"] == "Lewes"
+    assert meta["Caption-Abstract"] == "Sunrise" and meta["Keywords"] == ["beach", "sun"]
+    assert abs(meta["GPSLatitude"] - 38.7745) < 1e-6 and abs(meta["GPSLongitude"] + 75.1393) < 1e-6

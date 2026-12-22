@@ -4,6 +4,8 @@
 import { createStore } from "./modules/store.js";
 import { initHeader } from "./modules/header.js";
 import { initDrawer } from "./modules/drawer.js";
+import { initInspector } from "./modules/inspector.js";
+import { initPipeline } from "./modules/pipeline.js";
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -43,32 +45,13 @@ export function legacy() {
   });
 }
 
-// The inspector on the right: collapsible; clicking a step opens it.
-function initInspector() {
-  const app = document.getElementById("ps-app");
-  const toggle = document.getElementById("ps-inspector-toggle");
-  function render() {
-    const open = store.get().inspectorOpen;
-    app.classList.toggle("ps-inspector-collapsed", !open);
-    toggle.setAttribute("aria-expanded", open ? "true" : "false");
-    const action = open ? "Hide inspector" : "Show inspector";
-    toggle.setAttribute("aria-label", action);
-    toggle.title = action;
-  }
-  store.subscribe(["inspectorOpen"], render);
-  render();
-  toggle.addEventListener("click", () => store.set({ inspectorOpen: !store.get().inspectorOpen }));
-  document.addEventListener("click", (e) => {
-    if (e.target.closest(".sidebar-step")) store.set({ inspectorOpen: true });
-  });
-}
-
 window.PS_STORE = store;   // for debugging and the legacy bridge
 
 legacy().then((bridge) => {
   window.PS_UI = {
-    header: initHeader({ store, legacy: bridge }),
+    pipeline: initPipeline({ legacy: bridge }),
+    inspector: initInspector({ store, legacy: bridge }),
     drawer: initDrawer({ store, legacy: bridge }),
+    header: initHeader({ store, legacy: bridge }),
   };
-  initInspector();
 });

@@ -403,7 +403,7 @@
             <!-- Actions (stay in view at the bottom of the column) -->
             <div class="sidebar-actions">
                 <button type="button" class="btn btn-primary-ps" id="btn-run">
-                    <i class="bi bi-play-fill"></i> Run Pipeline
+                    <i class="bi bi-play-fill" aria-hidden="true"></i> <span id="btn-run-label">Run Pipeline</span>
                 </button>
                 <button type="button" class="btn btn-secondary-ps" id="btn-preview"
                         title="Show what the selected steps would change, without changing anything">
@@ -1641,12 +1641,10 @@
         </button>
         <!-- Inspector panel (shows selected step config) -->
         <div id="inspector-panel" class="inspector-panel">
-            <div class="inspector-title" id="inspector-title">Select a workflow step</div>
-            <div id="inspector-content">
-                <p class="text-muted" style="font-size:13px">
-                    Click a step in the sidebar to configure it, or enable steps and click Run.
-                </p>
-            </div>
+            <div class="inspector-title" id="inspector-title"></div>
+            <p class="ps-inspector-hint" id="ps-inspector-hint">Click a photo or a step to see it here.</p>
+            <div class="ps-inspector-photo" id="ps-inspector-photo" hidden></div>
+            <div id="inspector-content"></div>
         </div>
 
     </aside>
