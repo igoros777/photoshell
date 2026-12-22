@@ -55,7 +55,8 @@ Purpose:
 
 Modes:
   build     Full scan — drop and rebuild the catalog (default)
-  update    Incremental — only scan files not yet in the catalog or modified since
+  update    Incremental — index files not yet in the catalog or modified since,
+            and drop entries for files deleted from DIR (entries elsewhere stay)
   prune     Remove catalog entries for files that no longer exist on disk
   stats     Show catalog statistics and exit
 
@@ -165,6 +166,35 @@ CREATE INDEX IF NOT EXISTS idx_photos_keywords ON photos(keywords);
 CREATE INDEX IF NOT EXISTS idx_photos_headline ON photos(headline);
 CREATE INDEX IF NOT EXISTS idx_photos_caption ON photos(caption);
 SQL
+  upgrade_db "${db}"
+}
+
+# Add any column an older catalog lacks (catalogs are upgraded in place).
+upgrade_db() {
+  python3 - "$1" <<'PY'
+import sqlite3, sys
+COLUMNS = [
+    ("file_size", "INTEGER"), ("file_type", "TEXT"), ("file_mtime", "REAL"),
+    ("make", "TEXT"), ("model", "TEXT"), ("lens_model", "TEXT"),
+    ("date_time_original", "TEXT"), ("create_date", "TEXT"), ("f_number", "REAL"),
+    ("exposure_time", "TEXT"), ("focal_length", "REAL"), ("focal_length_35", "REAL"),
+    ("iso", "INTEGER"), ("image_width", "INTEGER"), ("image_height", "INTEGER"),
+    ("orientation", "TEXT"), ("gps_latitude", "REAL"), ("gps_longitude", "REAL"),
+    ("gps_altitude", "REAL"), ("exposure_program", "TEXT"), ("metering_mode", "TEXT"),
+    ("flash", "TEXT"), ("white_balance", "TEXT"), ("color_space", "TEXT"),
+    ("image_description", "TEXT"), ("user_comment", "TEXT"), ("headline", "TEXT"),
+    ("caption", "TEXT"), ("keywords", "TEXT"), ("copyright", "TEXT"), ("credit", "TEXT"),
+    ("source", "TEXT"), ("city", "TEXT"), ("state", "TEXT"), ("country", "TEXT"),
+    ("indexed_at", "TEXT"), ("updated_at", "TEXT"),
+]
+conn = sqlite3.connect(sys.argv[1])
+have = {row[1] for row in conn.execute("PRAGMA table_info(photos)")}
+for name, kind in COLUMNS:
+    if name not in have:
+        conn.execute("ALTER TABLE photos ADD COLUMN %s %s" % (name, kind))
+conn.commit()
+conn.close()
+PY
 }
 
 # ---------------------------------------------------------------------------
@@ -282,6 +312,12 @@ process_batch() {
   python3 -c "
 import json, sqlite3, sys, os
 
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
 data = json.loads(sys.stdin.read())
 db = sys.argv[1]
 conn = sqlite3.connect(db)
@@ -320,7 +356,7 @@ for rec in data:
         rec.get('FileName', ''),
         rec.get('FileSize'),
         rec.get('FileType', ''),
-        None,  # mtime filled separately if needed
+        _mtime(fp),
         rec.get('Make', ''),
         rec.get('Model', ''),
         rec.get('LensModel', ''),
@@ -456,33 +492,58 @@ run_update() {
   tmpdir="$(mktemp -d)"
   CLEANUP_PATHS+=("${tmpdir}")
 
+  init_db "${db}"
+
   # Discover current files on disk
   discover_files_to_list "${tmpdir}/current_files.txt" > /dev/null
 
-  # Get already-indexed files (as absolute paths)
-  sqlite3 "${db}" "SELECT file_path FROM photos;" > "${tmpdir}/indexed_files.txt" 2>/dev/null || touch "${tmpdir}/indexed_files.txt"
+  # Compare with the catalog's rows under this folder: new files and files
+  # whose modification time changed are (re)indexed; rows for files that no
+  # longer exist under this folder are removed. Rows elsewhere are untouched.
+  local summary
+  summary="$(python3 - "${db}" "$(cd "${INPUT_DIR}" && pwd)" "${tmpdir}/current_files.txt" \
+                         "${tmpdir}/reindex.txt" <<'PY'
+import os, sqlite3, sys
+db, folder, current_list, out_list = sys.argv[1:5]
+prefix = folder.rstrip("/") + "/"
+current = {}
+with open(current_list, encoding="utf-8", errors="surrogateescape") as fh:
+    for line in fh:
+        line = line.rstrip("\n")
+        if line:
+            path = os.path.abspath(line)
+            try:
+                current[path] = os.path.getmtime(path)
+            except OSError:
+                pass
+conn = sqlite3.connect(db)
+indexed = {}
+for path, mtime in conn.execute("SELECT file_path, file_mtime FROM photos WHERE substr(file_path, 1, ?) = ?",
+                                (len(prefix), prefix)):
+    indexed[path] = mtime
+removed = [p for p in indexed if p not in current and not os.path.exists(p)]
+for p in removed:
+    conn.execute("DELETE FROM photos WHERE file_path = ?", (p,))
+conn.commit()
+conn.close()
+todo = [p for p, m in current.items() if p not in indexed or indexed[p] is None or abs(indexed[p] - m) > 0.001]
+with open(out_list, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    fh.write("".join(p + "\n" for p in sorted(todo)))
+print("%d %d %d" % (len(todo), len(indexed) - len(removed) - sum(1 for p in todo if p in indexed), len(removed)))
+PY
+)"
+  local todo_count unchanged removed
+  read -r todo_count unchanged removed <<< "${summary}"
+  log "Unchanged: ${unchanged}, to index: ${todo_count}, removed: ${removed}"
 
-  # Convert current files to absolute paths for comparison
-  while IFS= read -r f; do
-    [[ -n "${f}" ]] && echo "$(cd "$(dirname "${f}")" && pwd)/$(basename "${f}")"
-  done < "${tmpdir}/current_files.txt" > "${tmpdir}/current_abs.txt"
-
-  # Find new files (in current but not in indexed)
-  sort "${tmpdir}/current_abs.txt" > "${tmpdir}/current_sorted.txt"
-  sort "${tmpdir}/indexed_files.txt" > "${tmpdir}/indexed_sorted.txt"
-  comm -23 "${tmpdir}/current_sorted.txt" "${tmpdir}/indexed_sorted.txt" > "${tmpdir}/new_files.txt"
-
-  local new_count
-  new_count="$(wc -l < "${tmpdir}/new_files.txt" | tr -d ' ')"
-
-  if [[ "${new_count}" -eq 0 ]]; then
-    log "Catalog is up to date — no new files found"
+  if [[ "${todo_count}" -eq 0 ]]; then
+    log "Catalog is up to date"
     return
   fi
 
   local processed
-  processed="$(process_file_list "${db}" "${tmpdir}/new_files.txt" "${new_count}")"
-  log "Update complete: ${processed} new files indexed"
+  processed="$(process_file_list "${db}" "${tmpdir}/reindex.txt" "${todo_count}")"
+  log "Update complete: ${processed} files indexed"
 }
 
 run_prune() {

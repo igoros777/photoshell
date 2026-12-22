@@ -145,3 +145,12 @@ def test_job_active_until_released():
     assert [j["id"] for j in jm.active_jobs()] == [jid]   # ...but the work is still ending
     jm.release(jid)
     assert jm.active_jobs() == []
+
+
+def test_lock_scopes_are_independent(tmp_path):
+    d = _dirs(tmp_path, "lib", "lib/.photoshell")
+    jm = JobManager()
+    jm.create("catalog", ["C"], folder=d["lib/.photoshell"], lock="exclusive", lock_scope="catalog")
+    jm.create("pipeline", ["S"], folder=d["lib"], lock="exclusive")          # different scope: fine
+    with pytest.raises(FolderBusy):
+        jm.create("catalog", ["C"], folder=d["lib/.photoshell"], lock="exclusive", lock_scope="catalog")

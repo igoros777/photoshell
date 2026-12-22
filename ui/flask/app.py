@@ -400,6 +400,11 @@ def _record_after(job_id, recorder, outcome):
     error = recorder.finish(outcome, warnings)
     if error:
         job_manager.append(job_id, "[WARN] %s\n" % error)
+    counts = recorder.run.get("counts") or {}
+    library = job_manager.hook(job_id, "library")
+    if library and (counts.get("changed") or counts.get("renamed")):
+        if _schedule_catalog_update(library, recorder.run["photo_dir"]):
+            job_manager.append(job_id, "Updating the library catalog for %s\n" % recorder.run["photo_dir"])
 
 
 def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_list=None):
@@ -2458,7 +2463,9 @@ def api_catalog_build():
     cmd.append(target)
 
     try:
-        job_id = job_manager.create("catalog", ["Catalog " + mode], folder=target, lock="exclusive",
+        job_id = job_manager.create("catalog", ["Catalog " + mode],
+                                    folder=os.path.join(target, ".photoshell", "catalog.db"),
+                                    lock="exclusive", lock_scope="catalog",
                                     log="Catalog %s: %s\n" % (mode, target))
     except FolderBusy as busy:
         return _busy_response(busy)
@@ -3537,6 +3544,7 @@ def api_run():
         # Normalize the path for the current platform (e.g. C:\... -> /mnt/c/... on WSL)
         photo_dir = _normalize_browser_path(photo_dir)
     data["photo_dir"] = photo_dir
+    library = _library_arg(data.get("library"))
 
     steps = build_pipeline(data)
     if not steps:
@@ -3582,7 +3590,7 @@ def api_run():
             job_id = job_manager.create(
                 "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
                 lock="exclusive" if photo_dir else None,
-                current_folder=0, folders=folder_info)
+                current_folder=0, folders=folder_info, library=library)
         except FolderBusy as busy:
             return _busy_response(busy)
         project_run = None
@@ -3626,7 +3634,7 @@ def api_run():
     try:
         job_id = job_manager.create(
             "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
-            lock="exclusive" if photo_dir else None)
+            lock="exclusive" if photo_dir else None, library=library)
     except FolderBusy as busy:
         return _busy_response(busy)
     recorder = None
@@ -3922,6 +3930,70 @@ def api_preview_result(job_id):
 
 
 # ---------------------------------------------------------------------------
+# Library catalog freshness
+# ---------------------------------------------------------------------------
+
+def _library_arg(raw):
+    """A request's "library" as a sanitized existing folder, or None."""
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        library = _sanitize_dir_path(_normalize_browser_path(raw.strip()))
+    except ValueError:
+        return None
+    return library if os.path.isdir(library) else None
+
+
+def _library_catalog(library):
+    return os.path.join(library, ".photoshell", "catalog.db")
+
+
+def _inside_folder(path, folder):
+    real, root = os.path.realpath(path), os.path.realpath(folder)
+    return real == root or real.startswith(root + os.sep)
+
+
+def _run_catalog_update(job_id, cmd, cwd):
+    rc = _run_step(job_id, 0, cmd, cwd)
+    with job_manager.edit(job_id) as job:
+        if job["status"] == "running":
+            job["status"] = "done" if rc in (0, PARTIAL_FAILURE_EXIT) else "failed"
+
+
+def _schedule_catalog_update(library, folder):
+    """Start a background catalog update of ``folder`` (inside ``library``); its job id, or None."""
+    db = _library_catalog(library)
+    if not os.path.isfile(db) or not _inside_folder(folder, library):
+        return None
+    cmd = ["bash", _script("catalog_build.sh"), "-d", db, "-m", "update", "-v", folder]
+    try:
+        job_id = job_manager.create("catalog", ["Catalog update"], folder=db, lock="exclusive",
+                                    lock_scope="catalog", log="Catalog update: %s\n" % folder)
+    except FolderBusy:
+        return None
+    job_manager.start_thread(job_id, _run_catalog_update, job_id, cmd, library)
+    return job_id
+
+
+@app.route("/api/catalog/update", methods=["POST"])
+def api_catalog_update():
+    """Bring the library catalog up to date for one folder (new, changed and deleted files)."""
+    body = request.get_json(force=True, silent=True) or {}
+    library = _library_arg(body.get("library"))
+    folder = _library_arg(body.get("folder"))
+    if not library or not folder:
+        return jsonify({"error": "library and folder must be existing folders"}), 400
+    if not os.path.isfile(_library_catalog(library)):
+        return jsonify({"error": "The library catalog is not built yet"}), 400
+    if not _inside_folder(folder, library):
+        return jsonify({"error": "The folder is not inside the library"}), 400
+    job_id = _schedule_catalog_update(library, folder)
+    if job_id is None:
+        return jsonify({"error": "The library catalog is already being updated"}), 409
+    return jsonify({"job_id": job_id}), 202
+
+
+# ---------------------------------------------------------------------------
 # Run history (records written by pipelines; see runs.py and run_recorder.py)
 # ---------------------------------------------------------------------------
 
@@ -4183,7 +4255,8 @@ def api_run_undo(run_id):
     if run.get("kind") != "project" and not run.get("has_changes") and not recoverable:
         return jsonify({"error": "This run changed nothing that can be undone"}), 409
     try:
-        job_id = job_manager.create("undo", ["Undo"], folder=folder, lock="exclusive")
+        job_id = job_manager.create("undo", ["Undo"], folder=folder, lock="exclusive",
+                                    library=_library_arg(body.get("library")))
     except FolderBusy as busy:
         return _busy_response(busy)
     try:

@@ -1,0 +1,150 @@
+"""Catalog freshness: file times, a real update, catalog-scope locks, re-index after runs."""
+
+import json
+import os
+import sqlite3
+import subprocess
+import time
+
+import pytest
+
+import app as app_module
+from script_helpers import make_jpeg, needs_tools, run_script, write_tags
+
+pytestmark = needs_tools("convert", "exiftool", "sqlite3")
+
+
+def _rows(db):
+    conn = sqlite3.connect(str(db))
+    try:
+        return {os.path.basename(r[0]): r for r in conn.execute(
+            "SELECT file_path, file_mtime, caption, credit FROM photos")}
+    finally:
+        conn.close()
+
+
+def _build(lib):
+    db = lib / ".photoshell" / "catalog.db"
+    proc = run_script("catalog_build.sh", ["-d", db, lib], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    return db
+
+
+def _library(tmp_path):
+    lib = tmp_path / "lib"
+    x = make_jpeg(lib / "a" / "x.jpg", {"IPTC:Caption-Abstract": "old"})
+    y = make_jpeg(lib / "a" / "y.jpg")
+    z = make_jpeg(lib / "b" / "z.jpg")
+    return lib, x, y, z
+
+
+def test_catalog_records_mtime(tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    rows = _rows(_build(lib))
+    assert abs(rows["x.jpg"][1] - os.stat(x).st_mtime) < 1
+    assert all(r[1] for r in rows.values())
+
+
+def test_catalog_update_reindexes_changed_and_prunes_missing(tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    db = _build(lib)
+    write_tags(x, {"IPTC:Caption-Abstract": "new"})
+    st = os.stat(x)
+    os.utime(x, (st.st_atime, st.st_mtime + 10))
+    os.remove(y)
+    os.remove(z)
+    proc = run_script("catalog_build.sh", ["-d", db, "-m", "update", lib / "a"], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = _rows(db)
+    assert rows["x.jpg"][2] == "new"
+    assert "y.jpg" not in rows
+    assert "z.jpg" in rows            # outside the updated folder: left alone
+
+
+def test_catalog_upgrades_old_schema(tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    db = _build(lib)
+    subprocess.run(["sqlite3", str(db), "ALTER TABLE photos DROP COLUMN file_mtime;"], check=True)
+    write_tags(x, {"IPTC:Caption-Abstract": "changed"})
+    proc = run_script("catalog_build.sh", ["-d", db, "-m", "update", lib / "a"], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = _rows(db)
+    assert rows["x.jpg"][1] and rows["x.jpg"][2] == "changed"
+
+
+def _post(client, url, body):
+    return client.post(url, data=json.dumps(body), content_type="application/json")
+
+
+def _wait(job_id, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = app_module.job_manager.get(job_id)
+        if job["status"] != "running" and not job.get("active"):
+            return job
+        time.sleep(0.1)
+    raise AssertionError("job %s still running" % job_id)
+
+
+def test_catalog_job_does_not_block_runs(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    db = _build(lib)
+    holder = app_module.job_manager.create("catalog", ["Catalog update"], folder=str(db), lock="exclusive",
+                                           lock_scope="catalog")
+    try:
+        r = _post(client, "/api/run", {"photo_dir": str(lib / "a"), "enable_metadata_copyright": True,
+                                       "mc_credit": "Jane"})
+        assert r.status_code == 200, r.get_json()
+        _wait(r.get_json()["job_id"])
+    finally:
+        app_module.job_manager.finish(holder)
+
+
+def test_runs_do_not_block_catalog_updates(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    _build(lib)
+    holder = app_module.job_manager.create("pipeline", ["S"], folder=str(lib / "a"), lock="exclusive")
+    try:
+        r = _post(client, "/api/catalog/update", {"library": str(lib), "folder": str(lib / "a")})
+        assert r.status_code == 202, r.get_json()
+        assert _wait(r.get_json()["job_id"])["status"] == "done"
+    finally:
+        app_module.job_manager.finish(holder)
+
+
+def test_catalog_update_endpoint_one_at_a_time(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    db = _build(lib)
+    holder = app_module.job_manager.create("catalog", ["Catalog"], folder=str(db), lock="exclusive",
+                                           lock_scope="catalog")
+    try:
+        r = _post(client, "/api/catalog/update", {"library": str(lib), "folder": str(lib / "a")})
+        assert r.status_code == 409
+    finally:
+        app_module.job_manager.finish(holder)
+
+
+def test_catalog_update_endpoint_rejects_bad_requests(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    r = _post(client, "/api/catalog/update", {"library": str(lib), "folder": str(lib / "a")})
+    assert r.status_code == 400 and "not built" in r.get_json()["error"]
+    _build(lib)
+    r = _post(client, "/api/catalog/update", {"library": str(lib), "folder": str(outside)})
+    assert r.status_code == 400
+
+
+def test_run_end_reindexes_library_folders(client, tmp_path):
+    lib, x, y, z = _library(tmp_path)
+    db = _build(lib)
+    r = _post(client, "/api/run", {"photo_dir": str(lib / "a"), "enable_metadata_copyright": True,
+                                   "mc_credit": "Jane", "library": str(lib)})
+    assert r.status_code == 200, r.get_json()
+    _wait(r.get_json()["job_id"])
+    deadline = time.time() + 30
+    while time.time() < deadline and any(j.get("kind") == "catalog" for j in app_module.job_manager.active_jobs()):
+        time.sleep(0.2)
+    rows = _rows(db)
+    assert rows["x.jpg"][3] == "Jane" and rows["y.jpg"][3] == "Jane"
+    assert rows["z.jpg"][3] in ("", None)

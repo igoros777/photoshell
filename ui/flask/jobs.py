@@ -50,14 +50,20 @@ class JobManager:
 
     # ---- lifecycle -------------------------------------------------------
 
-    def create(self, kind, steps, folder=None, lock=None, log="", job_id=None, log_sink=None, **extra):
-        """Register a running job and return its id; raise FolderBusy on a lock conflict."""
+    def create(self, kind, steps, folder=None, lock=None, log="", job_id=None, log_sink=None,
+               lock_scope="folder", **extra):
+        """Register a running job and return its id; raise FolderBusy on a lock conflict.
+
+        Locks only conflict within one ``lock_scope``: "folder" for jobs that
+        change photos, "catalog" for jobs that write a catalog database
+        (``folder`` is then the database path).
+        """
         if lock not in (None, "shared", "exclusive"):
             raise ValueError("lock must be None, 'shared' or 'exclusive'")
         job_id = job_id or uuid.uuid4().hex[:8]
         with self.lock:
             if lock and folder:
-                self._check_lock(_norm(folder), lock)
+                self._check_lock(_norm(folder), lock, lock_scope)
             job = {
                 "id": job_id,
                 "kind": kind,
@@ -79,14 +85,14 @@ class JobManager:
             self._jobs[job_id] = job
             self._partial[job_id] = ""
             if lock and folder:
-                self._locks[job_id] = (_norm(folder), lock)
+                self._locks[job_id] = (_norm(folder), lock, lock_scope)
         if log:
             self.append(job_id, log)
         return job_id
 
-    def _check_lock(self, folder, mode):
-        for other_id, (other_folder, other_mode) in self._locks.items():
-            if "exclusive" not in (mode, other_mode):
+    def _check_lock(self, folder, mode, scope="folder"):
+        for other_id, (other_folder, other_mode, other_scope) in self._locks.items():
+            if other_scope != scope or "exclusive" not in (mode, other_mode):
                 continue
             if _overlaps(folder, other_folder):
                 other = self._jobs.get(other_id, {})
