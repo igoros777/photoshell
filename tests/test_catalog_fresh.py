@@ -204,3 +204,27 @@ def test_catalog_records_rating_and_upgrades(tmp_path):
     conn = sqlite3.connect(str(db))
     assert dict(conn.execute("SELECT file_name, rating FROM photos"))["n.jpg"] == 2
     conn.close()
+
+
+def test_update_catalog_step_waits_for_catalog_lock(client, tmp_path):
+    import json as _json
+    import time as _time
+    import app as app_module
+    shoot = tmp_path / "shoot"
+    make_jpeg(shoot / "a.jpg")
+    db = str(shoot / ".photoshell" / "catalog.db")
+    holder = app_module.job_manager.create("catalog", ["Catalog update"], folder=db, lock="exclusive",
+                                           lock_scope="catalog")
+    r = client.post("/api/run", data=_json.dumps({"photo_dir": str(shoot), "enable_catalog_update": True}),
+                    content_type="application/json")
+    assert r.status_code == 200, r.get_json()
+    job_id = r.get_json()["job_id"]
+    _time.sleep(1.5)
+    log = app_module.job_manager.log_text(job_id)
+    assert "Waiting for the catalog" in log and not os.path.exists(db)       # hasn't started
+    app_module.job_manager.finish(holder, "done")
+    deadline = _time.time() + 60
+    while _time.time() < deadline and app_module.job_manager.get(job_id).get("active"):
+        _time.sleep(0.1)
+    assert app_module.job_manager.get(job_id)["status"] == "done", app_module.job_manager.log_text(job_id)
+    assert os.path.exists(db)

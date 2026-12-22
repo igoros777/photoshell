@@ -518,6 +518,15 @@ export function initGrid({ store, legacy, doc = document }) {
     return items.filter((it) => selection.has(it.id));
   }
 
+  // A job's final status (polled)
+  async function finishedJob(jobId) {
+    for (;;) {
+      const job = await (await fetch("/api/status/" + encodeURIComponent(jobId))).json();
+      if (!job.status || job.status !== "running") return job;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
   // Copies only (never overwrites), so there's nothing to undo.
   async function copySelected() {
     const items = (await selectedItems()).filter((it) => !it.missing);
@@ -530,9 +539,16 @@ export function initGrid({ store, legacy, doc = document }) {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ files: items.map((it) => it.path), dest }),
       });
-      const data = await res.json();
+      const started = await res.json();
       if (!res.ok) {
-        legacy.showToast(data.error || "Couldn't copy the photos", "danger");
+        legacy.showToast(started.error || "Couldn't copy the photos", "danger");
+        return;
+      }
+      legacy.showToast(`Copying ${formatCount(items.length)} photo${items.length === 1 ? "" : "s"}\u2026`, "info");
+      const job = await finishedJob(started.job_id);
+      const data = job.result || { copied: 0, skipped: [] };
+      if (job.status !== "done") {
+        legacy.showToast(`Copy ${job.status}: ${formatCount(data.copied)} copied`, "warning");
         return;
       }
       const skipped = (data.skipped || []).length;

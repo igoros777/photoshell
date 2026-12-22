@@ -226,7 +226,7 @@ def folder_suggestions(library, prefix, limit=50):
     dirs = []
     for root, subdirs, _files in os.walk(library):
         names = set(subdirs)
-        subdirs[:] = [d for d in subdirs if not skip_folder(d, names)]
+        subdirs[:] = [d for d in subdirs if not skip_folder(d, names, root)]
         dirs.append(root)
         if len(dirs) >= 5000:
             break

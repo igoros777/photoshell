@@ -57,7 +57,7 @@ def _walk(root, recursive, exts):
         if recursive:
             names = set(dirs)
             for d in reversed(dirs):
-                if not skip_folder(d, names):
+                if not skip_folder(d, names, folder):
                     stack.append((os.path.join(folder, d), rel + "/" + d if rel else d))
 
 
@@ -254,8 +254,11 @@ def summarize(items, library=None, folder=None):
                  if p in recs or p not in stale]
         source = "catalog"
     else:
-        recs = _read_tags(paths, _SUMMARY_TAGS)
-        facts = [_exif_facts(recs[p]) for p in paths if p in recs]
+        # the search engine's per-file cache: unchanged files aren't read again
+        import search                     # (search imports this module)
+        usable = [p for p in paths if "\n" not in p and "\r" not in p and search._utf8(p)]
+        recs = search._read(usable, search._BASE_TAGS, cached=True)
+        facts = [_exif_facts(recs[p]) for p in usable if recs.get(p)]
         source = "scan"
     days = [d for d in (_day(f["date"]) for f in facts) if d]
     cameras = collections.Counter(str(f["model"]).strip() for f in facts if _present(f["model"]))

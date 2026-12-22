@@ -10,8 +10,10 @@ construction (``%`` and ``_`` are never wildcards). The connection needs
 ``register_functions``.
 """
 
+import math
 import os
 import re
+import unicodedata
 
 from functions.constants import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, skip_folder
 
@@ -102,7 +104,7 @@ def _strings(value, name):
 
 
 def _number(value, name):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise QueryError("%s must be a number" % name)
     return value
 
@@ -187,7 +189,9 @@ def normalize(body):
 # ---------------------------------------------------------------------------
 
 def fold(value):
-    return "" if value is None else str(value).casefold()
+    """Case-insensitive, Unicode-normalised text: an NFD "Zoe\u0308" (as a Mac
+    writes folder names) matches a typed NFC "zo\u00eb"."""
+    return "" if value is None else unicodedata.normalize("NFC", str(value)).casefold()
 
 
 def _concat(cols):
@@ -350,7 +354,7 @@ def register_functions(conn):
             key = (parent, part)
             if key not in seen:
                 siblings = {"analyzed"} if part == "selected" and os.path.isdir(os.path.join(parent, "analyzed")) else set()
-                seen[key] = not skip_folder(part, siblings)
+                seen[key] = not skip_folder(part, siblings, parent)
             if not seen[key]:
                 return False
             parent = os.path.join(parent, part)
@@ -383,7 +387,8 @@ def folder_names(dirs, root, prefix, limit=50):
         if rel == "." or rel.startswith(".."):
             continue
         parts = rel.split(os.sep)
-        if any(skip_folder(p, set()) and p != "selected" for p in parts):
+        if any(skip_folder(p, set(), os.path.join(root, *parts[:i])) and p != "selected"
+               for i, p in enumerate(parts)):
             continue
         names.update(p for p in parts if want in fold(p))
     return sorted(names, key=fold)[:limit]

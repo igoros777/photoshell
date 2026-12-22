@@ -1,16 +1,35 @@
 """POST /api/copy_files: copy selected photos somewhere, never overwriting."""
 
+import errno
 import json
+import time
 
 import app as app_module
 from script_helpers import make_jpeg, needs_tools, read_tag
 
 
+def _wait(job_id, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = app_module.job_manager.get(job_id)
+        if job["status"] != "running" and not job.get("active"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError("copy job still running")
+
+
 def _copy(client, files, dest, status=200):
+    """Copy as the page does: a job (202), then its result from /api/status."""
     r = client.post("/api/copy_files", data=json.dumps({"files": [str(f) for f in files], "dest": str(dest)}),
                     content_type="application/json")
-    assert r.status_code == status, r.get_json()
-    return r.get_json()
+    if status != 200:
+        assert r.status_code == status, r.get_json()
+        return r.get_json()
+    assert r.status_code == 202, r.get_json()
+    _wait(r.get_json()["job_id"])
+    data = client.get("/api/status/" + r.get_json()["job_id"]).get_json()
+    assert data["status"] == "done", data
+    return data["result"]
 
 
 def _jpeg(path, data=b"x"):
@@ -73,3 +92,64 @@ def test_copy_files_keeps_metadata(client, tmp_path):
     copy = dest / "a.jpg"
     assert read_tag(copy, "IPTC:Caption-Abstract") == "Barn"
     assert abs(copy.stat().st_mtime - a.stat().st_mtime) < 1
+
+
+
+def test_copy_files_runs_as_a_job(client, tmp_path, monkeypatch):
+    files = [_jpeg(tmp_path / "shoot" / ("%d.jpg" % i), b"%d" % i) for i in range(3)]
+    dest = tmp_path / "picks"
+    dest.mkdir()
+    seen = []
+    real_update = app_module.job_manager.update
+
+    def spy(job_id, **fields):
+        if fields.get("progress"):
+            seen.append((fields["progress"]["i"], fields["progress"]["n"]))
+        return real_update(job_id, **fields)
+
+    monkeypatch.setattr(app_module.job_manager, "update", spy)
+    r = client.post("/api/copy_files", data=json.dumps({"files": [str(f) for f in files], "dest": str(dest)}),
+                    content_type="application/json")
+    assert r.status_code == 202 and r.get_json()["job_id"]
+    job = _wait(r.get_json()["job_id"])
+    assert job["kind"] == "copy" and job["status"] == "done"
+    assert seen[-1] == (3, 3)
+    result = client.get("/api/status/" + job["id"]).get_json()["result"]
+    assert result["copied"] == 3 and result["dest"] == str(dest)
+
+
+def test_copy_files_reports_unwritable_destination(client, tmp_path, monkeypatch):
+    a = _jpeg(tmp_path / "shoot" / "a.jpg")
+    b = _jpeg(tmp_path / "shoot" / "b.jpg")
+    dest = tmp_path / "picks"
+    dest.mkdir()
+
+    def read_only(folder, name):
+        raise OSError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(app_module, "_free_name", read_only)
+    result = _copy(client, [a, b], dest)
+    assert result["copied"] == 0
+    assert [s["reason"] for s in result["skipped"]] == ["Read-only file system"] * 2
+
+
+def test_copy_files_survives_a_failed_cleanup(client, tmp_path, monkeypatch):
+    a = _jpeg(tmp_path / "shoot" / "a.jpg")
+    dest = tmp_path / "picks"
+    dest.mkdir()
+    import shutil
+
+    def full(src, dst):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    real_unlink = app_module.os.unlink
+
+    def stuck(path):
+        if str(path).startswith(str(dest)):
+            raise OSError(errno.EROFS, "Read-only file system")
+        return real_unlink(path)
+
+    monkeypatch.setattr(shutil, "copy2", full)
+    monkeypatch.setattr(app_module.os, "unlink", stuck)
+    result = _copy(client, [a], dest)
+    assert result["copied"] == 0 and result["skipped"][0]["reason"] == "No space left on device"

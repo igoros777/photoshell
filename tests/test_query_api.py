@@ -241,9 +241,8 @@ def test_ai_search_respects_folder_limits(client, library, monkeypatch):
     assert sorted(i["name"] for i in everywhere["items"]) == ["b1.jpg", "l1.jpg"]
     folder = _ai(client, scope="folder", folder=str(library / "2025-06 Beach"), library=str(library))
     assert [i["name"] for i in folder["items"]] == ["b1.jpg"] and folder["items"][0]["folder"] == "processed/exports"
-    # the old panel's request (path, no scope) still gets the old answer
-    old = _ai(client, path=str(library))
-    assert sorted(r["file"] for r in old["results"]) == ["0001_b1.jpg", "b1.jpg", "l1.jpg"]
+    # the old panel's request (path, no scope) is gone
+    assert _ai(client, status=400, path=str(library))["error"] == "scope must be folder or library"
 
 
 def test_ai_search_scope_needs_a_catalog(client, tmp_path, monkeypatch):
@@ -277,25 +276,23 @@ def test_query_tag_names_can_never_become_exiftool_options(client, tmp_path):
     assert _md5s(outside) == before
 
 
-def test_structured_search_field_names_can_never_become_exiftool_options(client, tmp_path):
+def test_structured_search_field_names_can_never_become_exiftool_options(tmp_path):
+    from functions.structured_search import structured_search
     outside = tmp_path / "shoot"
     make_jpeg(outside / "a.jpg", {"IPTC:Caption-Abstract": "first", "Artist": "Ann"})
     make_jpeg(outside / "b.jpg", {"IPTC:Caption-Abstract": "second"})
     before = _md5s(outside)
-    import time
     for option in ("tagsfromfile", "restore_original"):
-        r = client.post("/api/search/structured", data=json.dumps({
-            "photo_dir": str(outside), "filters": [{"field": option, "op": "contains", "value": "x"},
-                                                   {"field": "Artist", "op": "contains", "value": "x"}]}),
-            content_type="application/json")
-        assert r.status_code in (200, 202, 400), r.get_json()
-        job = (r.get_json() or {}).get("job_id")
-        deadline = time.time() + 30
-        while job and time.time() < deadline:
-            if client.get("/api/search/structured/status/" + job).get_json().get("status") != "running":
-                break
-            time.sleep(0.2)
+        structured_search(str(outside), [{"field": option, "op": "contains", "value": "x"},
+                                         {"field": "Artist", "op": "contains", "value": "x"}])
     assert _md5s(outside) == before
+
+
+def test_removed_endpoints_404(client, tmp_path):
+    assert client.post("/api/search", data="{}", content_type="application/json").status_code == 404
+    assert client.post("/api/search/structured", data="{}", content_type="application/json").status_code == 404
+    assert client.get("/api/search/structured/status/abc").status_code == 404
+    assert client.get("/api/catalog/search", query_string={"path": str(tmp_path)}).status_code == 404
 
 
 def test_query_skips_names_that_are_not_utf8(client, tmp_path):

@@ -36,8 +36,8 @@ from functions.constants import (
     STEP_TOOL_DEPS,
     TOOL_LABELS,
 )
-from functions.catalog import catalog_exists, catalog_stats, catalog_search, catalog_discover, catalog_remove, catalog_lookup_files, catalog_text_metadata, get_catalog_path
-from functions.structured_search import count_photo_files, discover_fields, is_valid_field_name, structured_search
+from functions.catalog import catalog_exists, catalog_stats, catalog_discover, catalog_remove, catalog_lookup_files, get_catalog_path
+from functions.structured_search import count_photo_files, discover_fields
 from exiftool_service import ExifToolError, get_service
 from jobs import FolderBusy, JobManager
 import run_recorder
@@ -473,7 +473,16 @@ def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_lis
         if _cancel_requested(job_id):
             return "cancelled", None
         job_manager.update(job_id, current_step=i)
-        rc = _run_step(job_id, i, step["cmd"], cwd, env)
+        catalog_lock = None
+        if step.get("catalog_db"):
+            catalog_lock = _hold_catalog(job_id, step["catalog_db"])
+            if catalog_lock is None:
+                return "cancelled", None
+        try:
+            rc = _run_step(job_id, i, step["cmd"], cwd, env)
+        finally:
+            if catalog_lock:
+                job_manager.finish(catalog_lock, "done")
         if _cancel_requested(job_id):
             return "cancelled", None
         if file_list is not None:
@@ -485,6 +494,24 @@ def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_lis
         if rc != 0:
             return "failed", i
     return "done", None
+
+
+def _hold_catalog(job_id, db):
+    """Take ``db``'s catalog lock for a step that writes it, waiting while a
+    background update holds it; the lock's job id, or None if cancelled."""
+    told = False
+    while True:
+        try:
+            return job_manager.create("catalog", ["Update Catalog (pipeline step)"], folder=db,
+                                      lock="exclusive", lock_scope="catalog")
+        except FolderBusy:
+            if not told:
+                job_manager.append(job_id, "Waiting for the catalog update already running on %s\u2026\n"
+                                   % os.path.dirname(os.path.dirname(db)))
+                told = True
+        if _cancel_requested(job_id):
+            return None
+        time.sleep(0.5)
 
 
 def _run_recorded(job_id, steps, cwd, recorder=None, folder_name=None, file_list=None):
@@ -1042,7 +1069,8 @@ def _build_step(key, data):
                     shlex.quote(script), shlex.quote(photo_dir),
                     shlex.quote(script), rec_flag, shlex.quote(photo_dir)))
 
-        return {"label": "Update Catalog", "cmd": cmd}
+        # the step writes this catalog: it takes the catalog's lock while it runs
+        return {"label": "Update Catalog", "cmd": cmd, "catalog_db": db_path}
 
     if key == "enable_stock_compliance" and data.get(key):
         cmd = ["bash", _script("stock_compliance.sh")]
@@ -2050,12 +2078,16 @@ def api_folder_summary():
     if failure:
         return failure
     recursive = _flag("recursive")
+    library = _library_for(target)
+    if request.args.get("scope") == "library" and not (library and os.path.isfile(listing.catalog_path(library))):
+        # reading a whole library file by file is too slow: ask for the catalog instead
+        return jsonify({"needs_catalog": True, "path": target})
     items, error = _fs_op_with_timeout(lambda: listing.list_media(target, recursive),
                                        timeout=LISTING_TIMEOUT_SECONDS)
     if error:
         return _filesystem_error_response(error)
     try:
-        summary = listing.summarize(items, _library_for(target), os.path.normpath(target))
+        summary = listing.summarize(items, library, os.path.normpath(target))
     except ExifToolError as exc:
         return jsonify({"error": "Could not read the photos: %s" % exc}), 500
     summary["path"] = target
@@ -2739,43 +2771,6 @@ def api_catalog_discover():
     return jsonify(result)
 
 
-@app.route("/api/catalog/search")
-def api_catalog_search():
-    """Search the catalog with text query and/or structured filters."""
-    path = request.args.get("path", "").strip()
-    query = request.args.get("q", "").strip()
-    page = max(1, int(request.args.get("page", 1)))
-    per_page = min(100, max(1, int(request.args.get("per_page", 50))))
-
-    if not path:
-        return jsonify({"error": "No path specified"}), 400
-
-    try:
-        path = _sanitize_dir_path(path)
-    except ValueError:
-        return jsonify({"error": "Invalid path"}), 400
-    target, error = _resolve_directory(path)
-    if error:
-        return jsonify({"error": "Directory not accessible"}), 400
-
-    db_path = get_catalog_path(target)
-    if not os.path.isfile(db_path):
-        return jsonify({"error": "No catalog found. Build one first."}), 404
-
-    # Parse filters from query string
-    filters_json = request.args.get("filters", "")
-    filters = None
-    if filters_json:
-        try:
-            filters = json.loads(filters_json)
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-    result = catalog_search(db_path, query=query, filters=filters,
-                            page=page, per_page=per_page)
-    return jsonify(result)
-
-
 @app.route("/api/catalog/lookup", methods=["POST"])
 def api_catalog_lookup():
     """Look up catalog metadata for a list of file paths."""
@@ -3059,25 +3054,17 @@ def api_photofolders_config_save():
 
 @app.route("/api/ai_search", methods=["POST"])
 def api_ai_search():
-    """AI-powered semantic search over catalog metadata.
+    """AI search over the library catalog's text: the LLM turns the free-form
+    query into keywords and synonyms, and the catalog's photos are ranked by
+    how many of them their text mentions.
 
-    Two-phase approach:
-      1. LLM converts the user's free-form query into search keywords + synonyms
-      2. SQL LIKE queries search those keywords across all text metadata fields
-      3. Results scored by number of keyword hits and returned ranked
-
-    Accepts: {path, query, model, prompt_id, prompt_text}
-    Returns: {results, keywords, total} synchronously.
-
-    The workspace sends ``scope`` ("folder" | "library") with ``folder``,
-    ``library``, ``in`` (folder limits) and ``this_level`` instead of
-    ``path``, and gets ``/api/query``-style items ranked by relevance.
+    Accepts: {query, model, prompt_id, prompt_text, scope ("folder" |
+    "library"), folder, library, in (folder limits), this_level}.
+    Returns /api/query-style items ranked by relevance, with the keywords.
     """
     import urllib.request
-    import sqlite3
 
     body = request.get_json(force=True) or {}
-    path = (body.get("path") or "").strip()
     query = (body.get("query") or "").strip()
     model = (body.get("model") or "").strip()
     prompt_id = body.get("prompt_id")
@@ -3089,32 +3076,17 @@ def api_ai_search():
     if not model:
         return jsonify({"error": "No model specified"}), 400
 
-    if scope:
-        if scope not in ("folder", "library"):
-            return jsonify({"error": "scope must be folder or library"}), 400
-        in_terms = body.get("in") or []
-        if not isinstance(in_terms, list) or not all(isinstance(t, str) for t in in_terms):
-            return jsonify({"error": "in must be a list of folder names"}), 400
-        library, error = _folder_param(body.get("library"), "library")
-        folder, error2 = _folder_param(body.get("folder"), "folder")
-        if error or error2:
-            return jsonify({"error": error or error2}), 400
-        if (scope == "library" and not library) or (scope == "folder" and not folder):
-            return jsonify({"error": "Choose the %s first" % scope}), 400
-    else:
-        if not path:
-            return jsonify({"error": "No path specified"}), 400
-        try:
-            path = _sanitize_dir_path(path)
-        except ValueError:
-            return jsonify({"error": "Invalid path"}), 400
-        target, error = _resolve_directory(path)
-        if error:
-            return jsonify({"error": "Directory not accessible"}), 400
-
-        db_path = get_catalog_path(target)
-        if not os.path.isfile(db_path):
-            return jsonify({"error": "No catalog found — build one first"}), 400
+    if scope not in ("folder", "library"):
+        return jsonify({"error": "scope must be folder or library"}), 400
+    in_terms = body.get("in") or []
+    if not isinstance(in_terms, list) or not all(isinstance(t, str) for t in in_terms):
+        return jsonify({"error": "in must be a list of folder names"}), 400
+    library, error = _folder_param(body.get("library"), "library")
+    folder, error2 = _folder_param(body.get("folder"), "folder")
+    if error or error2:
+        return jsonify({"error": error or error2}), 400
+    if (scope == "library" and not library) or (scope == "folder" and not folder):
+        return jsonify({"error": "Choose the %s first" % scope}), 400
 
     # ---- Phase 1: LLM generates search keywords ----
 
@@ -3191,90 +3163,8 @@ def api_ai_search():
     logger.info("AI search: query=%r, generated %d keywords: %s",
                 query, len(keywords), keywords[:20])
 
-    if scope:
-        return jsonify(search.ai_search(keywords, scope, folder=folder, library=library, in_terms=in_terms,
-                                        this_level=bool(body.get("this_level"))))
-
-    # ---- Phase 2: SQL search across catalog text fields ----
-
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    try:
-        # Detect available text columns
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(photos)").fetchall()}
-        text_cols = [c for c in [
-            "image_description", "user_comment", "caption", "headline",
-            "keywords", "city", "state", "country",
-        ] if c in existing]
-
-        if not text_cols:
-            return jsonify({"error": "Catalog has no text fields to search"}), 400
-
-        # Build a scoring query: count how many keywords match per file
-        # For each keyword, create a CASE expression that checks all text columns
-        case_parts = []
-        params = []
-        for kw in keywords:
-            col_checks = []
-            for col in text_cols:
-                col_checks.append("%s LIKE ?" % col)
-                params.append("%%%s%%" % kw)
-            case_parts.append("(CASE WHEN %s THEN 1 ELSE 0 END)" % " OR ".join(col_checks))
-
-        score_expr = " + ".join(case_parts)
-
-        # Build the WHERE clause: at least one keyword must match at least one field
-        where_parts = []
-        where_params = []
-        for kw in keywords:
-            for col in text_cols:
-                where_parts.append("%s LIKE ?" % col)
-                where_params.append("%%%s%%" % kw)
-
-        # Select columns for results
-        result_cols = [c for c in [
-            "file_path", "file_name", "file_type", "make", "model", "lens_model",
-            "date_time_original", "f_number", "focal_length", "iso",
-            "gps_latitude", "gps_longitude",
-            "image_description", "user_comment",
-            "headline", "caption", "keywords", "city", "state", "country",
-        ] if c in existing or c in ("file_path", "file_name")]
-
-        sql = """
-            SELECT {cols}, ({score}) AS match_score
-            FROM photos
-            WHERE {where}
-            ORDER BY match_score DESC, date_time_original DESC
-            LIMIT 200
-        """.format(
-            cols=", ".join(result_cols),
-            score=score_expr,
-            where=" OR ".join(where_parts),
-        )
-
-        rows = conn.execute(sql, params + where_params).fetchall()
-
-        results = []
-        max_score = len(keywords)
-        for row in rows:
-            r = {k: row[k] for k in row.keys()}
-            raw_score = r.pop("match_score", 0)
-            # Normalize to 1-10 scale
-            r["relevance"] = max(1, min(10, round(raw_score / max(1, max_score) * 10)))
-            r["matched_keywords"] = raw_score
-            # Build a reason string from which fields matched
-            r["file"] = r.get("file_name", "")
-            results.append(r)
-
-        logger.info("AI search: %d results from %d keywords", len(results), len(keywords))
-
-        return jsonify({
-            "results": results,
-            "keywords": keywords,
-            "total": len(results),
-        })
-    finally:
-        conn.close()
+    return jsonify(search.ai_search(keywords, scope, folder=folder, library=library, in_terms=in_terms,
+                                    this_level=bool(body.get("this_level"))))
 
 
 @app.route("/api/stock_compliance_results")
@@ -4013,6 +3903,7 @@ def api_status(job_id):
         "warning_steps": job.get("warning_steps", []),
         "progress": job.get("progress"),
         "renamed": job.get("renamed", []),
+        "result": job.get("result"),
     }
     if "folders" in job:
         result["folders"] = job["folders"]
@@ -4548,32 +4439,64 @@ def api_copy_files():
                                     log="Copying %d photo(s) to %s\n" % (len(files), dest))
     except FolderBusy as busy:
         return _busy_response(busy)
-    copied, skipped = [], []
+    job_manager.start_thread(job_id, _copy_files_job, job_id, files, dest)
+    return jsonify({"job_id": job_id}), 202
+
+
+def _copy_one(raw, dest):
+    """Copy one photo into ``dest``: (the copy's path, None) or (None, why it was skipped)."""
     try:
-        for raw in files:
-            try:
-                src = _sanitize_path(raw, allow_line_breaks=True)    # copied by Python, never via exiftool
-            except ValueError:
-                skipped.append({"path": raw, "reason": "not a valid path"})
-                continue
-            if os.path.splitext(src)[1].lower() not in PHOTO_EXTENSIONS | VIDEO_EXTENSIONS:
-                skipped.append({"path": src, "reason": "not a photo"})
-                continue
-            if not os.path.isfile(src):
-                skipped.append({"path": src, "reason": "not found"})
-                continue
-            target = _free_name(dest, os.path.basename(src))
-            try:
-                shutil.copy2(src, target)
-            except OSError as exc:
-                os.unlink(target)
-                skipped.append({"path": src, "reason": exc.strerror or str(exc)})
-                continue
-            copied.append(target)
+        src = _sanitize_path(raw, allow_line_breaks=True)    # copied by Python, never via exiftool
+    except ValueError:
+        return None, "not a valid path"
+    if os.path.splitext(src)[1].lower() not in PHOTO_EXTENSIONS | VIDEO_EXTENSIONS:
+        return None, "not a photo"
+    if not os.path.isfile(src):
+        return None, "not found"
+    try:
+        target = _free_name(dest, os.path.basename(src))
+    except OSError as exc:                        # e.g. a read-only destination
+        return None, exc.strerror or str(exc)
+    try:
+        shutil.copy2(src, target)
+    except OSError as exc:
+        try:
+            os.unlink(target)
+        except OSError:
+            pass
+        return None, exc.strerror or str(exc)
+    return target, None
+
+
+def _copy_files_job(job_id, files, dest):
+    """The copy job: one photo at a time, with progress; the result goes in the job."""
+    copied, skipped = [], []
+    total = len(files)
+    try:
+        for i, raw in enumerate(files, 1):
+            if _cancel_requested(job_id):
+                break
+            target, reason = _copy_one(raw, dest)
+            if target:
+                copied.append(target)
+            else:
+                skipped.append({"path": raw if reason == "not a valid path" else _display_path(raw),
+                                "reason": reason})
+            job_manager.update(job_id, progress={"step": 0, "i": i, "n": total,
+                                                 "file": os.path.basename(str(raw))})
     finally:
         job_manager.append(job_id, "Copied %d, skipped %d\n" % (len(copied), len(skipped)))
-        job_manager.finish(job_id, status="done")
-    return jsonify({"copied": len(copied), "files": copied, "skipped": skipped, "dest": dest})
+        job_manager.update(job_id, result={"copied": len(copied), "files": copied, "skipped": skipped,
+                                           "dest": dest})
+        if not _cancel_requested(job_id):
+            job_manager.update(job_id, status="done")
+
+
+def _display_path(raw):
+    try:
+        return _sanitize_path(raw, allow_line_breaks=True)
+    except ValueError:
+        return raw
 
 
 # ---------------------------------------------------------------------------
@@ -4911,56 +4834,6 @@ def api_run_delete(run_id):
     return jsonify({"ok": True})
 
 
-@app.route("/api/search", methods=["POST"])
-def api_search():
-    """Run a standalone EXIF/IPTC metadata search."""
-    logger.info("POST /api/search")
-    data = request.get_json(force=True)
-    photo_dir = data.get("photo_dir", "").strip()
-    query = data.get("search_query", "").strip()
-    if not photo_dir:
-        return jsonify({"error": "photo_dir is required"}), 400
-    if not query:
-        return jsonify({"error": "search_query is required"}), 400
-
-    # Normalize the path for the current platform
-    photo_dir = _normalize_browser_path(photo_dir)
-
-    cmd = ["bash", _script("search_exif_iptc.sh"), "-q", query]
-    if data.get("search_fields"):
-        cmd += ["-f", data["search_fields"]]
-    if data.get("search_media_types"):
-        cmd += ["-m", data["search_media_types"]]
-    if not data.get("search_recursive", True):
-        cmd.append("--no-recursive")
-    if data.get("search_fzf"):
-        cmd.append("--fzf")
-    if data.get("search_copy_to"):
-        cmd += ["--copy-to", data["search_copy_to"]]
-
-    job_id = job_manager.create("search", ["Search EXIF/IPTC"],
-                                log="Search directory: %s\nQuery: %s\n" % (photo_dir, query))
-
-    step = {"label": "Search EXIF/IPTC", "cmd": cmd}
-    job_manager.start_thread(job_id, _run_search, job_id, step, photo_dir)
-
-    return jsonify({"job_id": job_id})
-
-
-def _run_search(job_id, step, cwd):
-    """Execute a single search step."""
-    rc = _run_step(job_id, 0, step["cmd"], cwd)
-    with job_manager.edit(job_id) as job:
-        if job["status"] == "cancelled":
-            return
-        if rc == 0:
-            job["status"] = "done"
-            job_manager.append(job_id, "\n*** Search completed ***\n")
-        else:
-            job["status"] = "failed"
-            job_manager.append(job_id, "\n*** Search failed ***\n")
-
-
 @app.route("/api/search/count")
 def api_search_count():
     """Fast photo file count, with auto-recursion detection.
@@ -5030,111 +4903,6 @@ def api_search_discover():
         return jsonify({"error": "An error occurred while processing your request"}), 500
 
     return jsonify(result)
-
-
-@app.route("/api/search/structured", methods=["POST"])
-def api_search_structured():
-    """Run a structured metadata search as a background job.
-
-    JSON body: {path, recursive, filters, logic}
-    Returns: {job_id} — poll /api/search/structured/status/<job_id> for results.
-    """
-    logger.info("POST /api/search/structured")
-    data = request.get_json(force=True)
-    path = data.get("path", "").strip()
-    if not path:
-        return jsonify({"error": "path is required"}), 400
-
-    recursive = bool(data.get("recursive", False))
-    filters = data.get("filters", [])
-    logic = data.get("logic", "AND")
-
-    if not filters:
-        return jsonify({"error": "At least one filter is required"}), 400
-    for filt in filters:
-        field = filt.get("field", "") if isinstance(filt, dict) else ""
-        if not is_valid_field_name(field):
-            return jsonify({"error": "Invalid field name: %s" % field}), 400
-
-    try:
-        target = _sanitize_dir_path(path)
-    except ValueError:
-        return jsonify({"error": "Invalid path"}), 400
-    if not os.path.isdir(target):
-        return jsonify({"error": "Directory not found: %s" % target}), 404
-
-    job_id = job_manager.create("search", ["Structured Search"], search_result=None)
-    logger.info("Structured search job %s started for %s", job_id, target)
-
-    def _run():
-        try:
-            result = structured_search(
-                target, filters, recursive=recursive, logic=logic,
-            )
-            job_manager.update(job_id, search_result=result, status="done")
-            job_manager.set_log(job_id, "Search complete: %d matches of %d scanned" % (
-                result.get("matches", 0), result.get("total_scanned", 0)))
-        except Exception as exc:
-            logger.error("structured_search job %s failed: %s", job_id, exc, exc_info=True)
-            job_manager.set_log(job_id, "Error: %s" % str(exc))
-            job_manager.update(job_id, status="failed", search_result={
-                "matches": 0, "total_scanned": 0, "results": [],
-                "error": str(exc)})
-
-    job_manager.start_thread(job_id, _run)
-
-    return jsonify({"job_id": job_id})
-
-
-@app.route("/api/search/structured/status/<job_id>")
-def api_search_structured_status(job_id):
-    """Poll structured search job status. Returns results when done.
-
-    Query params:
-      page     - result page (1-based, default 1)
-      per_page - results per page (default 50, max 200)
-    """
-    job = job_manager.get(job_id)
-    if not job:
-        return jsonify({"error": "Job not found"}), 404
-
-    status = job["status"]
-    response = {"status": status, "log": job_manager.tail(job_id, 200)}
-
-    if status == "done" and job.get("search_result"):
-        result = job["search_result"]
-        all_results = result.get("results", [])
-        total_matches = len(all_results)
-
-        # Pagination
-        try:
-            page = max(1, int(request.args.get("page", 1)))
-        except (ValueError, TypeError):
-            page = 1
-        try:
-            per_page = min(200, max(1, int(request.args.get("per_page", 50))))
-        except (ValueError, TypeError):
-            per_page = 50
-
-        start = (page - 1) * per_page
-        end = start + per_page
-        page_results = all_results[start:end]
-        total_pages = (total_matches + per_page - 1) // per_page if total_matches > 0 else 0
-
-        response["matches"] = total_matches
-        response["total_scanned"] = result.get("total_scanned", 0)
-        response["results"] = page_results
-        response["page"] = page
-        response["per_page"] = per_page
-        response["total_pages"] = total_pages
-        if result.get("error"):
-            response["error"] = result["error"]
-
-    elif status == "failed":
-        result = job.get("search_result") or {}
-        response["error"] = result.get("error", "Search failed")
-
-    return jsonify(response)
 
 
 # ---------------------------------------------------------------------------

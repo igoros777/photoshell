@@ -445,6 +445,10 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
 
   function renderCoverage(summary) {
     coverage.textContent = "";
+    if (summary.needs_catalog) {
+      coverage.innerHTML = '<span class="ps-coverage-note">Build the library catalog (Settings) to see the library\u2019s coverage</span>';
+      return;
+    }
     if (summary.error) {
       coverage.innerHTML = `<span class="ps-coverage-note">${escapeHtml(summary.error)}</span>`;
       return;
@@ -494,7 +498,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
       doc.dispatchEvent(new CustomEvent("ps:summary", { detail: { summary: null, scope } }));
       return;
     }
-    const params = new URLSearchParams({ path, recursive: scope === "library" || !thisLevelOnly ? "1" : "0" });
+    const params = new URLSearchParams({ path, recursive: scope === "library" || !thisLevelOnly ? "1" : "0", scope });
     if (library) params.set("library", library);
     coverage.innerHTML = '<span class="ps-coverage-note">Reading the photos\u2026</span>';
     let summary;
@@ -505,7 +509,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     }
     if (mine !== coverageRequest) return;
     renderCoverage(summary);
-    if (!summary.error) doc.dispatchEvent(new CustomEvent("ps:summary", { detail: { summary, scope } }));
+    if (!summary.error && !summary.needs_catalog) doc.dispatchEvent(new CustomEvent("ps:summary", { detail: { summary, scope } }));
   }
 
   doc.addEventListener("ps:folder", refreshCoverage);

@@ -205,3 +205,58 @@ def test_catalog_rows_older_than_the_file_are_read_again(client, tmp_path):
     assert summary["rated"] == 0 and summary["rejected"] == 1
     files = _get(client, "/api/photos", path=str(shoot), badges=1, library=str(tmp_path))["files"]
     assert {f["name"]: f["badges"]["rating"] for f in files} == {"a.jpg": -1, "b.jpg": None}
+
+
+
+@EXIF
+def test_summary_uses_cache(client, tmp_path, monkeypatch):
+    import search
+    shoot = tmp_path / "shoot"
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        make_jpeg(shoot / name, {"IPTC:Caption-Abstract": "x"} if name != "c.jpg" else None)
+    reads = []
+    real_service = search.get_service
+
+    class Spy:
+        def json(self, paths, args, **kw):
+            reads.append(len(paths))
+            return real_service().json(paths, args, **kw)
+
+    monkeypatch.setattr(search, "get_service", lambda: Spy())
+    first = _get(client, "/api/folder_summary", path=str(shoot))
+    assert first["total"] == 3 and first["caption"] == 2 and sum(reads) == 3
+    again = _get(client, "/api/folder_summary", path=str(shoot))
+    assert again["caption"] == 2 and sum(reads) == 3                      # nothing re-read
+    write_tags(shoot / "c.jpg", {"IPTC:Caption-Abstract": "now"})
+    st = os.stat(shoot / "c.jpg")
+    os.utime(shoot / "c.jpg", (st.st_atime, st.st_mtime + 5))
+    third = _get(client, "/api/folder_summary", path=str(shoot))
+    assert third["caption"] == 3 and sum(reads) == 4                       # only the changed one
+
+
+@EXIF
+def test_library_summary_without_catalog(client, tmp_path, monkeypatch):
+    import search
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "shoot" / "a.jpg")
+    monkeypatch.setattr(search, "get_service", lambda: (_ for _ in ()).throw(AssertionError("read the library")))
+    data = _get(client, "/api/folder_summary", path=str(lib), recursive=1, scope="library")
+    assert data == {"needs_catalog": True, "path": str(lib)}
+
+
+@EXIF
+def test_user_folder_named_scenes_is_listed(client, tmp_path):
+    user = tmp_path / "user"
+    make_jpeg(user / "top.jpg")
+    make_jpeg(user / "scenes" / "beach.jpg")              # the user's own folders, not Blur's
+    make_jpeg(user / "analyzed" / "notes.jpg")
+    make_jpeg(user / "selected" / "best.jpg")
+    names = sorted(f["name"] for f in _get(client, "/api/photos", path=str(user), recursive=1)["files"])
+    assert names == ["beach.jpg", "best.jpg", "notes.jpg", "top.jpg"]
+    blur = tmp_path / "blur"
+    make_jpeg(blur / "a.jpg")
+    make_jpeg(blur / "analyzed" / "0001_a.jpg")           # Blur's output
+    make_jpeg(blur / "scenes" / "scene_0000000001" / "a.jpg")
+    make_jpeg(blur / "selected" / "a.jpg")
+    names = sorted(f["name"] for f in _get(client, "/api/photos", path=str(blur), recursive=1)["files"])
+    assert names == ["a.jpg"]

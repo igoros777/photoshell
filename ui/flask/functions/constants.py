@@ -1,5 +1,9 @@
 """Shared constants for the PhotoShell Flask UI."""
 
+import functools
+import os
+import re
+
 # Photo file extensions recognized by the application.
 PHOTO_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif",
@@ -15,15 +19,48 @@ RAW_EXTENSIONS = {
 }
 
 
-def skip_folder(name, siblings):
+_BLUR_ANALYZED_FILE = re.compile(r"^\d{4}_.")
+_BLUR_SCENE_DIR = re.compile(r"^scene_\d{10}$")
+
+
+@functools.lru_cache(maxsize=4096)
+def _blur_output_cached(path, name, _mtime):
+    try:
+        with os.scandir(path) as it:
+            entries = [e for e in it if not e.name.startswith(".")][:200]
+    except OSError:
+        return True
+    if name == "analyzed":
+        files = [e for e in entries if e.is_file()]
+        return all(_BLUR_ANALYZED_FILE.match(e.name) for e in files)
+    return any(e.is_dir() and _BLUR_SCENE_DIR.match(e.name) for e in entries)
+
+
+def blur_output(path, name):
+    """Whether the folder ``path`` (named analyzed or scenes) is Blur's output:
+    analyzed/ holds NNNN_<name> files; scenes/ holds scene_NNNNNNNNNN folders."""
+    try:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        return True
+    return _blur_output_cached(path, name, mtime)
+
+
+def skip_folder(name, siblings, parent=None):
     """True for a subfolder that never holds the user's photos: hidden
     folders (.photoshell and the like) and Blur's output (analyzed/ and
-    scenes/ inside a folder, selected/ next to an analyzed/)."""
+    scenes/ inside a folder, selected/ next to an analyzed/).
+
+    With ``parent`` (the folder holding ``name``), analyzed/ and scenes/
+    count as Blur's only when they look like it, so a user's own folder of
+    that name is listed; without it the names alone decide."""
     if name.startswith("."):
         return True
     if name in ("analyzed", "scenes"):
-        return True
-    return name == "selected" and "analyzed" in siblings
+        return parent is None or blur_output(os.path.join(parent, name), name)
+    if name == "selected" and "analyzed" in siblings:
+        return parent is None or blur_output(os.path.join(parent, "analyzed"), "analyzed")
+    return False
 
 
 def exiftool_tag_arg(name):

@@ -195,3 +195,16 @@ def test_rating_filters_and_flags():
     assert _match(rows, **{"is": ["reject"]}) == ["d.jpg"]
     with pytest.raises(Q.QueryError):
         _q(**{"is": ["blue"]})
+
+
+
+def test_in_terms_match_nfd_folder_names():
+    rows = [_row("/lib/Zoe\u0308 trip/e.jpg"), _row("/lib/Zoe trip/f.jpg")]
+    assert _match(rows, **{"in": ["zo\u00eb"]}) == ["e.jpg"]
+    assert Q.fold("Zoe\u0308") == Q.fold("zo\u00eb")
+
+
+def test_number_filters_reject_non_finite():
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(Q.QueryError):
+            _q(filters=[{"field": "iso", "op": ">=", "value": bad}])

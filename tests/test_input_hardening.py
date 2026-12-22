@@ -54,14 +54,6 @@ def test_field_name_validation():
         assert not is_valid_field_name(bad), bad
 
 
-def test_structured_rejects_assignment_field(client, tmp_path):
-    r = _post(client, "/api/search/structured",
-              {"path": str(tmp_path), "filters": [{"field": "Keywords=", "op": "contains",
-                                                   "value": "x"}]})
-    assert r.status_code == 400
-    assert r.get_json() == {"error": "Invalid field name: Keywords="}
-
-
 def test_field_name_rejects_trailing_newline():
     from functions.structured_search import is_valid_field_name
     assert not is_valid_field_name("FNumber\n")
