@@ -1565,6 +1565,10 @@ document.addEventListener("DOMContentLoaded", function() {
                     var name = baseName(item.path);
                     if (item.new_path) addRow(name, "File name", name, baseName(item.new_path));
                     if (item.kept) addRow(name, "Whole file", "as exported", "replaced by Sync (kept for undo)");
+                    (item.lost || []).forEach(function(what) {
+                        addRow(name, what.charAt(0).toUpperCase() + what.slice(1), "present",
+                               "removed (undo can't bring it back)");
+                    });
                     Object.keys(item.tags || {}).forEach(function(tag) {
                         if (HOUSEKEEPING_TAGS.test(tag)) return;
                         addRow(name, tag, formatValue(item.tags[tag][0]), formatValue(item.tags[tag][1]));
@@ -1846,12 +1850,17 @@ document.addEventListener("DOMContentLoaded", function() {
         startPipeline(data);
     });
 
+    // Jobs this page followed to the end: never reattach to them (a cancelled
+    // job keeps its run "running" until its changes are worked out)
+    var finishedJobIds = {};
+
     // A run still working (e.g. after a page reload): follow it in the log and strip
     function reattachToLiveRun(list) {
         if (currentJobId) return;
         for (var i = 0; i < list.length; i++) {
             var run = list[i];
-            if (run.live_job_id && (!run.folder || run.folder === lastResolvedPath || run.kind === "project")) {
+            if (run.live_job_id && run.live_job_status === "running" && !finishedJobIds[run.live_job_id] &&
+                (!run.folder || run.folder === lastResolvedPath || run.kind === "project")) {
                 setRunsOpen(true);
                 attachToJob(run.live_job_id, run.kind === "undo" ? ["Undo"] : (run.steps || []),
                             "Reattached to run " + run.id + "\n");
@@ -3912,6 +3921,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
                     if (data.status !== "running") {
                         var finishedJobId = currentJobId;
+                        if (finishedJobId) finishedJobIds[finishedJobId] = true;
                         clearInterval(pollTimer);
                         btnRun.disabled = false;
                         btnCancel.style.display = "none";

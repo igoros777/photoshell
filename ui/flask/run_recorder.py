@@ -20,11 +20,6 @@ import time
 import runs
 import snapshots
 
-# The photo types the scripts handle (scripts/lib/common.sh PS_PHOTO_TYPES)
-PHOTO_EXTS = frozenset(
-    "jpg jpeg jpe png tif tiff heic heif webp bmp gif dng arw cr2 cr3 nef nrw orf raf rw2 pef srw x3f".split())
-
-
 def canonical(path):
     """``realpath(dirname)/basename``: stable even when the file itself has gone."""
     path = os.path.abspath(path)
@@ -32,7 +27,12 @@ def canonical(path):
 
 
 def target_files(photo_dir, recursive=False, files=None):
-    """The photos a run may touch: ``files`` if given, else the folder's photos (hidden folders skipped)."""
+    """The files a run may touch: ``files`` if given, else every non-hidden file in the folder.
+
+    Not just known photo types: steps take user-typed types (e.g. "jfif") and
+    rename videos, and a file outside the snapshot can't be undone. Hidden
+    files and folders (``.photoshell`` with its run records) are skipped.
+    """
     if files is not None:
         return [canonical(f) for f in files]
     root = os.path.realpath(photo_dir)
@@ -46,9 +46,7 @@ def target_files(photo_dir, recursive=False, files=None):
             found = [e.path for e in os.scandir(root) if e.is_file()]
         except OSError:
             found = []
-    return sorted(f for f in found
-                  if not os.path.basename(f).startswith(".")
-                  and os.path.splitext(f)[1][1:].lower() in PHOTO_EXTS)
+    return sorted(f for f in found if not os.path.basename(f).startswith("."))
 
 
 def _read_renames(run):

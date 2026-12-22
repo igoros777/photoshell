@@ -183,7 +183,8 @@ discover_files_to_list() {
     find_cmd+=(-maxdepth "${MAX_DEPTH}")
   fi
 
-  find_cmd+=(-type f)
+  # .photoshell holds run records and kept Sync exports: never catalogued
+  find_cmd+=(-name .photoshell -prune -o -type f)
 
   # File type extensions — build -iname clauses
   local -a ext_args=()
@@ -211,6 +212,7 @@ discover_files_to_list() {
   fi
 
   # Run find, output one file per line
+  find_cmd+=(-print)
   "${find_cmd[@]}" 2>/dev/null > "${outfile}" || true
 
   # Folder pattern filter (post-filter — only keep paths where a dir component matches)

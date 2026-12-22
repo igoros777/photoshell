@@ -2,7 +2,7 @@
 
 ## 1.9.0 — 2026-12-22
 
-Every change is now previewable before it happens and reversible after it happens, and each folder keeps a history of its runs.
+Changes can now be previewed before they happen and undone afterwards, and each folder keeps a history of its runs. Undo restores EXIF, IPTC and XMP fields and file names exactly; embedded data a step deletes outright (a thumbnail, maker notes) is reported as not restorable.
 
 ### Upgrading from 1.8.0
 - **Runs leave a `.photoshell/runs/` folder** in each photo folder they work on: the run's log and what it changed (metadata only, never pixels). It is pruned after 90 days or 50 runs; Sync's kept exports after 14 days.
@@ -16,7 +16,7 @@ Every change is now previewable before it happens and reversible after it happen
 ### Runs and undo
 - **Runs panel:** every run for the folder (and a project folder's subfolders), its log, and exactly what it changed. It survives reloads and restarts; a run still working after a reload is picked up again.
 - **Undo this run** puts back every changed field and reverses renames; anything edited since is left alone and listed. Undo can be undone. Sync's undo is byte-exact (it keeps the exports it replaced).
-- **Interrupted runs** (the app stopped mid-run) are listed as such and can still be undone.
+- **Interrupted runs** (the app stopped mid-run) are listed as such and can still be undone; their changes are worked out before any new run touches the folder.
 - **Delete** a run's record from the panel.
 
 ### Faster and steadier

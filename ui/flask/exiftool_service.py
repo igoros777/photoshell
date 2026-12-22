@@ -20,6 +20,7 @@ import logging
 import os
 import queue
 import select
+import shutil
 import signal
 import subprocess
 import threading
@@ -32,15 +33,57 @@ class ExifToolError(Exception):
     pass
 
 
+def parse_json(text, exact=False):
+    """Parse exiftool -json output; with ``exact``, numbers stay as their text."""
+    if exact:
+        return json.loads(text, parse_float=str, parse_int=str)
+    return json.loads(text)
+
+
+# A -stay_open exiftool keeps running when its parent dies (it waits on its
+# closed stdin). On Linux, `setpriv --pdeathsig KILL` makes the kernel kill
+# it with the app. That signal follows the *thread* that started the child,
+# so processes are started from one long-lived thread, not request threads.
+_SETPRIV = shutil.which("setpriv")
+_spawn_queue = queue.Queue()
+_spawner_lock = threading.Lock()
+_spawner = None
+
+
+def _spawner_loop():
+    while True:
+        argv, box, done = _spawn_queue.get()
+        try:
+            box.append(subprocess.Popen(
+                argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=True))
+        except Exception as exc:  # noqa: BLE001 - handed back to the caller
+            box.append(exc)
+        done.set()
+
+
+def _popen_tied_to_app(argv):
+    """Popen ``argv`` so that the child dies with this process (where the OS allows)."""
+    global _spawner
+    if _SETPRIV:
+        argv = [_SETPRIV, "--pdeathsig", "KILL", "--"] + list(argv)
+    with _spawner_lock:
+        if _spawner is None or not _spawner.is_alive():
+            _spawner = threading.Thread(target=_spawner_loop, name="exiftool-spawner", daemon=True)
+            _spawner.start()
+    box, done = [], threading.Event()
+    _spawn_queue.put((argv, box, done))
+    done.wait()
+    if isinstance(box[0], Exception):
+        raise box[0]
+    return box[0]
+
+
 class _Process:
     """One ``-stay_open`` exiftool; not thread-safe (the pool hands it to one caller)."""
 
     def __init__(self, exe):
-        self.proc = subprocess.Popen(
-            [exe, "-stay_open", "True", "-@", "-"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        self.proc = _popen_tied_to_app([exe, "-stay_open", "True", "-@", "-"])
         self._fd = self.proc.stdout.fileno()
         # exiftool's warnings go to stderr between replies; drain them so the
         # pipe never fills up and blocks the process.
@@ -147,8 +190,13 @@ class ExifToolService:
                 slot = None
             self._slots.put(slot)
 
-    def json(self, files, args, timeout=60.0):
-        """``exiftool -json ARGS FILES`` parsed; [] when there are no files or no output."""
+    def json(self, files, args, timeout=60.0, exact=False):
+        """``exiftool -json ARGS FILES`` parsed; [] when there are no files or no output.
+
+        exiftool prints number-like text as bare JSON numbers, so ``1.50``
+        would come back as 1.5. With ``exact``, numbers stay the text exiftool
+        printed (for snapshots that are written back).
+        """
         files = [str(f) for f in files]
         if not files:
             return []
@@ -157,7 +205,7 @@ class ExifToolService:
         if not text:
             return []
         try:
-            return json.loads(text)
+            return parse_json(text, exact)
         except ValueError as exc:
             raise ExifToolError("exiftool returned invalid JSON: %s" % exc)
 

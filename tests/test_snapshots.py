@@ -196,12 +196,15 @@ def test_snapshot_batches_large_list(tmp_path):
     assert calls == [(200, 450), (400, 450), (450, 450)]
 
 
-def test_snapshot_skips_newline_names(tmp_path):
-    ok = make_jpeg(tmp_path / "ok.jpg")
+def test_snapshot_handles_newline_names(tmp_path):
+    ok = make_jpeg(tmp_path / "ok.jpg", {"IPTC:Headline": "a"})
     odd = tmp_path / "bad\nname.jpg"
     shutil.copy(ok, odd)
     data, skipped = snapshots.snapshot([str(ok), str(odd)])
-    assert list(data) == [str(ok)] and skipped == [str(odd)]
+    assert skipped == [] and data[str(odd)]["IPTC:Headline"] == "a"
+    _, changes = _run_and_diff([odd], lambda: write_tags(odd, {"IPTC:Headline": "b"}))
+    snapshots.undo_changes(changes)
+    assert read_tag(odd, "IPTC:Headline") == "a"
 
 
 def test_changes_file_round_trip(tmp_path):
@@ -220,7 +223,7 @@ def test_undo_keeps_fields_exiftool_drops_with_a_record(tmp_path):
     subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:ApplicationRecordVersion=0", str(jpg)],
                    check=True)
     original = _snap([jpg])
-    assert original[str(jpg)].get("IPTC:ApplicationRecordVersion") == 0
+    assert original[str(jpg)].get("IPTC:ApplicationRecordVersion") == "0"
     _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"IPTC:Credit": "X"}))
     result = snapshots.undo_changes(changes)
     assert result["skipped"] == []
@@ -237,9 +240,60 @@ def test_undo_iptc_record_without_envelope(tmp_path):
     subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:EnvelopeRecordVersion=", str(jpg)], check=True)
     original = _snap([jpg])
     assert "IPTC:EnvelopeRecordVersion" not in original[str(jpg)]
-    assert original[str(jpg)].get("IPTC:ApplicationRecordVersion") == 0
+    assert original[str(jpg)].get("IPTC:ApplicationRecordVersion") == "0"
     # Like the scripts' UTF-8 IPTC writes: setting the character set creates the envelope
     _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"IPTC:Credit": "Ж"}))
     assert "IPTC:EnvelopeRecordVersion" in changes[0]["tags"]
     snapshots.undo_changes(changes)
     assert _snap([jpg]) == original
+
+
+
+def _raw(path, tag):
+    return subprocess.run(["exiftool", "-s3", "-" + tag, str(path)], capture_output=True, text=True).stdout.strip()
+
+
+def test_undo_keeps_numeric_looking_text_exact(tmp_path):
+    jpg = make_jpeg(tmp_path / "a.jpg", {"IPTC:Headline": "1.50", "IPTC:ObjectName": "-0",
+                                         "IPTC:Keywords": ["5.10", "1e3", "007"], "XMP-dc:Rights": "2024.10"})
+    raw_before = {t: _raw(jpg, t) for t in ("IPTC:Headline", "IPTC:ObjectName", "IPTC:Keywords", "XMP-dc:Rights")}
+    assert raw_before["IPTC:Headline"] == "1.50" and raw_before["IPTC:ObjectName"] == "-0"
+    _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"IPTC:Headline": "x", "IPTC:ObjectName": "x",
+                                                               "IPTC:Keywords": ["x"], "XMP-dc:Rights": "x"}))
+    result = snapshots.undo_changes(changes)
+    assert result["skipped"] == []
+    assert {t: _raw(jpg, t) for t in raw_before} == raw_before
+
+
+def test_diff_records_renames_of_files_without_snapshot(tmp_path):
+    clip = tmp_path / "GH010137.MP4"
+    clip.write_bytes(b"not a photo")
+    renamed = tmp_path / "20240501-GH010137.MP4"
+    clip.rename(renamed)
+    changes = snapshots.diff({}, {}, [(str(clip), str(renamed))])
+    assert changes == [{"path": str(clip), "new_path": str(renamed), "tags": {}, "state": None, "kept": False}]
+    result = snapshots.undo_changes(changes)
+    assert result["renamed_back"] == 1 and clip.exists() and not renamed.exists()
+
+
+def test_undo_reports_lost_thumbnail_and_leaves_ifd1_alone(tmp_path):
+    thumb = make_jpeg(tmp_path / "t.jpg", size="16x12")
+    jpg = make_jpeg(tmp_path / "a.jpg", {"EXIF:Artist": "Jane"})
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-ThumbnailImage<=%s" % thumb, str(jpg)], check=True)
+    _, changes = _run_and_diff([jpg], lambda: subprocess.run(
+        ["exiftool", "-q", "-overwrite_original", "-EXIF:all=", str(jpg)], check=True))
+    result = snapshots.undo_changes(changes)
+    assert {"path": str(jpg), "what": "embedded thumbnail", "reason": "can't be restored"} in result["skipped"]
+    assert read_tag(jpg, "EXIF:Artist") == "Jane"
+    validate = subprocess.run(["exiftool", "-validate", "-warning", "-a", str(jpg)], capture_output=True, text=True)
+    assert "IFD1" not in validate.stdout, validate.stdout
+
+
+def test_undo_never_touches_files_outside_its_folder(tmp_path):
+    inside, outside = tmp_path / "run_folder", tmp_path / "elsewhere"
+    jpg = make_jpeg(outside / "a.jpg", {"IPTC:Headline": "old"})
+    _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"IPTC:Headline": "new"}))
+    inside.mkdir()
+    result = snapshots.undo_changes(changes, folder=str(inside))
+    assert result["skipped"] == [{"path": str(jpg), "what": "file", "reason": "outside this folder"}]
+    assert read_tag(jpg, "IPTC:Headline") == "new"

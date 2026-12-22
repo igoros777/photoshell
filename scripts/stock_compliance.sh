@@ -125,7 +125,8 @@ find_photos() {
   if [[ ${RECURSIVE} -ne 1 ]]; then
     find_args+=("-maxdepth" "1")
   fi
-  find_args+=("-type" "f" "(")
+  # .photoshell holds run records and kept Sync exports: never photos to check
+  find_args+=("-name" ".photoshell" "-prune" "-o" "-type" "f" "(")
 
   local first=1
   for ext in "${exts[@]}"; do

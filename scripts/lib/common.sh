@@ -179,18 +179,20 @@ ps_discover_files() {
   fi
 
   _ps_find_args "${dir}" "${types}" "${recursive}"
-  find "${PS_FIND_ARGS[@]}" 2>/dev/null | LC_ALL=C sort >> "${out}" || true
+  find "${PS_FIND_ARGS[@]}" -print 2>/dev/null | LC_ALL=C sort >> "${out}" || true
   PS_FOUND="$(wc -l < "${out}")"
   PS_FOUND="${PS_FOUND//[[:space:]]/}"
 }
 
-# Sets PS_FIND_ARGS: find arguments for DIR's files of TYPES_CSV (any if empty).
+# Sets PS_FIND_ARGS: find arguments (add -print/-print0) for DIR's files of
+# TYPES_CSV (any if empty). .photoshell folders (run records, kept Sync
+# exports) are never searched.
 _ps_find_args() {
   local dir="$1" types="$2" recursive="${3:-0}"
   [[ "${dir}" == -* ]] && dir="./${dir}"
   PS_FIND_ARGS=("${dir}")
   [[ "${recursive}" -eq 1 ]] || PS_FIND_ARGS+=(-maxdepth 1)
-  PS_FIND_ARGS+=(-type f)
+  PS_FIND_ARGS+=(-name .photoshell -prune -o -type f)
   if [[ -n "${types}" ]]; then
     local -a wanted=() clause=()
     local want

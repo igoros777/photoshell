@@ -521,7 +521,8 @@ declare -a FIND_ARGS=("$SEARCH_DIR")
 if [[ $RECURSIVE -eq 0 ]]; then
   FIND_ARGS+=("-maxdepth" "1")
 fi
-FIND_ARGS+=("-type" "f" "(")
+# .photoshell holds run records and kept Sync exports: never search results
+FIND_ARGS+=("-name" ".photoshell" "-prune" "-o" "-type" "f" "(")
 for ((i = 0; i < ${#SELECTED_EXTS[@]}; i++)); do
   if [[ $i -gt 0 ]]; then
     FIND_ARGS+=("-o")

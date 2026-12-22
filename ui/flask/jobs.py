@@ -12,6 +12,7 @@ can.
 """
 
 import contextlib
+import logging
 import os
 import threading
 import time
@@ -113,6 +114,13 @@ class JobManager:
         def _wrapped():
             try:
                 target(*args)
+            except Exception as exc:  # noqa: BLE001 - a crashed job must not look "running" forever
+                logging.getLogger(__name__).exception("Job %s crashed", job_id)
+                self.append(job_id, "\n[ERROR] %s\n" % exc)
+                with self.lock:
+                    job = self._jobs.get(job_id)
+                    if job is not None and job.get("status") == "running":
+                        job["status"] = "failed"
             finally:
                 self.release(job_id)
 

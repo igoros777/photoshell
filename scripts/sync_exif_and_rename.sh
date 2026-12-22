@@ -166,7 +166,7 @@ while IFS= read -r -d '' f; do
         ORIG_MAP["$key"]="$f"
     fi
     ((_orig_count++)) || true
-done < <(find "$ORIG_DIR" -type f -print0)
+done < <(find "$ORIG_DIR" -name .photoshell -prune -o -type f -print0)
 echo "Indexed ${_orig_count} original file(s) from: $ORIG_DIR"
 
 # Files that could not be synced (exit status 3 when > 0)
@@ -335,6 +335,7 @@ while IFS= read -r -d '' jpg; do
     chmod --reference="$jpg" "$tmp" 2>/dev/null || true
     # Run from the UI: keep the export being replaced in the run's folder so
     # undo can put it back exactly (a move on the same disk, no copy).
+    keep=""
     if [[ -n "${PHOTOSHELL_RUN_DIR:-}" ]]; then
       keep="${PHOTOSHELL_RUN_DIR}/replaced/${jpg#"$TARGET_DIR"/}"
       if ! mkdir -p -- "$(dirname -- "$keep")" || ! mv -f -- "$jpg" "$keep"; then
@@ -346,6 +347,10 @@ while IFS= read -r -d '' jpg; do
     fi
     if ! mv -f -- "$tmp" "$jpg"; then
       rm -f -- "$tmp"
+      # Put the export back where it was (it was moved aside for undo)
+      if [[ -n "${keep:-}" && -e "$keep" && ! -e "$jpg" ]]; then
+        mv -f -- "$keep" "$jpg" || echo "  ERROR: $base is kept at $keep"
+      fi
       echo "  ERROR: Failed to replace $base with the synced copy"
       FAILED=$((FAILED + 1))
       continue

@@ -143,7 +143,7 @@ The **Runs** panel under the log lists every run for the folder (for a project f
 - **Undo** puts back every field the run changed and reverses its renames. Anything changed again since (by hand or by another run) is left as it is and listed as skipped. An undo can itself be undone.
 - **Delete** removes a run's record; it can't be undone after that.
 
-Undo doesn't delete files a run created (contact sheets, Blur's folders, backups). Records live in the photo folder's hidden `.photoshell/runs/` folder for 90 days (at most 50 per folder). Only one run, preview or undo can work on a folder at a time.
+Undo doesn't delete files a run created (contact sheets, Blur's folders, backups), and it can't bring back embedded data a step deletes outright (an embedded thumbnail or camera maker notes removed by Scrub with `all`); Changes and the undo log say so when that happens. Records live in the photo folder's hidden `.photoshell/runs/` folder for 90 days (at most 50 per folder). Only one run, preview or undo can work on a folder at a time.
 
 ## Search
 

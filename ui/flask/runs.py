@@ -37,6 +37,10 @@ class RunsNotWritable(Exception):
     """The photo folder can't hold run records (read-only, or .photoshell isn't a folder)."""
 
 
+class RunIdTaken(RunsNotWritable):
+    """A run with the requested id already exists (pick another id)."""
+
+
 def valid_run_id(run_id):
     return bool(run_id) and isinstance(run_id, str) and bool(_RUN_ID_RE.match(run_id))
 
@@ -64,20 +68,35 @@ def can_record(photo_dir):
     return os.access(root, os.W_OK)
 
 
-def create_run(photo_dir, kind, steps, argv, project_id=None, undo_of=None):
-    """Create a run folder and its run.json (status "running"); raise RunsNotWritable."""
+def create_run(photo_dir, kind, steps, argv, project_id=None, undo_of=None, run_id=None):
+    """Create a run folder and its run.json (status "running"); raise RunsNotWritable.
+
+    Pass ``run_id`` when the caller registered the id (with its job) first,
+    so that no listing ever sees the record without a live owner; a taken id
+    raises RunIdTaken.
+    """
     root = runs_root(photo_dir)
     try:
         os.makedirs(root, exist_ok=True)
-        for _ in range(100):
-            run_id = new_run_id()
+        if run_id is not None:
+            if not valid_run_id(run_id):
+                raise ValueError("invalid run id")
             try:
                 os.mkdir(os.path.join(root, run_id))
-                break
             except FileExistsError:
-                continue
+                raise RunIdTaken(run_id)
         else:
-            raise RunsNotWritable("could not allocate a run id in %s" % root)
+            for _ in range(100):
+                run_id = new_run_id()
+                try:
+                    os.mkdir(os.path.join(root, run_id))
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise RunsNotWritable("could not allocate a run id in %s" % root)
+    except RunIdTaken:
+        raise
     except OSError as exc:
         raise RunsNotWritable(str(exc))
     run = {

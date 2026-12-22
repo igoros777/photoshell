@@ -180,7 +180,9 @@ build_find_args() {
     args+=( -maxdepth "${max_depth}" )
   fi
 
+  # .photoshell holds run records and kept Sync exports: never photos to process
   args+=(
+    -name .photoshell -prune -o
     -type f
     \(
       -iname "*.jpg" -o -iname "*.jpeg" -o

@@ -19,12 +19,16 @@ import subprocess
 import tempfile
 import uuid
 
-from exiftool_service import get_service
+from exiftool_service import get_service, parse_json
 
 SNAPSHOT_ARGS = ["-n", "-G1", "-a", "-struct", "-fast2", "-EXIF:all", "-IPTC:all", "-XMP:all",
                  "-x", "IPTC:CodedCharacterSet"]
 _EXCLUDED_GROUPS = {"MakerNotes", "Composite", "File", "System", "ExifTool"}
 _EXCLUDED_NAME = re.compile(r"(Offsets?|Length|ByteCounts|ThumbnailImage|PreviewImage)$")
+
+
+# Not restorable, but its loss must be reported: an embedded thumbnail
+THUMBNAIL_MARKER = "~thumbnail"
 
 
 def _keep(tag, value):
@@ -36,25 +40,46 @@ def _keep(tag, value):
     return not (isinstance(value, str) and value.startswith("(Binary data"))
 
 
+def _record_tags(record):
+    tags = {t: v for t, v in record.items() if _keep(t, v)}
+    if any(k.startswith("IFD1:Thumbnail") for k in record):
+        tags[THUMBNAIL_MARKER] = "present"
+    return tags
+
+
 def snapshot(files, progress=None, batch=200):
     """Return ``(data, skipped)``: ``data`` maps each readable path to ``{tag: value}``.
 
-    Paths containing a line break can't be passed to exiftool's argfile and go
-    to ``skipped``. ``progress(i, n)`` is called after each batch.
+    Values are exiftool's raw text (``-n``; numbers stay text, so ``1.50``
+    round-trips). Names with line breaks can't go through the pooled
+    exiftool's argument file, so they are read one by one on the command
+    line. ``skipped`` lists files exiftool could not read at all.
+    ``progress(i, n)`` is called after each batch.
     """
     files = [str(f) for f in files]
-    readable = [f for f in files if "\n" not in f and "\r" not in f]
-    skipped = [f for f in files if f not in set(readable)]
+    pooled = [f for f in files if "\n" not in f and "\r" not in f]
+    single = [f for f in files if "\n" in f or "\r" in f]
     data = {}
-    total = len(readable)
-    for start in range(0, total, batch):
-        chunk = readable[start:start + batch]
-        for record in get_service().json(chunk, SNAPSHOT_ARGS, timeout=300):
+    total = len(files)
+    for start in range(0, len(pooled), batch):
+        chunk = pooled[start:start + batch]
+        for record in get_service().json(chunk, SNAPSHOT_ARGS, timeout=300, exact=True):
             path = record.get("SourceFile")
             if path:
-                data[path] = {t: v for t, v in record.items() if _keep(t, v)}
+                data[path] = _record_tags(record)
         if progress:
-            progress(min(start + batch, total), total)
+            progress(min(start + batch, len(pooled)), total)
+    for path in single:
+        proc = subprocess.run(["exiftool", "-json"] + SNAPSHOT_ARGS + [os.path.abspath(path)],
+                              capture_output=True, text=True, errors="surrogateescape")
+        try:
+            for record in parse_json(proc.stdout or "[]", exact=True):
+                data[path] = _record_tags(record)
+        except ValueError:
+            pass
+    if single and progress:
+        progress(total, total)
+    skipped = [f for f in files if f not in data and os.path.exists(f)]
     return data, skipped
 
 
@@ -84,6 +109,10 @@ def diff(before, after, renames=()):
     """
     final = final_paths(renames)
     entries = []
+    # Renamed files that had no snapshot (e.g. videos): the rename is still undoable
+    for orig, new_path in final.items():
+        if orig not in before and new_path != orig:
+            entries.append({"path": orig, "new_path": new_path, "tags": {}, "state": None, "kept": False})
     for path, old_tags in before.items():
         new_path = final.get(path)
         if new_path == path:
@@ -96,15 +125,23 @@ def diff(before, after, renames=()):
             continue
         changed = {}
         for tag in sorted(set(old_tags) | set(new_tags)):
+            if tag.startswith("~"):
+                continue
             if old_tags.get(tag) != new_tags.get(tag):
                 changed[tag] = [old_tags.get(tag), new_tags.get(tag)]
-        if not changed and not new_path:
+        lost = []
+        if THUMBNAIL_MARKER in old_tags and THUMBNAIL_MARKER not in new_tags:
+            lost.append("embedded thumbnail")
+        if not changed and not new_path and not lost:
             continue
         try:
             state = file_state(current)
         except OSError:
             state = None
-        entries.append({"path": path, "new_path": new_path, "tags": changed, "state": state, "kept": False})
+        entry = {"path": path, "new_path": new_path, "tags": changed, "state": state, "kept": False}
+        if lost:
+            entry["lost"] = lost
+        entries.append(entry)
     return entries
 
 
@@ -173,7 +210,12 @@ def _write_tags(path, values, deletions, explicit=None):
                 pass
 
 
-def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
+def _inside(path, folder):
+    real = os.path.realpath(os.path.dirname(path))
+    return real == folder or real.startswith(folder + os.sep)
+
+
+def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=None):
     """Undo a run's recorded ``changes``; return counts, the renames made and the skipped items.
 
     Entries are undone newest first. For each file: reverse its rename; put
@@ -183,7 +225,11 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
     ``keep_dir``/``keep_base``: before a kept copy is put back, the file it
     replaces is moved to ``keep_dir/<its path relative to keep_base when the
     undo started>``, so undoing this undo can restore it in turn.
+
+    ``folder``: files outside it are never touched (a run record copied with
+    its folder still names the original folder's files).
     """
+    real_folder = os.path.realpath(folder) if folder else None
     result = {"restored_tags": 0, "renamed_back": 0, "restored_files": 0, "skipped": [], "renames": []}
 
     def skip(path, what, reason):
@@ -193,6 +239,9 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
         old = entry["path"]
         current = entry.get("new_path") or old
         start = current
+        if real_folder and not (_inside(old, real_folder) and _inside(current, real_folder)):
+            skip(current, "file", "outside this folder")
+            continue
         if not os.path.lexists(current):
             skip(current, "file", "missing")
             continue
@@ -222,11 +271,16 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
                     skip(current, "file", "changed since")
                 continue
 
+        thumbnail_lost = "embedded thumbnail" in entry.get("lost", [])
+        if thumbnail_lost:
+            skip(current, "embedded thumbnail", "can't be restored")
         if not entry["tags"]:
             continue
         now = snapshot([current])[0].get(current, {})
         values, deletions = {}, []
         for tag, (before, after) in entry["tags"].items():
+            if thumbnail_lost and tag.startswith("IFD1:"):
+                continue        # IFD1 describes the thumbnail; without it, leave IFD1 out
             if now.get(tag) != after:
                 skip(current, tag, "changed since")
             elif before is None:

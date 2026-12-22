@@ -328,7 +328,9 @@ collect_images_from_directory() {
     find_args+=(-maxdepth 1)
   fi
 
+  # .photoshell holds run records and kept Sync exports: never photos to process
   find_args+=(
+    -name .photoshell -prune -o
     -type f
     \(
       -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.jpe' -o
