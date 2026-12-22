@@ -39,6 +39,7 @@ from functions.structured_search import count_photo_files, discover_fields, is_v
 from exiftool_service import ExifToolError, get_service
 from jobs import FolderBusy, JobManager
 import run_recorder
+import listing
 import runs
 import thumbs
 
@@ -1820,56 +1821,108 @@ def api_browse():
     return jsonify(payload)
 
 
-@app.route("/api/photos")
-def api_photos():
-    """List photo files in a directory with pagination."""
-    path = request.args.get("path", "")
-    page = max(1, int(request.args.get("page", 1)))
-    per_page = min(120, max(1, int(request.args.get("per_page", 60))))
+def _flag(name):
+    return request.args.get(name, "").lower() in ("1", "true", "yes")
 
+
+def _listing_target():
+    """The ``path`` argument as a resolved folder: (target, None) or (None, error response)."""
     try:
-        path = _sanitize_dir_path(path)
+        path = _sanitize_dir_path(request.args.get("path", ""))
     except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-
+        return None, (jsonify({"error": str(exc)}), 400)
     target, error = _resolve_directory(path)
     if error:
-        return _filesystem_error_response(error)
+        return None, _filesystem_error_response(error)
+    return target, None
 
-    def _list_photos():
-        photos = []
-        with os.scandir(target) as it:
-            for entry in it:
-                try:
-                    if not entry.is_file():
-                        continue
-                except (OSError, PermissionError):
-                    continue
-                ext = os.path.splitext(entry.name)[1].lower()
-                if ext in PHOTO_EXTENSIONS:
-                    photos.append({
-                        "name": entry.name,
-                        "path": os.path.normpath(os.path.join(target, entry.name)),
-                        "ext": ext,
-                    })
-        photos.sort(key=lambda f: f["name"].casefold())
-        return photos
 
-    all_photos, error = _fs_op_with_timeout(_list_photos, timeout=FS_TIMEOUT_SECONDS)
+def _library_for(target):
+    """The ``library`` argument when it holds ``target`` (else None)."""
+    library = _library_arg(request.args.get("library"))
+    return library if library and _inside_folder(target, library) else None
+
+
+_listing_cache = listing.ListingCache()
+LISTING_TIMEOUT_SECONDS = 60
+
+
+@app.route("/api/photos")
+def api_photos():
+    """List photos in a folder (``recursive=1``: and below it), a page at a time.
+
+    ``media=all`` adds videos; ``badges=1`` adds GPS/caption/keyword/RAW/video
+    badges for the returned page (from the library catalog, given
+    ``library=``, where it has the file).
+    """
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(200, max(1, int(request.args.get("per_page", 60))))
+    except ValueError:
+        return jsonify({"error": "page and per_page must be numbers"}), 400
+    target, failure = _listing_target()
+    if failure:
+        return failure
+    recursive = _flag("recursive")
+    media = "all" if request.args.get("media") == "all" else "photos"
+
+    key = (os.path.normpath(target), recursive, media)
+    all_photos, error = _fs_op_with_timeout(
+        lambda: _listing_cache.get(key, page, lambda: listing.list_media(target, recursive, media)),
+        timeout=LISTING_TIMEOUT_SECONDS if recursive else FS_TIMEOUT_SECONDS)
     if error:
         return _filesystem_error_response(error)
 
     total = len(all_photos)
     start = (page - 1) * per_page
-    page_files = all_photos[start:start + per_page]
-
-    return jsonify({
+    page_files = [dict(item) for item in all_photos[start:start + per_page]]
+    body = {
         "files": page_files,
         "total": total,
         "page": page,
         "per_page": per_page,
         "has_more": start + per_page < total,
-    })
+    }
+    if _flag("badges") and page_files:
+        try:
+            listing.add_badges(page_files, _library_for(target))
+        except ExifToolError as exc:
+            body["badges_error"] = str(exc)
+    return jsonify(body)
+
+
+@app.route("/api/folder_summary")
+def api_folder_summary():
+    """Counts for the photos in a folder (``recursive=1``: and below it): GPS,
+    captions, keywords, headlines, date range, cameras. From the library
+    catalog when ``library=`` holds the folder, otherwise read from the files."""
+    target, failure = _listing_target()
+    if failure:
+        return failure
+    recursive = _flag("recursive")
+    items, error = _fs_op_with_timeout(lambda: listing.list_media(target, recursive),
+                                       timeout=LISTING_TIMEOUT_SECONDS)
+    if error:
+        return _filesystem_error_response(error)
+    try:
+        summary = listing.summarize(items, _library_for(target), os.path.normpath(target))
+    except ExifToolError as exc:
+        return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+    summary["path"] = target
+    return jsonify(summary)
+
+
+@app.route("/api/photo_folders")
+def api_photo_folders():
+    """Every folder at or below ``path`` that directly holds photos."""
+    target, failure = _listing_target()
+    if failure:
+        return failure
+    folders, error = _fs_op_with_timeout(lambda: listing.photo_folders(target),
+                                         timeout=LISTING_TIMEOUT_SECONDS)
+    if error:
+        return _filesystem_error_response(error)
+    return jsonify({"path": target, "folders": folders})
 
 
 @app.route("/api/validate_folder")

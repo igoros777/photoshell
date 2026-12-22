@@ -1,0 +1,169 @@
+"""Recursive photo listing with badges, folder summaries, photo-holding folders."""
+
+import shutil
+import time
+
+import pytest
+
+from script_helpers import make_jpeg, needs_tools, run_script
+
+EXIF = needs_tools("convert", "exiftool")
+
+
+def _touch(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 16)
+    return path
+
+
+def _get(client, url, **params):
+    r = client.get(url, query_string=params)
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()
+
+
+def test_photos_recursive_lists_subfolders_with_folder_label(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    _touch(shoot / "originals" / "raw" / "a.jpg")
+    _touch(shoot / "processed" / "exports" / "b.jpg")
+    _touch(shoot / "top.jpg")
+    data = _get(client, "/api/photos", path=str(shoot), recursive=1)
+    assert [(f["folder"], f["name"]) for f in data["files"]] == [
+        ("", "top.jpg"), ("originals/raw", "a.jpg"), ("processed/exports", "b.jpg")]
+    assert data["files"][1]["path"] == str(shoot / "originals" / "raw" / "a.jpg")
+    # without recursive=1 only the top level, as before
+    flat = _get(client, "/api/photos", path=str(shoot))
+    assert [f["name"] for f in flat["files"]] == ["top.jpg"]
+    assert flat["files"][0]["folder"] == ""
+
+
+def test_photos_excludes_hidden_and_blur_output(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    _touch(shoot / "a.jpg")
+    _touch(shoot / ".photoshell" / "runs" / "x" / "replaced" / "k.jpg")
+    _touch(shoot / ".hidden" / "h.jpg")
+    _touch(shoot / "analyzed" / "0001_a.jpg")
+    _touch(shoot / "scenes" / "scene_0000000001" / "a.jpg")
+    _touch(shoot / "selected" / "a.jpg")                   # beside analyzed/: Blur output
+    _touch(shoot / "trip" / "selected" / "best.jpg")       # no analyzed/ beside it: a real folder
+    data = _get(client, "/api/photos", path=str(shoot), recursive=1)
+    assert [(f["folder"], f["name"]) for f in data["files"]] == [
+        ("", "a.jpg"), ("trip/selected", "best.jpg")]
+
+
+@EXIF
+def test_photos_badges(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    make_jpeg(shoot / "a.jpg", {"GPSLatitude": "40.5", "GPSLatitudeRef": "N",
+                                "GPSLongitude": "75.1", "GPSLongitudeRef": "W"})
+    make_jpeg(shoot / "b.jpg", {"IPTC:Caption-Abstract": "Red barn", "IPTC:Keywords": ["barn", "farm"]})
+    make_jpeg(shoot / "c.jpg")
+    data = _get(client, "/api/photos", path=str(shoot), badges=1)
+    badges = {f["name"]: f["badges"] for f in data["files"]}
+    assert badges["a.jpg"] == {"gps": True, "caption": False, "keywords": 0, "raw": False, "video": False}
+    assert badges["b.jpg"] == {"gps": False, "caption": True, "keywords": 2, "raw": False, "video": False}
+    assert badges["c.jpg"] == {"gps": False, "caption": False, "keywords": 0, "raw": False, "video": False}
+    assert "badges" not in _get(client, "/api/photos", path=str(shoot))["files"][0]
+
+
+def test_photos_recursive_paging_large(client, tmp_path):
+    shoot = tmp_path / "big"
+    for d in range(30):
+        folder = shoot / ("day%02d" % d)
+        folder.mkdir(parents=True)
+        for i in range(100):
+            (folder / ("IMG_%04d.jpg" % i)).write_bytes(b"")
+    start = time.time()
+    first = _get(client, "/api/photos", path=str(shoot), recursive=1, per_page=200, page=1)
+    assert time.time() - start < 2
+    assert first["total"] == 3000 and len(first["files"]) == 200 and first["has_more"]
+    seen = [f["path"] for f in first["files"]]
+    page = 2
+    while True:
+        data = _get(client, "/api/photos", path=str(shoot), recursive=1, per_page=200, page=page)
+        seen += [f["path"] for f in data["files"]]
+        if not data["has_more"]:
+            break
+        page += 1
+    assert page == 15
+    assert len(seen) == 3000 and len(set(seen)) == 3000
+    assert seen[0].endswith("day00/IMG_0000.jpg") and seen[-1].endswith("day29/IMG_0099.jpg")
+
+
+@EXIF
+def test_folder_summary_scan_and_catalog(client, tmp_path):
+    lib = tmp_path / "lib"
+    shoot = lib / "2025" / "garden"
+    make_jpeg(shoot / "a.jpg", {"GPSLatitude": "40.5", "GPSLatitudeRef": "N", "GPSLongitude": "75.1",
+                                "GPSLongitudeRef": "W", "DateTimeOriginal": "2025:06:01 07:00:00",
+                                "Model": "X-T3", "IPTC:Headline": "Sunrise"})
+    make_jpeg(shoot / "b.jpg", {"IPTC:Caption-Abstract": "Barn", "IPTC:Keywords": ["barn"],
+                                "DateTimeOriginal": "2025:06:09 18:30:00", "Model": "X-T3"})
+    make_jpeg(shoot / "sub" / "c.jpg", {"DateTimeOriginal": "2025:06:05 12:00:00", "Model": "iPhone 15"})
+    _touch(shoot / "analyzed" / "0001_a.jpg")
+    expected = {"total": 3, "gps": 1, "caption": 1, "keywords": 1, "headline": 1,
+                "date_min": "2025-06-01", "date_max": "2025-06-09", "cameras": {"X-T3": 2, "iPhone 15": 1}}
+    scan = _get(client, "/api/folder_summary", path=str(shoot), recursive=1)
+    assert scan["source"] == "scan"
+    assert {k: scan[k] for k in expected} == expected
+
+    proc = run_script("catalog_build.sh", ["-d", lib / ".photoshell" / "catalog.db", lib], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    cat = _get(client, "/api/folder_summary", path=str(shoot), recursive=1, library=str(lib))
+    assert cat["source"] == "catalog"
+    assert {k: cat[k] for k in expected} == expected
+    assert cat["indexed"] == 3
+
+    top = _get(client, "/api/folder_summary", path=str(shoot), library=str(lib))
+    assert top["total"] == 2 and top["cameras"] == {"X-T3": 2}
+
+
+def test_folder_summary_catalog_counts_only_files_on_disk(client, tmp_path):
+    """A folder the catalog hasn't seen yet: total from disk, ``indexed`` tells how much is covered."""
+    if not shutil.which("sqlite3") or not shutil.which("exiftool"):
+        pytest.skip("needs sqlite3 and exiftool")
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "old" / "a.jpg")
+    proc = run_script("catalog_build.sh", ["-d", lib / ".photoshell" / "catalog.db", lib], cwd=lib)
+    assert proc.returncode == 0
+    make_jpeg(lib / "old" / "new.jpg")
+    data = _get(client, "/api/folder_summary", path=str(lib / "old"), library=str(lib))
+    assert data["source"] == "catalog" and data["total"] == 2 and data["indexed"] == 1
+
+
+def test_photo_folders_lists_every_photo_holding_folder(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    _touch(shoot / "a.jpg")
+    _touch(shoot / "day1" / "b.jpg")
+    _touch(shoot / "day1" / "c.jpg")
+    (shoot / "day1" / "empty").mkdir()
+    _touch(shoot / "day2" / "raw" / "d.nef")
+    _touch(shoot / "day2" / "notes.txt")
+    _touch(shoot / "analyzed" / "0001_a.jpg")
+    _touch(shoot / ".photoshell" / "k.jpg")
+    data = _get(client, "/api/photo_folders", path=str(shoot))
+    assert data["folders"] == [
+        {"path": str(shoot), "relative": "", "photos": 1},
+        {"path": str(shoot / "day1"), "relative": "day1", "photos": 2},
+        {"path": str(shoot / "day2" / "raw"), "relative": "day2/raw", "photos": 1},
+    ]
+
+
+def test_videos_listed_with_media_all(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    _touch(shoot / "a.jpg")
+    _touch(shoot / "clip.MP4")
+    _touch(shoot / "sub" / "b.mov")
+    assert [f["name"] for f in _get(client, "/api/photos", path=str(shoot), recursive=1)["files"]] == ["a.jpg"]
+    files = _get(client, "/api/photos", path=str(shoot), recursive=1, media="all")["files"]
+    assert [(f["name"], f.get("video", False)) for f in files] == [
+        ("a.jpg", False), ("clip.MP4", True), ("b.mov", True)]
+    with_badges = _get(client, "/api/photos", path=str(shoot), media="all", badges=1)["files"]
+    assert {f["name"]: f["badges"]["video"] for f in with_badges} == {"a.jpg": False, "clip.MP4": True}
+
+
+def test_photos_rejects_bad_paging(client, tmp_path):
+    _touch(tmp_path / "a.jpg")
+    assert client.get("/api/photos", query_string={"path": str(tmp_path), "page": "x"}).status_code == 400
+    data = _get(client, "/api/photos", path=str(tmp_path), per_page=500)
+    assert data["per_page"] == 200

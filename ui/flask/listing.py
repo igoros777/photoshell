@@ -1,0 +1,264 @@
+"""Photo folders for the workspace: listing (optionally below the folder),
+per-photo badges, folder summaries, and the folders that hold photos.
+
+What is never listed as photos: hidden folders (``.photoshell`` and the
+like) and Blur's output: ``analyzed/`` and ``scenes/`` inside a folder,
+and ``selected/`` next to an ``analyzed/``. Symlinked folders are not
+followed when walking below a folder (no loops).
+"""
+
+import collections
+import os
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+from exiftool_service import ExifToolError, get_service
+from functions.constants import PHOTO_EXTENSIONS
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
+RAW_EXTENSIONS = {
+    ".dng", ".nef", ".cr2", ".cr3", ".arw", ".orf", ".rw2", ".srw", ".raf",
+    ".pef", ".x3f", ".iiq", ".3fr", ".rwl", ".raw", ".crw", ".mrw", ".dcr", ".mos",
+}
+_BATCH = 400
+_DATE = re.compile(r"^(\d{4}):(\d{2}):(\d{2})")
+
+
+def skip_folder(name, siblings):
+    """True for a subfolder that never holds the user's photos."""
+    if name.startswith("."):
+        return True
+    if name in ("analyzed", "scenes"):
+        return True
+    return name == "selected" and "analyzed" in siblings
+
+
+def _scan(folder, exts):
+    """(files, subfolders) directly in ``folder``; files as (name, ext)."""
+    files, dirs = [], []
+    try:
+        with os.scandir(folder) as it:
+            for entry in it:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        dirs.append(entry.name)
+                        continue
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                ext = os.path.splitext(entry.name)[1].lower()
+                if ext in exts:
+                    files.append((entry.name, ext))
+    except OSError:
+        pass
+    files.sort(key=lambda f: f[0].casefold())
+    dirs.sort(key=str.casefold)
+    return files, dirs
+
+
+def _walk(root, recursive, exts):
+    """Yield (folder, relative, files) depth-first, top level first."""
+    stack = [(root, "")]
+    while stack:
+        folder, rel = stack.pop()
+        files, dirs = _scan(folder, exts)
+        yield folder, rel, files
+        if recursive:
+            names = set(dirs)
+            for d in reversed(dirs):
+                if not skip_folder(d, names):
+                    stack.append((os.path.join(folder, d), rel + "/" + d if rel else d))
+
+
+def list_media(root, recursive=False, media="photos"):
+    """Every photo (and video with ``media="all"``) at, or with ``recursive`` below, ``root``."""
+    exts = PHOTO_EXTENSIONS | (VIDEO_EXTENSIONS if media == "all" else set())
+    out = []
+    for folder, rel, files in _walk(root, recursive, exts):
+        for name, ext in files:
+            item = {"name": name, "path": os.path.normpath(os.path.join(folder, name)),
+                    "ext": ext, "folder": rel}
+            if ext in VIDEO_EXTENSIONS:
+                item["video"] = True
+            out.append(item)
+    return out
+
+
+def photo_folders(root):
+    """Every folder at or below ``root`` that directly holds photos."""
+    return [{"path": os.path.normpath(folder), "relative": rel, "photos": len(files)}
+            for folder, rel, files in _walk(root, True, PHOTO_EXTENSIONS) if files]
+
+
+class ListingCache:
+    """Page 1 takes a fresh listing; later pages of the same listing reuse it,
+    so paging through a big tree is quick and pages never shift under you."""
+
+    def __init__(self, size=8, max_age=600):
+        self._entries = collections.OrderedDict()
+        self._lock = threading.Lock()
+        self._size, self._max_age = size, max_age
+
+    def get(self, key, page, build):
+        with self._lock:
+            hit = self._entries.get(key)
+            if page > 1 and hit and time.time() - hit[0] < self._max_age:
+                self._entries.move_to_end(key)
+                return hit[1]
+        items = build()
+        with self._lock:
+            self._entries[key] = (time.time(), items)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._size:
+                self._entries.popitem(last=False)
+        return items
+
+
+# ---------------------------------------------------------------------------
+# Catalog access (read-only)
+# ---------------------------------------------------------------------------
+
+def catalog_path(library):
+    return os.path.join(library, ".photoshell", "catalog.db")
+
+
+def _connect(library):
+    db = catalog_path(library)
+    if not os.path.isfile(db):
+        return None
+    return sqlite3.connect(Path(db).as_uri() + "?mode=ro", uri=True, timeout=2)
+
+
+def catalog_rows(library, paths=None, prefix=None):
+    """Catalog rows by file path: for ``paths``, or for every row under ``prefix``.
+    ``None`` when the catalog is missing or can't be read."""
+    try:
+        conn = _connect(library)
+    except sqlite3.Error:
+        return None
+    if conn is None:
+        return None
+    cols = "file_path, gps_latitude, caption, keywords, headline, date_time_original, model"
+    rows = {}
+    try:
+        conn.row_factory = sqlite3.Row
+        if paths is not None:
+            paths = list(paths)
+            for i in range(0, len(paths), 500):
+                chunk = paths[i:i + 500]
+                q = "SELECT %s FROM photos WHERE file_path IN (%s)" % (cols, ",".join("?" * len(chunk)))
+                rows.update((r["file_path"], dict(r)) for r in conn.execute(q, chunk))
+        else:
+            p = prefix.rstrip("/") + "/"
+            q = "SELECT %s FROM photos WHERE substr(file_path, 1, ?) = ?" % cols
+            rows.update((r["file_path"], dict(r)) for r in conn.execute(q, (len(p), p)))
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return rows
+
+
+def _keyword_count(value):
+    if value is None or value == "":
+        return 0
+    if isinstance(value, list):
+        return len([v for v in value if str(v).strip()])
+    return len([k for k in str(value).split(",") if k.strip()])
+
+
+def _present(value):
+    return value is not None and str(value).strip() != ""
+
+
+# ---------------------------------------------------------------------------
+# Badges and summaries
+# ---------------------------------------------------------------------------
+
+_BADGE_TAGS = ["-fast2", "-n", "-GPSLatitude", "-IPTC:Caption-Abstract", "-IPTC:Keywords"]
+_SUMMARY_TAGS = _BADGE_TAGS + ["-IPTC:Headline", "-DateTimeOriginal", "-Model"]
+
+
+def _read_tags(paths, tags):
+    """exiftool records by path; names with a line break can't go through the service."""
+    out = {}
+    usable = [p for p in paths if "\n" not in p and "\r" not in p]
+    for i in range(0, len(usable), _BATCH):
+        for rec in get_service().json(usable[i:i + _BATCH], tags, timeout=120):
+            out[rec.get("SourceFile", "")] = rec
+    return out
+
+
+def _exif_facts(rec):
+    return {"gps": "GPSLatitude" in rec, "caption": _present(rec.get("Caption-Abstract")),
+            "keywords": _keyword_count(rec.get("Keywords")), "headline": _present(rec.get("Headline")),
+            "date": rec.get("DateTimeOriginal"), "model": rec.get("Model")}
+
+
+def _row_facts(row):
+    return {"gps": row.get("gps_latitude") is not None, "caption": _present(row.get("caption")),
+            "keywords": _keyword_count(row.get("keywords")), "headline": _present(row.get("headline")),
+            "date": row.get("date_time_original"), "model": row.get("model")}
+
+
+def add_badges(items, library=None):
+    """Give each item ``badges``; from the catalog where it has the file, exiftool otherwise.
+    Raises ExifToolError when exiftool fails."""
+    facts = {}
+    if library:
+        for path, row in (catalog_rows(library, paths=[i["path"] for i in items]) or {}).items():
+            facts[path] = _row_facts(row)
+    rest = [i["path"] for i in items if i["path"] not in facts and not i.get("video")]
+    for path, rec in _read_tags(rest, _BADGE_TAGS).items():
+        facts[path] = _exif_facts(rec)
+    for item in items:
+        f = facts.get(item["path"], {})
+        item["badges"] = {"gps": bool(f.get("gps")), "caption": bool(f.get("caption")),
+                          "keywords": f.get("keywords", 0), "raw": item["ext"] in RAW_EXTENSIONS,
+                          "video": bool(item.get("video"))}
+    return items
+
+
+def _day(value):
+    m = _DATE.match(str(value or ""))
+    if not m or m.group(1) == "0000":
+        return None
+    return "%s-%s-%s" % m.groups()
+
+
+def summarize(items, library=None, folder=None):
+    """Counts for a folder's photos: from the catalog when ``library`` is given
+    (for the files it has indexed), otherwise by reading every file."""
+    paths = [i["path"] for i in items if not i.get("video")]
+    rows = catalog_rows(library, prefix=folder) if library and folder else None
+    if rows is not None:
+        facts = [_row_facts(rows[p]) for p in paths if p in rows]
+        source = "catalog"
+    else:
+        recs = _read_tags(paths, _SUMMARY_TAGS)
+        facts = [_exif_facts(recs[p]) for p in paths if p in recs]
+        source = "scan"
+    days = [d for d in (_day(f["date"]) for f in facts) if d]
+    cameras = collections.Counter(str(f["model"]).strip() for f in facts if _present(f["model"]))
+    out = {
+        "total": len(paths),
+        "gps": sum(1 for f in facts if f["gps"]),
+        "caption": sum(1 for f in facts if f["caption"]),
+        "keywords": sum(1 for f in facts if f["keywords"]),
+        "headline": sum(1 for f in facts if f["headline"]),
+        "date_min": min(days) if days else None,
+        "date_max": max(days) if days else None,
+        "cameras": dict(cameras.most_common()),
+        "source": source,
+    }
+    if source == "catalog":
+        out["indexed"] = len(facts)
+    return out
+
+
+__all__ = ["ExifToolError", "ListingCache", "add_badges", "catalog_path", "catalog_rows",
+           "list_media", "photo_folders", "skip_folder", "summarize"]
