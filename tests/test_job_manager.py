@@ -154,3 +154,36 @@ def test_lock_scopes_are_independent(tmp_path):
     jm.create("pipeline", ["S"], folder=d["lib"], lock="exclusive")          # different scope: fine
     with pytest.raises(FolderBusy):
         jm.create("catalog", ["C"], folder=d["lib/.photoshell"], lock="exclusive", lock_scope="catalog")
+
+
+def test_lock_case_insensitive_mount(tmp_path, monkeypatch):
+    import jobs
+    upper = tmp_path / "Shoots" / "Beach"
+    lower = tmp_path / "shoots" / "beach"
+    upper.mkdir(parents=True)
+    lower.mkdir(parents=True)                      # a case-sensitive disk: two folders
+    jm = JobManager()
+    jm.create("pipeline", ["A"], folder=str(upper), lock="exclusive")
+    jm.create("pipeline", ["B"], folder=str(lower), lock="exclusive")      # no conflict here
+    # the same paths on a disk that ignores case (simulated probe): one folder, two spellings
+    monkeypatch.setattr(jobs, "_probe_case_insensitive", lambda path: True)
+    jobs._CASE_CACHE.clear()
+    jm2 = JobManager()
+    jm2.create("pipeline", ["A"], folder=str(upper), lock="exclusive")
+    with pytest.raises(FolderBusy):
+        jm2.create("pipeline", ["B"], folder=str(lower), lock="exclusive")
+    with pytest.raises(FolderBusy):
+        jm2.create("pipeline", ["C"], folder=str(tmp_path / "SHOOTS"), lock="exclusive")   # a parent, any case
+    jobs._CASE_CACHE.clear()
+
+
+def test_case_probe_is_cached_per_mount(tmp_path, monkeypatch):
+    import jobs
+    calls = []
+    monkeypatch.setattr(jobs, "_probe_case_insensitive", lambda path: calls.append(path) or False)
+    jobs._CASE_CACHE.clear()
+    for name in ("Aa", "Bb", "Cc"):
+        (tmp_path / name).mkdir()
+        jobs._norm(str(tmp_path / name))
+    assert len(calls) == 1
+    jobs._CASE_CACHE.clear()

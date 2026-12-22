@@ -16,6 +16,8 @@ than KEEP_RECENT_DAYS are never pruned for count. Sync's kept exports go
 after KEPT_FILES_DAYS.
 """
 
+import collections
+import copy
 import json
 import math
 import os
@@ -23,6 +25,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 
 RUNS_SUBDIR = os.path.join(".photoshell", "runs")
@@ -198,17 +201,47 @@ def read_log_tail(run, max_lines=2000):
     return lines[-max_lines:]
 
 
+# runs root -> (signature, parsed runs): polling an unchanged folder reads no run.json
+_LIST_CACHE = collections.OrderedDict()
+_LIST_CACHE_LOCK = threading.Lock()
+_LIST_CACHE_SIZE = 256
+
+
+def _signature(root, names):
+    """Each record's identity: run.json is replaced on every save (a new inode)."""
+    sig = []
+    for name in sorted(names):
+        try:
+            st = os.stat(os.path.join(root, name, "run.json"))
+        except OSError:
+            sig.append((name, None))
+            continue
+        sig.append((name, st.st_ino, st.st_mtime_ns, st.st_size))
+    return tuple(sig)
+
+
 def _folder_runs(folder):
     root = runs_root(folder)
     try:
         names = os.listdir(root)
     except OSError:
         return []
+    sig = _signature(root, names)
+    with _LIST_CACHE_LOCK:
+        hit = _LIST_CACHE.get((root, folder))
+        if hit is not None and hit[0] == sig:
+            _LIST_CACHE.move_to_end((root, folder))
+            return copy.deepcopy(hit[1])
     out = []
     for name in names:
         run = load_run(folder, name)
         if run is not None:
             out.append(run)
+    with _LIST_CACHE_LOCK:
+        _LIST_CACHE[(root, folder)] = (sig, copy.deepcopy(out))
+        _LIST_CACHE.move_to_end((root, folder))
+        while len(_LIST_CACHE) > _LIST_CACHE_SIZE:
+            _LIST_CACHE.popitem(last=False)
     return out
 
 

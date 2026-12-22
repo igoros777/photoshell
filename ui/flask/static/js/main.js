@@ -12,10 +12,10 @@ import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
 import { initBuilder, restoreOrder } from "./modules/builder.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
-import { foldEdits } from "./modules/runlist.js";
+import { busyFolder, foldEdits } from "./modules/runlist.js";
 
 // app.js (a classic script) renders the Runs tab with this
-window.PS_RUNLIST = { foldEdits };
+window.PS_RUNLIST = { foldEdits, busyFolder };
 window.PS_BUILDER = { restoreOrder };       // app.js applies presets with it
 
 export const STORE_DEFAULTS = {

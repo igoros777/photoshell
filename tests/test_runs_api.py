@@ -211,3 +211,26 @@ def test_delete_run(client, tmp_path):
     assert r.status_code == 200
     assert _runs(client, photos) == []
     assert client.delete("/api/runs/%s" % run_id, query_string={"dir": str(photos)}).status_code == 404
+
+
+def test_runs_listing_cached_until_a_record_changes(client, tmp_path, monkeypatch):
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    made = [runs.create_run(str(photos), "run", ["S%d" % i], []) for i in range(3)]
+    for run in made:
+        run["status"] = "done"
+        runs.save_run(run)
+    reads = []
+    real_load = runs.load_run
+    monkeypatch.setattr(runs, "load_run", lambda folder, run_id: reads.append(run_id) or real_load(folder, run_id))
+    assert len(_runs(client, photos)) == 3
+    first = len(reads)
+    assert first >= 3
+    assert len(_runs(client, photos)) == 3
+    assert len(reads) == first                       # unchanged: no run.json read again
+    made[1]["status"] = "cancelled"
+    runs.save_run(made[1])
+    listed = {r["id"]: r for r in _runs(client, photos)}
+    assert listed[made[1]["id"]]["status"] == "cancelled" and len(reads) > first
+    listed[made[0]["id"]]["status"] = "mutated by a caller"
+    assert {r["id"]: r for r in _runs(client, photos)}[made[0]["id"]]["status"] == "done"   # copies

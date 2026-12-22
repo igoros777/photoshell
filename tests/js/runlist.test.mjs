@@ -35,3 +35,14 @@ test("label counts one photo; an empty list stays empty", () => {
   assert.equal(foldEdits([edit("a", 1), edit("b", 0)])[0].label, "Edits \u00b7 1 photo");
   assert.deepEqual(foldEdits([]), []);
 });
+
+import { busyFolder } from "../../ui/flask/static/js/modules/runlist.js";
+
+test("busyFolder: Show goes to the folder whose run is busy", () => {
+  assert.equal(busyFolder({ kind: "pipeline", folder: "/p/shoot" }, "/p/shoot/day1"), "/p/shoot");
+  assert.equal(busyFolder({ kind: "undo", folder: "/p/shoot/" }, "/p/other"), "/p/shoot");
+  assert.equal(busyFolder({ kind: "pipeline", folder: "/p/shoot" }, "/p/shoot"), null);       // already there
+  assert.equal(busyFolder({ kind: "catalog", folder: "/p/.photoshell/catalog.db" }, "/p"), null);
+  assert.equal(busyFolder(null, "/p"), null);
+  assert.equal(busyFolder({ kind: "pipeline" }, "/p"), null);
+});

@@ -32,3 +32,12 @@ export function foldEdits(runs) {
   flush();
   return out;
 }
+
+// Where the busy toast's "Show" goes: the folder whose run holds the lock
+// (it may be a parent of the open one); null to stay (already there, or the
+// lock is a catalog's, not a folder's).
+export function busyFolder(busy, current) {
+  if (!busy || !busy.folder || busy.kind === "catalog" || busy.kind === "picks") return null;
+  const folder = String(busy.folder).replace(/\/+$/, "") || "/";
+  return folder === current ? null : folder;
+}

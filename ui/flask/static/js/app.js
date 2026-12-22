@@ -1560,6 +1560,9 @@ document.addEventListener("DOMContentLoaded", function() {
             onClick: function() {
                 highlightJobId = body.busy && body.busy.job_id;
                 lastRunsJson = "";
+                // the busy run may belong to a parent folder: go there to list it
+                var target = window.PS_RUNLIST ? window.PS_RUNLIST.busyFolder(body.busy, lastResolvedPath) : null;
+                if (target) openFolder(target);
                 setRunsOpen(true);
                 runsPanel.scrollIntoView({behavior: "smooth", block: "center"});
             },

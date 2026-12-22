@@ -30,8 +30,47 @@ class FolderBusy(Exception):
         self.started_at = started_at
 
 
+# mount point -> whether its filesystem ignores letter case
+_CASE_CACHE = {}
+
+
+def _mount_point(path):
+    while not os.path.ismount(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return path
+
+
+def _probe_case_insensitive(path):
+    """Whether ``path`` with the case of its letters (below its mount point)
+    swapped is the same file; None when that can't be told."""
+    mount = _mount_point(path)
+    rest = path[len(mount):]
+    if rest.swapcase() == rest:
+        return None                              # no letters to swap
+    try:
+        return os.path.samefile(path, mount + rest.swapcase())
+    except OSError:
+        return False if os.path.exists(path) else None
+
+
+def _case_insensitive(path):
+    mount = _mount_point(path)
+    if mount not in _CASE_CACHE:
+        found = _probe_case_insensitive(path)
+        if found is None:
+            return False                         # undecided: ask again next time
+        _CASE_CACHE[mount] = found
+    return _CASE_CACHE[mount]
+
+
 def _norm(folder):
-    return os.path.realpath(folder).rstrip(os.sep) or os.sep
+    """A folder's lock key: its real path, case-folded on disks that ignore letter case
+    (one folder typed as Photos and photos is one folder there)."""
+    path = os.path.realpath(folder).rstrip(os.sep) or os.sep
+    return path.casefold() if _case_insensitive(path) else path
 
 
 def _overlaps(a, b):
