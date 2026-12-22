@@ -130,3 +130,28 @@ def test_create_run_unwritable_raises(tmp_path):
     (tmp_path / ".photoshell").write_text("not a folder")
     with pytest.raises(RunsNotWritable):
         runs.create_run(str(tmp_path), "run", ["A"], [])
+
+
+def test_list_runs_never_marks_a_run_that_just_finished_as_interrupted(tmp_path):
+    # The run's thread writes its final status and then releases its job. A
+    # listing that read "running" just before must not, on finding no live
+    # job, save "interrupted" over the status that was just written.
+    folder = str(tmp_path)
+    run = runs.create_run(folder, "run", ["S"], [])
+
+    def finishes_meanwhile(run_id):
+        done = runs.load_run(folder, run_id)
+        done["status"] = "cancelled"
+        runs.save_run(done)
+        return False                      # ... and its job is gone by the time we ask
+
+    listed = runs.list_runs(folder, is_live=finishes_meanwhile)
+    assert listed[0]["status"] == "cancelled"
+    assert runs.load_run(folder, run["id"])["status"] == "cancelled"
+
+
+def test_list_runs_marks_an_orphaned_run_interrupted(tmp_path):
+    folder = str(tmp_path)
+    run = runs.create_run(folder, "run", ["S"], [])
+    assert runs.list_runs(folder, is_live=lambda rid: False)[0]["status"] == "interrupted"
+    assert runs.load_run(folder, run["id"])["status"] == "interrupted"

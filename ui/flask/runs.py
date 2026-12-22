@@ -193,11 +193,16 @@ def list_runs(photo_dir, subfolders=(), is_live=lambda run_id: False):
     for folder in [photo_dir] + [f for f in subfolders if f != photo_dir]:
         for run in _folder_runs(folder):
             if run.get("status") == "running" and not is_live(run["id"]):
-                run["status"] = "interrupted"
-                try:
-                    save_run(run)
-                except OSError:
-                    pass
+                # A run's thread saves its final status before its job ends, so
+                # once no live job owns it the record on disk is final: read it
+                # again (the copy above may predate a run that just finished).
+                run = load_run(folder, run["id"]) or run
+                if run.get("status") == "running":
+                    run["status"] = "interrupted"
+                    try:
+                        save_run(run)
+                    except OSError:
+                        pass
             run["folder"] = folder
             found.append(run)
     found.sort(key=lambda r: (r.get("created_at") or 0, r["id"]), reverse=True)
