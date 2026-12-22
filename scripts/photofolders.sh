@@ -53,6 +53,7 @@ EOF
 split_semicolon_list() {
   local list="$1"
   local -n out_ref="$2"
+  # shellcheck disable=SC2034  # nameref: fills the caller's array
   IFS=';' read -r -a out_ref <<< "${list}"
 }
 

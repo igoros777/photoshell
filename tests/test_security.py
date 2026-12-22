@@ -92,3 +92,10 @@ def test_category_id_rejects_trailing_newline(client, tmp_path):
     r = _save_config(client, cfg, [{"id": "drone\n", "path": "p", "equipment": "", "subfolders": ""}])
     assert r.status_code == 400
     assert not cfg.exists()
+
+
+def test_config_writer_emits_shellcheck_directive(client, tmp_path):
+    cfg = tmp_path / ".photoshell" / "pf.config.sh"
+    r = _save_config(client, cfg, [{"id": "cam", "path": "Camera", "equipment": "", "subfolders": ""}])
+    assert r.status_code == 200
+    assert cfg.read_text().splitlines()[0].startswith("# shellcheck shell=bash")

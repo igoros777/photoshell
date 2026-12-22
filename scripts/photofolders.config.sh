@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034  # sourced config: photofolders.sh reads these
 # PhotoShell folder template configuration (Bash)
 # ---------------------------------------------------------------------------
 # List delimiter is semicolon (;)

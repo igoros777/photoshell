@@ -2545,6 +2545,7 @@ _CATEGORY_ID_RE = re.compile(r"^[A-Za-z0-9_]+$")
 def _write_photofolders_config(config_path, data):
     """Write structured JSON back to a photofolders.config.sh file."""
     lines = [
+        "# shellcheck shell=bash disable=SC2034  # sourced config: photofolders.sh reads these",
         "# PhotoShell folder template configuration (Bash)",
         "# ---------------------------------------------------------------------------",
         "# List delimiter is semicolon (;)",

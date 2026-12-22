@@ -106,7 +106,7 @@ convert_function() {
   fi
 
   dt="$(exiftool -duration "${1}" | grep -oE "([0-9]{1,}:){1,}?([0-9]{1,}){1,}([0-9]{1,}\.[0-9]{1,})?")"
-  if [ $(echo ${dt} | grep -c :) -eq 0 ]; then dt="00:00:${dt}"; fi
+  if [ "$(echo "${dt}" | grep -c :)" -eq 0 ]; then dt="00:00:${dt}"; fi
 
   duration="$(date -d "1970-01-01 ${dt}Z" +%s)s"
   if [ -z "${duration}" ]; then duration=0s; fi

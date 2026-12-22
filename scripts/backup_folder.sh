@@ -117,7 +117,7 @@ cleanup_on_signal() {
     if [[ -n "${ARCHIVE_BASE:-}" && -d "${DEST:-}" ]]; then
         # Multi-part mode: parts live in ${DEST}/${ARCHIVE_BASE}/ — nuke the
         # whole subdirectory.
-        [[ -d "${DEST}/${ARCHIVE_BASE}" ]] && rm -rf "${DEST}/${ARCHIVE_BASE}"
+        [[ -d "${DEST}/${ARCHIVE_BASE}" ]] && rm -rf "${DEST:?}/${ARCHIVE_BASE:?}"
         # Single-file mode leftover.
         rm -f "${DEST}/${ARCHIVE_BASE}.${ARCHIVE_EXT:-tar}" 2>/dev/null || true
     fi

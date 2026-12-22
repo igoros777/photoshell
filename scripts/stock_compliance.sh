@@ -15,7 +15,6 @@
 set -euo pipefail
 source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
-SCRIPT_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_RULES="${SCRIPT_DIR}/stock_compliance.json"
 
@@ -27,7 +26,6 @@ DRY_RUN=0
 OUTPUT_FORMAT="text"
 FILE_TYPES="jpg,jpeg"
 
-DEFAULT_TYPES="jpg,jpeg,png,tif,tiff"
 
 usage() {
   cat <<'EOF'
@@ -112,7 +110,8 @@ find_photos() {
     return 0
   fi
   local IFS=','
-  local -a exts=(${FILE_TYPES})
+  local -a exts=()
+  read -r -a exts <<< "${FILE_TYPES}"
   local -a find_args=("${INPUT_DIR}")
 
   if [[ ${RECURSIVE} -ne 1 ]]; then
@@ -135,9 +134,9 @@ find_photos() {
 # Main validation — delegated to Python for JSON parsing + structured output
 # ---------------------------------------------------------------------------
 validate_files() {
-  local file_list
+  # Global (not local) so the EXIT trap still sees it after this function
   file_list="$(mktemp)"
-  trap "rm -f '${file_list}'" EXIT
+  trap 'rm -f "${file_list}"' EXIT
 
   find_photos > "${file_list}"
 

@@ -96,7 +96,7 @@ extract_metadata() {
   local file="${input_file}"
   local make model lens iso aperture shutter focal wb meter flash exp_comp
   local width height resolution file_size color_space orientation dt
-  local gps_lat gps_lon gps_alt gps location_out
+  local location_out
   local dt_human
 
   human_time() {
@@ -280,19 +280,6 @@ extract_metadata() {
   [ -z "${dt}" ] && dt="N/A"
   dt_human="$(human_time "${dt}")"
 
-  gps_lat="$(_clean "${_t_gpslat}")"
-  gps_lon="$(_clean "${_t_gpslon}")"
-  gps_alt="$(_clean "${_t_gpsalt}")"
-  if [ -n "${gps_alt}" ]; then
-    gps_alt="${gps_alt} m"
-  else
-    gps_alt="N/A"
-  fi
-  if [ -n "${gps_lat}" ] && [ -n "${gps_lon}" ]; then
-    gps="${gps_lat}, ${gps_lon}, ${gps_alt}"
-  else
-    gps="N/A"
-  fi
   convert_function 
   location_out="${location:-Unknown Location}"
 

@@ -27,3 +27,24 @@ def test_gitignore_covers_runtime_state():
     ignore = (REPO / ".gitignore").read_text()
     for entry in ("__pycache__/", ".gstack/", ".photoshell/authors/", ".photoshell/presets/"):
         assert entry in ignore
+
+
+def test_shellcheck_clean():
+    if shutil.which("shellcheck") is None:
+        pytest.skip("shellcheck not installed")
+    scripts = sorted(str(p) for p in (REPO / "scripts").glob("*.sh")) + \
+        sorted(str(p) for p in (REPO / "scripts" / "lib").glob("*.sh"))
+    proc = subprocess.run(["shellcheck", "-S", "warning"] + scripts, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout[:3000]
+
+
+def test_ci_workflow_runs_tests_and_shellcheck():
+    workflow = REPO / ".github" / "workflows" / "tests.yml"
+    text = workflow.read_text()
+    assert "pytest" in text and "shellcheck -S warning" in text
+    try:
+        import yaml
+    except ImportError:
+        return
+    data = yaml.safe_load(text)
+    assert "jobs" in data

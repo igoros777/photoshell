@@ -257,7 +257,7 @@ log ""
 
 # Discover files
 tmpfile="$(mktemp)"
-trap "rm -f '${tmpfile}'" EXIT
+trap 'rm -f "${tmpfile}"' EXIT
 ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
 total="${PS_FOUND}"
 log "Files found: ${total}"

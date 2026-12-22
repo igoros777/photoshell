@@ -448,6 +448,7 @@ fi
 
 declare -a SELECTED_FIELDS=()
 declare -a SELECTED_EXTS=()
+# shellcheck disable=SC2034  # filled by split_csv through a nameref
 declare -a CSV_TOKENS=()
 
 fields_key="$(lower "$FIELDS_SPEC")"

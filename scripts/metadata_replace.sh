@@ -88,8 +88,6 @@ log() {
 
 process_file() {
   local file="$1"
-  local fname
-  fname="$(basename "${file}")"
 
   # Use python3 for reliable JSON parsing and regex handling
   python3 -c "
@@ -306,7 +304,7 @@ log ""
 
 # Discover files
 tmpfile="$(mktemp)"
-trap "rm -f '${tmpfile}'" EXIT
+trap 'rm -f "${tmpfile}"' EXIT
 ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
 total="${PS_FOUND}"
 log "Files scanned: ${total}"
