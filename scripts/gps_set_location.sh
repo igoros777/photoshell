@@ -174,8 +174,22 @@ write_gps() {
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log "  [plan] Would set GPS: ${lat}, ${lng} (${lat_ref}, ${lng_ref})"
-    ps_plan_args "${file}" "-GPSLatitude=${abs_lat}" "-GPSLongitude=${abs_lng}" \
-      "-GPSLatitudeRef=${lat_ref}" "-GPSLongitudeRef=${lng_ref}"
+    # Try the EXIF write on a throwaway copy: where it fails (multi-segment
+    # EXIF), the real run writes XMP instead, so the plan says so too
+    local trial
+    trial="$(mktemp -u "${TMPDIR:-/tmp}/ps-gps-trial-XXXXXX").${file##*.}"
+    if exiftool -q -q -n -o "${trial}" \
+      "-GPSLatitude=${abs_lat}" "-GPSLongitude=${abs_lng}" \
+      "-GPSLatitudeRef=${lat_ref}" "-GPSLongitudeRef=${lng_ref}" \
+      "${file}" >/dev/null 2>&1; then
+      rm -f -- "${trial}"
+      ps_plan_args "${file}" "-GPSLatitude=${abs_lat}" "-GPSLongitude=${abs_lng}" \
+        "-GPSLatitudeRef=${lat_ref}" "-GPSLongitudeRef=${lng_ref}"
+    else
+      rm -f -- "${trial}"
+      log "  [plan] EXIF can't be written here: XMP GPS instead"
+      ps_plan_args "${file}" "-XMP:GPSLatitude=${lat}" "-XMP:GPSLongitude=${lng}"
+    fi
     return 0
   fi
 
