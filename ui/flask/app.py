@@ -17,6 +17,7 @@ import socket
 import stat
 import string
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -511,10 +512,19 @@ def _run_project_pipeline(job_id, data, folders, project_run=None, files_by_fold
                 job["folders"][fi]["status"] = "skipped"
             continue
 
+        folder_files = None
+        if files_by_folder is not None:
+            folder_files = files_by_folder.get(os.path.realpath(folder))
+            if not folder_files:
+                job_manager.append(job_id, "\n*** No ticked photos in %s ***\n" % folder_name)
+                with job_manager.edit(job_id) as job:
+                    job["folders"][fi]["status"] = "skipped"
+                continue
         recorder = None
         if project_run is not None:
-            folder_files = (files_by_folder or {}).get(folder)
             recorder = _child_recorder(job_id, project_run, folder, steps, folder_files)
+        if folder_files is not None:
+            steps = _with_file_list(steps, _write_file_list(folder_files, recorder.run if recorder else None))
         outcome, failed_at = _run_recorded(job_id, steps, folder, recorder, folder_name)
         if project_run is not None:
             job_manager.update(job_id, log_sink=_run_log_sink(project_run))
@@ -3371,6 +3381,53 @@ def api_advisory():
     return jsonify(advisories)
 
 
+def _parse_ticked_files(data, folders):
+    """``data["files"]`` as {realpath(folder): [canonical file, ...]} or None; ValueError if invalid.
+
+    Each key must be one of ``folders`` (the run's photo folder, or a project's
+    subfolders) and each file must lie inside its folder.
+    """
+    raw = data.get("files")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("files must map folders to lists of photos")
+    allowed = {os.path.realpath(f): f for f in folders}
+    out = {}
+    for folder, paths in raw.items():
+        real_folder = os.path.realpath(_normalize_browser_path(str(folder)))
+        if real_folder not in allowed or not isinstance(paths, list):
+            raise ValueError("files lists a folder that is not part of this run: %s" % folder)
+        checked = []
+        for path in paths:
+            if not isinstance(path, str) or "\n" in path or "\r" in path or not path:
+                raise ValueError("invalid file name in files")
+            canonical = run_recorder.canonical(_normalize_browser_path(path))
+            if not canonical.startswith(real_folder + os.sep):
+                raise ValueError("file is outside its folder: %s" % path)
+            checked.append(canonical)
+        out[real_folder] = checked
+    return out
+
+
+def _write_file_list(files, run=None):
+    """Write a --files-from list (into the run's folder when there is a record)."""
+    if run is not None:
+        path = os.path.join(runs.run_dir(run), "files.txt")
+    else:
+        fd, path = tempfile.mkstemp(prefix="photoshell-files-", suffix=".txt")
+        os.close(fd)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write("".join(f + "\n" for f in files))
+    return path
+
+
+def _with_file_list(steps, list_path):
+    """Steps that take a file list get ``--files-from list_path``; the others run as built."""
+    return [dict(s, cmd=s["cmd"] + ["--files-from", list_path]) if s.get("takes_files") else s
+            for s in steps]
+
+
 @app.route("/api/run", methods=["POST"])
 def api_run():
     logger.info("POST /api/run")
@@ -3422,6 +3479,12 @@ def api_run():
 
         folder_info = [{"path": fp, "name": os.path.basename(fp), "status": "pending"}
                        for fp in valid_folders]
+        try:
+            files_by_folder = _parse_ticked_files(data, valid_folders)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if files_by_folder is not None and not any(files_by_folder.values()):
+            return jsonify({"error": "No photos are ticked"}), 400
         writes = any(s.get("writes") for s in steps)
         if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
             return _needs_confirm_response()
@@ -3446,7 +3509,8 @@ def api_run():
         job_manager.append(job_id, "Project mode: %d folders, %d steps each\n" % (len(valid_folders), len(steps)))
         logger.info("Project job %s: %d folders, %d steps", job_id, len(valid_folders), len(steps))
 
-        job_manager.start_thread(job_id, _run_project_pipeline, job_id, data, valid_folders, project_run)
+        job_manager.start_thread(job_id, _run_project_pipeline, job_id, data, valid_folders, project_run,
+                                 files_by_folder)
 
         return jsonify({
             "job_id": job_id,
@@ -3456,6 +3520,13 @@ def api_run():
         })
 
     # Single-folder mode
+    try:
+        files_by_folder = _parse_ticked_files(data, [photo_dir] if photo_dir else [])
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    ticked = (files_by_folder or {}).get(os.path.realpath(photo_dir)) if files_by_folder is not None else None
+    if files_by_folder is not None and not ticked:
+        return jsonify({"error": "No photos are ticked"}), 400
     writes = any(s.get("writes") for s in steps)
     if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
         return _needs_confirm_response()
@@ -3466,6 +3537,7 @@ def api_run():
     except FolderBusy as busy:
         return _busy_response(busy)
     recorder = None
+    run = None
     if photo_dir:
         try:
             run = runs.create_run(photo_dir, "run", [s["label"] for s in steps], [s["cmd"] for s in steps])
@@ -3475,7 +3547,10 @@ def api_run():
             runs.prune_runs(photo_dir)
             job_manager.update(job_id, log_sink=_run_log_sink(run))
             job_manager.append(job_id, "Run %s\n" % run["id"])
-            recorder = _new_recorder(job_id, run, photo_dir, steps)
+            recorder = _new_recorder(job_id, run, photo_dir, steps, ticked)
+    if ticked is not None:
+        steps = _with_file_list(steps, _write_file_list(ticked, run))
+        job_manager.append(job_id, "Only the %d ticked photo(s)\n" % len(ticked))
     job_manager.append(job_id, "Photo directory: %s\nSteps: %d\n" % (photo_dir, len(steps)))
     logger.info("Job %s created with %d steps for %s", job_id, len(steps), photo_dir)
 
@@ -3562,6 +3637,164 @@ def api_cancel(job_id):
             pass
 
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------------
+# Preview: the pipeline as a dry run, as a table of planned changes
+# ---------------------------------------------------------------------------
+
+def _tag_matches(key, tag):
+    """Does exiftool's ``-G0:1`` key (e.g. EXIF:IFD0:Artist) name the plan's TAG (Artist, EXIF:Artist)?"""
+    parts = key.split(":")
+    name, groups = parts[-1], parts[:-1]
+    if ":" in tag:
+        group, tag_name = tag.rsplit(":", 1)
+        return tag_name == name and group in groups
+    return tag == name
+
+
+def _same_value(a, b):
+    if isinstance(a, list) or isinstance(b, list):
+        as_list = lambda v: [str(x) for x in (v if isinstance(v, list) else [v])]  # noqa: E731
+        return as_list(a) == as_list(b)
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+
+
+def _preview_rows(folder, step_label, plans, renames):
+    """Plan lines + renames -> table rows with current values; no-op rows dropped."""
+    merged = {}
+    for plan in plans:
+        path = run_recorder.canonical(plan["file"])
+        key = (path, plan["tag"])
+        if key in merged and not plan.get("ai") and not plan.get("note"):
+            prev = merged[key]["new"]
+            merged[key]["new"] = (prev if isinstance(prev, list) else [prev]) + [plan.get("new")]
+            continue
+        merged[key] = {"folder": folder, "step": step_label, "file": path, "tag": plan["tag"],
+                       "now": None, "new": plan.get("new"), "ai": bool(plan.get("ai")),
+                       "note": plan.get("note"), "rename_to": None}
+    rows = list(merged.values())
+    tags = sorted({r["tag"] for r in rows if r["tag"] != "*"})
+    files = sorted({r["file"] for r in rows if r["tag"] != "*"})
+    current = {}
+    for start in range(0, len(files), 200):
+        chunk = files[start:start + 200]
+        try:
+            records = get_service().json(chunk, ["-G0:1", "-n"] + ["-" + t for t in tags], timeout=120)
+        except ExifToolError:
+            records = []
+        for rec in records:
+            current[run_recorder.canonical(rec.get("SourceFile", ""))] = rec
+    kept = []
+    for row in rows:
+        if row["tag"] != "*":
+            rec = current.get(row["file"], {})
+            for key, value in rec.items():
+                if key != "SourceFile" and _tag_matches(key, row["tag"]):
+                    row["now"] = value
+                    break
+            if not row["ai"] and not row["note"]:
+                if row["now"] is None and row["new"] is None:
+                    continue                    # deleting something that isn't there
+                if row["now"] is not None and row["new"] is not None and _same_value(row["now"], row["new"]):
+                    continue                    # writing the value it already has
+        kept.append(row)
+    for frm, to in renames:
+        kept.append({"folder": folder, "step": step_label, "file": run_recorder.canonical(frm),
+                     "tag": "FileName", "now": os.path.basename(frm), "new": os.path.basename(to),
+                     "ai": False, "note": None, "rename_to": run_recorder.canonical(to)})
+    return kept
+
+
+def _preview_folder(job_id, folder, data, sections, rows):
+    folder_data = dict(data)
+    folder_data["photo_dir"] = folder
+    for i, step in enumerate(build_pipeline(folder_data)):
+        if _cancel_requested(job_id):
+            return
+        section = {"folder": folder, "step": step["label"], "note": None, "rows_total": 0}
+        if step["key"] == "enable_metadata_consistency" and "--fix" in step["cmd"]:
+            section["note"] = "not previewed: needs the model"
+        elif not step["writes"]:
+            section["note"] = "doesn't change photos"
+        else:
+            plans, renames = [], []
+            job_manager.update(job_id, on_plan=lambda _i, plan: plans.append(plan),
+                               on_rename=lambda frm, to: renames.append((frm, to)))
+            cmd = step["cmd"][:2] + ["-n"] + step["cmd"][2:]
+            rc = _run_step(job_id, i, cmd, folder)
+            step_rows = _preview_rows(folder, step["label"], plans, renames)
+            section["rows_total"] = len(step_rows)
+            if rc not in (0, PARTIAL_FAILURE_EXIT):
+                section["error"] = "the dry run failed (exit %d); see the log" % rc
+            rows.extend(step_rows)
+        sections.append(section)
+        with job_manager.edit(job_id) as job:
+            job["preview"] = {"sections": list(sections), "rows": rows}
+
+
+def _run_preview(job_id, data, folders):
+    sections, rows = [], []
+    job_manager.update(job_id, preview={"sections": sections, "rows": rows})
+    for folder in folders:
+        if _cancel_requested(job_id):
+            return
+        if len(folders) > 1:
+            job_manager.append(job_id, "\n# Folder %s\n" % os.path.basename(folder))
+        _preview_folder(job_id, folder, data, sections, rows)
+    job_manager.append(job_id, "\n*** Preview ready: %d change(s) ***\n" % len(rows))
+    job_manager.update(job_id, status="done")
+
+
+@app.route("/api/preview", methods=["POST"])
+def api_preview():
+    """Dry-run the selected steps and collect what they would change (nothing is written)."""
+    data = request.get_json(force=True, silent=True) or {}
+    photo_dir = _normalize_browser_path(str(data.get("photo_dir", "")).strip())
+    if not photo_dir or not os.path.isdir(photo_dir):
+        return jsonify({"error": "photo_dir must be an existing folder"}), 400
+    data["photo_dir"] = photo_dir
+    steps = build_pipeline(data)
+    if not steps:
+        return jsonify({"error": "No steps selected"}), 400
+    folders = [photo_dir]
+    project_folders = data.get("project_folders")
+    if project_folders and isinstance(project_folders, list):
+        folders = []
+        for fp in project_folders:
+            try:
+                fp = _sanitize_dir_path(fp)
+            except ValueError:
+                continue
+            if os.path.isdir(fp):
+                folders.append(fp)
+        if not folders:
+            return jsonify({"error": "No valid subfolders found"}), 400
+    try:
+        job_id = job_manager.create("preview", [s["label"] for s in steps], folder=photo_dir,
+                                    lock="exclusive", log="Preview (dry run): nothing is changed\n")
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    job_manager.start_thread(job_id, _run_preview, job_id, data, folders)
+    return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps]})
+
+
+@app.route("/api/preview/<job_id>")
+def api_preview_result(job_id):
+    job = job_manager.get(job_id)
+    if not job or job.get("kind") != "preview":
+        return jsonify({"error": "not found"}), 404
+    try:
+        offset = max(0, int(request.args.get("offset", 0)))
+        limit = min(1000, max(1, int(request.args.get("limit", 200))))
+    except (TypeError, ValueError):
+        offset, limit = 0, 200
+    preview = job.get("preview") or {"sections": [], "rows": []}
+    return jsonify({"status": job["status"], "sections": preview["sections"],
+                    "rows": preview["rows"][offset:offset + limit], "total": len(preview["rows"])})
 
 
 # ---------------------------------------------------------------------------
