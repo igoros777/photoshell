@@ -436,7 +436,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log "PLAN sheet: ${OUTPUT_FILE} (${n_images} images)"
   fi
   log "Dry run: no contact sheet written"
-  exit 0
+  ps_exit_status
 fi
 
 build_tiles "${temp_dir}" "${caption_point_size}"
@@ -481,3 +481,4 @@ else
 fi
 
 log "Wrote contact sheet: ${OUTPUT_FILE}"
+ps_exit_status

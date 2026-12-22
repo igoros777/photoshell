@@ -143,7 +143,7 @@ Arguments:
 Examples:
   ./search_exif_iptc.sh -q "Yosemite"
   ./search_exif_iptc.sh -q "Canon" -f Make,Model -m image .
-  ./search_exif_iptc.sh -q "wedding" -f iptc -n /photos/exports
+  ./search_exif_iptc.sh -q "wedding" -f iptc --no-recursive /photos/exports
   ./search_exif_iptc.sh -q "Nikon" --copy-to /tmp/metadata-hits /photos
   ./search_exif_iptc.sh -q "Ysmte" --fzf --fzf-cutoff 4 /photos/archive
 EOF
@@ -618,6 +618,9 @@ for idx in "${!FILES[@]}"; do
   fi
 done
 
+if [[ "$DRY_RUN" -eq 1 && -z "$COPY_TO" ]]; then
+  printf 'Dry run (-n): nothing is copied. Subfolders were searched; for this folder only use --no-recursive.\n'
+fi
 printf 'Scanned files: %d\n' "$scanned_files"
 printf 'Matched files: %d\n' "$matched_files"
 if [[ -n "$COPY_TO" ]]; then

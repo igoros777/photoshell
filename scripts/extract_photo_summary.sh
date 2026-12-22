@@ -365,7 +365,7 @@ for input_file in "${FILES[@]}"; do
   if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
     echo "PLAN ${input_file##*/}: ${photo_summary}"
     ps_ok
-  elif write_comment; then
+  elif echo "${photo_summary}" && write_comment; then
     ps_ok
   else
     ps_fail

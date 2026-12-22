@@ -78,7 +78,7 @@ Purpose:
 
 Options:
   -r, --recursive            Include subfolders
-  -n, --no-recursive         Current folder only (default)
+      --no-recursive         Current folder only (default)
   -f, --file FILE            Process exactly one image file
   -n, --dry-run              Show what would be annotated; no model calls, no writes
       --files-from FILE      Same as --list

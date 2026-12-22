@@ -246,7 +246,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
   for file in "${FILES[@]}"; do
     echo "[DRY-RUN] ${file}"
   done
-  exit 0
+  ps_exit_status
 fi
 
 echo "Scrubbing metadata from ${#FILES[@]} file(s)..."

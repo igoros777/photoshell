@@ -83,3 +83,70 @@ def test_stock_compliance_files_from(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     results = json.loads((photos / ".photoshell" / "stock_compliance_results.json").read_text())
     assert results["files_checked"] == 1
+
+
+# ---- Final review fixes ----
+
+import re  # noqa: E402
+
+import pytest  # noqa: E402
+
+from script_helpers import SCRIPTS  # noqa: E402
+
+HELP_SCRIPTS = sorted(p.name for p in SCRIPTS.glob("*.sh")
+                      if p.name not in ("photofolders.config.sh",))
+
+
+@pytest.mark.parametrize("name", HELP_SCRIPTS)
+def test_help_text_uses_n_only_for_dry_run(tmp_path, name):
+    proc = run_script(name, ["-h"], cwd=tmp_path, timeout=20)
+    text = proc.stdout + proc.stderr
+    assert not re.search(r"-n,?\s+--no-recursive", text), name
+    for line in text.splitlines():
+        if re.match(r"\s*-n,", line):
+            assert "dry" in line.lower(), (name, line)
+        if name == "search_exif_iptc.sh" and "search_exif_iptc.sh" in line and re.search(r"\s-n\s", line):
+            assert "--copy-to" in line, line
+
+
+def test_search_n_without_copy_to_announces_dry_run(tmp_path):
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg", {"Caption-Abstract": "zebra"})
+    proc = run_script("search_exif_iptc.sh", ["-q", "zebra", "-n", photos], cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Dry run (-n): nothing is copied" in proc.stdout
+    assert "--no-recursive" in proc.stdout
+
+
+def _missing_list(photos):
+    make_jpeg(photos / "a.jpg")
+    listing = photos / "pick.txt"
+    listing.write_text("a.jpg\nmissing.jpg\n")
+    return listing
+
+
+def test_contact_sheet_missing_listed_file_exit_3(tmp_path):
+    photos = tmp_path / "photos"
+    listing = _missing_list(photos)
+    proc = run_script("contact_sheet.sh", ["-s", photos, "-o", tmp_path / "cs.jpg", "--files-from", listing],
+                      cwd=tmp_path)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    proc = run_script("contact_sheet.sh", ["-s", photos, "-o", tmp_path / "cs2.jpg", "-n",
+                                           "--files-from", listing], cwd=tmp_path)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+
+
+def test_scrub_dry_run_missing_listed_file_exit_3(tmp_path):
+    photos = tmp_path / "photos"
+    listing = _missing_list(photos)
+    proc = run_script("scrub_selected_metadata.sh", ["-n", "--files-from", listing], cwd=photos)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+
+
+def test_stock_compliance_only_missing_listed_file_exit_3(tmp_path):
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    listing = photos / "pick.txt"
+    listing.write_text("missing.jpg\n")
+    proc = run_script("stock_compliance.sh", ["--files-from", listing, photos], cwd=tmp_path)
+    assert proc.returncode == 3, proc.stdout + proc.stderr

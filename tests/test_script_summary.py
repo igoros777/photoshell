@@ -156,3 +156,12 @@ def test_summary_missing_file_argument_exit_3(tmp_path):
                       stub_dir=bin_dir, env=env)
     assert proc.returncode == 3, proc.stdout + proc.stderr
     assert read_tag(a, "ImageDescription").startswith("X-T3 |")
+
+
+def test_summary_single_file_still_prints_summary(tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"Model": "TestCam"})
+    bin_dir, env = _summary_env(tmp_path)
+    proc = run_script("extract_photo_summary.sh", [a], cwd=photos, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert any(line.startswith("TestCam | ") for line in proc.stdout.splitlines()), proc.stdout

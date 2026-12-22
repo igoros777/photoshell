@@ -146,13 +146,13 @@ validate_files() {
 
   if [[ ${file_count} -eq 0 ]]; then
     echo "No supported photo files found in ${INPUT_DIR}"
-    exit 0
+    ps_exit_status
   fi
 
   if [[ ${DRY_RUN} -eq 1 ]]; then
     echo "Dry run: ${file_count} file(s) would be checked"
     tr '\0' '\n' < "${file_list}"
-    exit 0
+    ps_exit_status
   fi
 
   echo "Checking ${file_count} file(s) against stock agency rules..." >&2
