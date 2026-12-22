@@ -150,22 +150,6 @@ class TestPresets:
         assert r.status_code == 400
 
 
-class TestUndo:
-    def test_check_no_originals(self, client, photo_dir):
-        r = client.get("/api/undo/check?path=" + photo_dir)
-        data = r.get_json()
-        assert data["available"] is False
-
-    def test_check_with_originals(self, client, photo_dir):
-        # Create a fake _original file
-        orig = os.path.join(photo_dir, "photo1.jpg_original")
-        with open(orig, "wb") as f:
-            f.write(b"\xff" * 50)
-        r = client.get("/api/undo/check?path=" + photo_dir)
-        data = r.get_json()
-        assert data["available"] is True
-
-
 class TestBlurResults:
     def test_no_results(self, client, photo_dir):
         r = client.get("/api/blur_results?path=" + photo_dir)

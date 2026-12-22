@@ -1966,105 +1966,6 @@ def api_presets_delete(name):
 # ---------------------------------------------------------------------------
 
 
-@app.route("/api/undo/check")
-def api_undo_check():
-    """Check if _original backup files exist for a directory."""
-    path = request.args.get("path", "").strip()
-    if not path:
-        return jsonify({"available": False})
-    try:
-        path = _sanitize_dir_path(path)
-    except ValueError:
-        return jsonify({"available": False})
-    target, error = _resolve_directory(path, allow_prefix=False)
-    if error:
-        return jsonify({"available": False})
-
-    count = 0
-    try:
-        with os.scandir(target) as it:
-            for entry in it:
-                if entry.name.endswith("_original") and entry.is_file():
-                    count += 1
-                    if count >= 1:
-                        break
-    except (OSError, PermissionError):
-        pass
-
-    return jsonify({"available": count > 0, "count": count})
-
-
-@app.route("/api/undo", methods=["POST"])
-def api_undo():
-    """Restore _original backup files in a directory using exiftool."""
-    body = request.get_json(silent=True) or {}
-    path = (body.get("path") or "").strip()
-    if not path:
-        return jsonify({"error": "No path specified"}), 400
-
-    try:
-        path = _sanitize_dir_path(path)
-    except ValueError:
-        return jsonify({"error": "Invalid path"}), 400
-
-    target, error = _resolve_directory(path, allow_prefix=False)
-    if error:
-        return jsonify({"error": "Directory not accessible"}), 400
-
-    # Validate target is a real directory (defense-in-depth for command injection)
-    sanitized_target = _sanitize_dir_path(target)
-
-    # Count _original files first
-    originals = []
-    try:
-        with os.scandir(sanitized_target) as it:
-            for entry in it:
-                if entry.name.endswith("_original") and entry.is_file():
-                    originals.append(entry.name)
-    except (OSError, PermissionError):
-        return jsonify({"error": "Cannot read directory"}), 500
-
-    if not originals:
-        return jsonify({"error": "No backup files found to restore"}), 400
-
-    # Run exiftool -restore_original (list args, no shell interpolation)
-    cmd = ["exiftool", "-restore_original", sanitized_target]
-    try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=120,
-            encoding="utf-8",
-            errors="replace",
-        )
-        output = proc.stdout or ""
-        logger.info("Undo in %s: exiftool exit %d, %d originals", target, proc.returncode, len(originals))
-
-        # Log the undo operation
-        ops_file = os.path.join(PHOTOSHELL_DIR, "operations.jsonl")
-        os.makedirs(PHOTOSHELL_DIR, exist_ok=True)
-        entry = json.dumps({
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "action": "undo",
-            "photo_dir": target,
-            "files_restored": len(originals),
-        })
-        with open(ops_file, "a") as f:
-            f.write(entry + "\n")
-
-        return jsonify({
-            "ok": proc.returncode == 0,
-            "files_restored": len(originals),
-            "output": output,
-        })
-    except subprocess.TimeoutExpired:
-        return jsonify({"error": "Undo timed out"}), 504
-    except Exception as exc:
-        logger.error("Undo failed: %s", exc)
-        return jsonify({"error": "Undo failed"}), 500
-
-
 @app.route("/api/gps_data")
 def api_gps_data():
     """Return per-file GPS coordinates and metadata for map display."""
@@ -3789,6 +3690,138 @@ def api_run_changes(run_id):
     except (OSError, ValueError):
         changes = []
     return jsonify({"total": len(changes), "items": changes[offset:offset + limit]})
+
+
+def _undo_one(job_id, run, undo_run):
+    """Undo one folder's run into ``undo_run`` (its own snapshot and changes)."""
+    import snapshots
+    run_path = runs.run_dir(run)
+    try:
+        changes = snapshots.read_changes(os.path.join(run_path, "changes.json.gz"))
+    except (OSError, ValueError):
+        changes = []
+    files = [run_recorder.canonical(c.get("new_path") or c["path"]) for c in changes]
+    recorder = run_recorder.RunRecorder(undo_run, [f for f in files if os.path.exists(f)], writes=True)
+    with job_manager.edit(job_id) as job:
+        job.setdefault("run_ids", []).append(undo_run["id"])
+    outcome = "done"
+    result = {"restored_tags": 0, "renamed_back": 0, "restored_files": 0, "skipped": [], "renames": []}
+    try:
+        if not _record_before(job_id, recorder):
+            outcome = "cancelled" if _cancel_requested(job_id) else "failed"
+        else:
+            result = snapshots.undo_changes(
+                changes, kept_dir=os.path.join(run_path, "replaced"),
+                keep_dir=os.path.join(runs.run_dir(undo_run), "replaced"),
+                keep_base=os.path.realpath(run["photo_dir"]))
+            for frm, to in result["renames"]:
+                recorder.on_rename(frm, to)
+            for item in result["skipped"]:
+                job_manager.append(job_id, "SKIP %s: %s (%s)\n" % (item["path"], item["what"], item["reason"]))
+            job_manager.append(job_id, "Restored %d field(s), %d file(s), renamed back %d; skipped %d\n" % (
+                result["restored_tags"], result["restored_files"], result["renamed_back"], len(result["skipped"])))
+            if result["skipped"]:
+                _note_partial_failure(job_id, "Undo", 0)
+    except Exception as exc:  # noqa: BLE001 - the record must still be closed
+        outcome = "failed"
+        job_manager.append(job_id, "\n[ERROR] Undo failed: %s\n" % exc)
+    finally:
+        undo_run["undo_result"] = {k: (len(v) if k == "skipped" else v) for k, v in result.items()
+                                   if k != "renames"}
+        undo_run["skipped_items"] = result["skipped"][:200]
+        _record_after(job_id, recorder, outcome)
+    if outcome == "done":
+        _mark_undone(run, undo_run)
+    return outcome
+
+
+def _mark_undone(run, undo_run):
+    """Link a run and the undo that reversed it (an undo that is undone means: redone)."""
+    run = runs.load_run(run["photo_dir"], run["id"]) or run
+    run["undone_by"] = undo_run["id"]
+    runs.save_run(run)
+    if run.get("kind") == "undo" and run.get("undo_of"):
+        target = runs.load_run(run["photo_dir"], run["undo_of"])
+        if target is not None:
+            target["undone_by"] = None
+            target["redone_by"] = undo_run["id"]
+            runs.save_run(target)
+
+
+def _run_undo(job_id, run, undo_run):
+    if run.get("kind") == "project":
+        outcome = "done"
+        for folder, child_id in run.get("children", []):
+            if _cancel_requested(job_id):
+                outcome = "cancelled"
+                break
+            child = runs.load_run(folder, child_id)
+            if child is None or child.get("undone_by") or not child.get("has_changes"):
+                continue
+            job_manager.append(job_id, "\n# Folder %s\n" % os.path.basename(folder))
+            try:
+                child_undo = runs.create_run(folder, "undo", ["Undo"], [], project_id=undo_run["id"],
+                                             undo_of=child_id)
+            except runs.RunsNotWritable:
+                job_manager.append(job_id, "[WARN] %s can't store undo information; skipped\n" % folder)
+                outcome = "failed"
+                continue
+            undo_run["children"].append([folder, child_undo["id"]])
+            runs.save_run(undo_run)
+            job_manager.update(job_id, log_sink=_run_log_sink(undo_run, child_undo))
+            folder_outcome = _undo_one(job_id, child, child_undo)
+            job_manager.update(job_id, log_sink=_run_log_sink(undo_run))
+            if folder_outcome != "done":
+                outcome = folder_outcome
+        _finish_project_run(undo_run, outcome if outcome != "failed" else "done", [])
+        if outcome == "done":
+            _mark_undone(run, undo_run)
+    else:
+        outcome = _undo_one(job_id, run, undo_run)
+    if outcome == "failed":
+        job_manager.update(job_id, status="failed")
+        job_manager.append(job_id, "\n*** Undo stopped due to error ***\n")
+    elif outcome == "done":
+        _finish_job(job_id, "Undo completed")
+
+
+@app.route("/api/runs/<run_id>/undo", methods=["POST"])
+def api_run_undo(run_id):
+    """Undo a run (or an undo); returns 202 with the undo job and its run record."""
+    body = request.get_json(force=True, silent=True) or {}
+    raw = str(body.get("dir", "")).strip()
+    try:
+        folder = _sanitize_dir_path(_normalize_browser_path(raw)) if raw else None
+    except ValueError:
+        folder = None
+    if not folder or not os.path.isdir(folder):
+        return jsonify({"error": "dir must be an existing folder"}), 400
+    run = runs.load_run(folder, run_id)
+    if run is None:
+        return jsonify({"error": "Run not found"}), 404
+    if run.get("status") == "running" or _live_job_for_run(run_id):
+        return jsonify({"error": "The run is still working"}), 409
+    if run.get("undone_by"):
+        return jsonify({"error": "This run was already undone"}), 409
+    if run.get("kind") != "project" and not run.get("has_changes"):
+        return jsonify({"error": "This run changed nothing that can be undone"}), 409
+    try:
+        job_id = job_manager.create("undo", ["Undo"], folder=folder, lock="exclusive")
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    try:
+        kind = "project" if run.get("kind") == "project" else "undo"
+        undo_run = runs.create_run(folder, kind, ["Undo"], [], undo_of=run_id)
+    except runs.RunsNotWritable:
+        job_manager.finish(job_id, "failed")
+        return _needs_confirm_response()
+    undo_run["undo_of"] = run_id
+    runs.save_run(undo_run)
+    job_manager.update(job_id, run_ids=[undo_run["id"]], log_sink=_run_log_sink(undo_run))
+    job_manager.append(job_id, "Run %s\nUndo of run %s (%s)\n" % (
+        undo_run["id"], run_id, ", ".join(run.get("steps", []))))
+    job_manager.start_thread(job_id, _run_undo, job_id, run, undo_run)
+    return jsonify({"job_id": job_id, "run_id": undo_run["id"]}), 202
 
 
 @app.route("/api/runs/<run_id>", methods=["DELETE"])

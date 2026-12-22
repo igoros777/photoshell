@@ -167,14 +167,18 @@ def _write_tags(path, values, deletions):
                 pass
 
 
-def undo_changes(changes, kept_dir=None):
-    """Undo a run's recorded ``changes``; return counts and the skipped items.
+def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None):
+    """Undo a run's recorded ``changes``; return counts, the renames made and the skipped items.
 
     Entries are undone newest first. For each file: reverse its rename; put
     back a kept copy (Sync) if the file is exactly as the run left it;
     otherwise write back each tag that still holds the run's value.
+
+    ``keep_dir``/``keep_base``: before a kept copy is put back, the file it
+    replaces is moved to ``keep_dir/<its path relative to keep_base when the
+    undo started>``, so undoing this undo can restore it in turn.
     """
-    result = {"restored_tags": 0, "renamed_back": 0, "restored_files": 0, "skipped": []}
+    result = {"restored_tags": 0, "renamed_back": 0, "restored_files": 0, "skipped": [], "renames": []}
 
     def skip(path, what, reason):
         result["skipped"].append({"path": path, "what": what, "reason": reason})
@@ -182,6 +186,7 @@ def undo_changes(changes, kept_dir=None):
     for entry in reversed(changes):
         old = entry["path"]
         current = entry.get("new_path") or old
+        start = current
         if not os.path.lexists(current):
             skip(current, "file", "missing")
             continue
@@ -192,6 +197,7 @@ def undo_changes(changes, kept_dir=None):
                 try:
                     _rename_back(current, old)
                     result["renamed_back"] += 1
+                    result["renames"].append((current, old))
                     current = old
                 except OSError as exc:
                     skip(current, "rename", "failed: %s" % exc.strerror)
@@ -200,6 +206,10 @@ def undo_changes(changes, kept_dir=None):
             kept = os.path.join(kept_dir, entry["kept_rel"])
             if os.path.exists(kept):
                 if entry.get("state") and file_state(current) == entry["state"]:
+                    if keep_dir and keep_base:
+                        aside = os.path.join(keep_dir, os.path.relpath(start, keep_base))
+                        os.makedirs(os.path.dirname(aside), exist_ok=True)
+                        os.replace(current, aside)
                     os.replace(kept, current)
                     result["restored_files"] += 1
                 else:
