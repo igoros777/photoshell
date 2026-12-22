@@ -146,7 +146,9 @@ ps_discover_files() {
     list_dir="$(cd "$(dirname "${list}")" && pwd)"
     while IFS= read -r entry || [[ -n "${entry}" ]]; do
       entry="${entry%$'\r'}"
-      [[ -z "${entry//[[:space:]]/}" || "${entry}" == \#* ]] && continue
+      entry="${entry#"${entry%%[![:space:]]*}"}"   # trim leading whitespace
+      entry="${entry%"${entry##*[![:space:]]}"}"   # trim trailing whitespace
+      [[ -z "${entry}" || "${entry}" == \#* ]] && continue
       if [[ "${entry}" == /* ]]; then
         path="${entry}"
       else

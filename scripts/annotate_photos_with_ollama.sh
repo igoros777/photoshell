@@ -15,6 +15,7 @@
 # ----------------------------------------------------------------------------
 
 set -euo pipefail
+source "$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)/lib/common.sh"
 
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -29,6 +30,7 @@ SELECTED_PROMPT_ID=""
 LIST_PROMPTS_ONLY=0
 PROMPT_FILE_OVERRIDE=""
 OVERWRITE=0
+DRY_RUN=0
 OK_COUNT=0
 SKIPPED_COUNT=0
 FAILED=0
@@ -78,6 +80,8 @@ Options:
   -r, --recursive            Include subfolders
   -n, --no-recursive         Current folder only (default)
   -f, --file FILE            Process exactly one image file
+  -n, --dry-run              Show what would be annotated; no model calls, no writes
+      --files-from FILE      Same as --list
       --overwrite            Replace existing values (default: skip files that
                              already have a caption, keywords or headline)
   -l, --list FILE            Read image paths from a text file (one per line)
@@ -287,7 +291,9 @@ configure_prompt() {
 
 check_requirements() {
   command -v find >/dev/null 2>&1 || die "find is required but not found in PATH"
-  command -v ollama >/dev/null 2>&1 || die "ollama is required but not found in PATH"
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    command -v ollama >/dev/null 2>&1 || die "ollama is required but not found in PATH"
+  fi
   command -v exiftool >/dev/null 2>&1 || die "exiftool is required but not found in PATH"
 }
 
@@ -329,7 +335,7 @@ collect_images_from_directory() {
     -print0
   )
 
-  mapfile -d '' -t IMAGE_FILES < <(find "${find_args[@]}")
+  mapfile -d '' -t IMAGE_FILES < <(find "${find_args[@]}" | LC_ALL=C sort -z)
 
   if [[ "${#IMAGE_FILES[@]}" -eq 0 ]]; then
     die "no supported image files found in ${SOURCE_DIR}"
@@ -349,39 +355,12 @@ collect_images_from_single_file() {
 }
 
 collect_images_from_list_file() {
-  local line trimmed list_dir candidate
-
-  [[ -f "${LIST_FILE}" ]] || die "list file does not exist: ${LIST_FILE}"
-  list_dir="$(cd "$(dirname "${LIST_FILE}")" && pwd)"
-  IMAGE_FILES=()
-
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    line="${line%$'\r'}"
-    trimmed="$(printf '%s' "${line}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-
-    [[ -z "${trimmed}" ]] && continue
-    [[ "${trimmed}" == \#* ]] && continue
-
-    if [[ "${trimmed}" == /* ]]; then
-      candidate="${trimmed}"
-    else
-      candidate="${list_dir}/${trimmed}"
-    fi
-
-    if [[ ! -f "${candidate}" ]]; then
-      warn "skipping missing file from list: ${candidate}"
-      continue
-    fi
-
-    if ! is_supported_image_file "${candidate}"; then
-      warn "skipping unsupported file from list: ${candidate}"
-      continue
-    fi
-
-    IMAGE_FILES+=("${candidate}")
-  done < "${LIST_FILE}"
-
-  if [[ "${#IMAGE_FILES[@]}" -eq 0 ]]; then
+  local list_tmp
+  list_tmp="$(mktemp)"
+  ps_discover_files "${list_tmp}" "." "${PS_PHOTO_TYPES}" 0 "${LIST_FILE}"
+  mapfile -t IMAGE_FILES < "${list_tmp}"
+  rm -f "${list_tmp}"
+  if [[ "${#IMAGE_FILES[@]}" -eq 0 && "${PS_FAILED}" -eq 0 ]]; then
     die "no supported image files found in list: ${LIST_FILE}"
   fi
 }
@@ -434,6 +413,9 @@ render_prompt_for_file() {
       location_value="$(trim_edges "${location_value}")"
     fi
     [[ -z "${location_value:-}" ]] && location_value="${LOCATION_FALLBACK_TEXT}"
+    # The ollama CLI attaches the first "/...jpg" span it finds in the prompt;
+    # a "/" in the location would start that span inside the text.
+    location_value="${location_value//\// - }"
 
     if [[ "${rendered_prompt}" == *"${LOCATION_PLACEHOLDER}"* ]]; then
       rendered_prompt="${rendered_prompt//${LOCATION_PLACEHOLDER}/${location_value}}"
@@ -515,22 +497,11 @@ generate_model_output() {
   printf '%s' "${output}"
 }
 
-# Recode a file's existing IPTC to UTF-8 before writing with
-# CodedCharacterSet=UTF8. Without this, Latin-1 values written by older
-# PhotoShell versions or other tools (e.g. "©", "ë") would be relabelled as
-# UTF-8 and turn into mojibake. No-op when the file is already UTF-8.
-ensure_iptc_utf8() {
-  local file="$1"
-  [[ "$(exiftool -s3 -IPTC:CodedCharacterSet "${file}" 2>/dev/null)" == "UTF8" ]] && return 0
-  exiftool -q -q -m -overwrite_original -tagsfromfile @ -iptc:all -codedcharacterset=utf8 \
-    "${file}" >/dev/null 2>&1
-}
-
 append_description_metadata() {
   local file="$1"
   local description="$2"
 
-  ensure_iptc_utf8 "${file}" || return 1
+  ps_iptc_utf8 "${file}" || return 1
 
   # Write AI description to IPTC only.  EXIF:ImageDescription is reserved
   # for the technical photo summary (written by extract_photo_summary.sh).
@@ -608,7 +579,7 @@ append_keywords_metadata() {
   local keyword
 
   [[ "${#keywords[@]}" -gt 0 ]] || return 1
-  ensure_iptc_utf8 "${file}" || return 1
+  ps_iptc_utf8 "${file}" || return 1
 
   # Repeating -IPTC:Keywords=VALUE replaces the list ("=" then "+=" would
   # append to the existing keywords).
@@ -625,6 +596,14 @@ append_keywords_metadata() {
   fi
 }
 
+workflow_field_label() {
+  case "${WORKFLOW}" in
+    keywords) echo "IPTC Keywords" ;;
+    headline) echo "IPTC Headline" ;;
+    *) echo "IPTC Caption-Abstract" ;;
+  esac
+}
+
 process_description_workflow() {
   local file total idx base description cached_comment existing_caption
   total="${#IMAGE_FILES[@]}"
@@ -634,6 +613,7 @@ process_description_workflow() {
     idx=$((idx + 1))
     base="$(basename "${file}")"
     log "[${idx}/${total}] ${base}"
+    ps_progress "${idx}" "${total}" "${file}"
 
     if [[ "${OVERWRITE}" -eq 0 ]]; then
       if ! existing_caption="$(read_existing_iptc_caption "${file}")"; then
@@ -646,6 +626,12 @@ process_description_workflow() {
         SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
         continue
       fi
+    fi
+
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log "  PLAN  ${base}: would write $(workflow_field_label)"
+      OK_COUNT=$((OK_COUNT + 1))
+      continue
     fi
 
     # Cache UserComment once per file to avoid redundant exiftool calls
@@ -677,6 +663,7 @@ process_keywords_workflow() {
     idx=$((idx + 1))
     base="$(basename "${file}")"
     log "[${idx}/${total}] ${base}"
+    ps_progress "${idx}" "${total}" "${file}"
 
     if ! existing_keywords="$(read_existing_iptc_keywords "${file}")"; then
       warn "skipping ${file}: failed to read IPTC Keywords"
@@ -687,6 +674,12 @@ process_keywords_workflow() {
     if [[ -n "${existing_keywords}" && "${OVERWRITE}" -eq 0 ]]; then
       log "  skipped: IPTC Keywords already populated (use --overwrite to replace)"
       SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+      continue
+    fi
+
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log "  PLAN  ${base}: would write $(workflow_field_label)"
+      OK_COUNT=$((OK_COUNT + 1))
       continue
     fi
 
@@ -732,7 +725,7 @@ append_headline_metadata() {
   local file="$1"
   local headline="$2"
 
-  ensure_iptc_utf8 "${file}" || return 1
+  ps_iptc_utf8 "${file}" || return 1
 
   if ! exiftool -overwrite_original -codedcharacterset=utf8 \
     "-IPTC:Headline=${headline}" \
@@ -754,6 +747,7 @@ process_headline_workflow() {
     idx=$((idx + 1))
     base="$(basename "${file}")"
     log "[${idx}/${total}] ${base}"
+    ps_progress "${idx}" "${total}" "${file}"
 
     if ! existing_headline="$(read_existing_iptc_headline "${file}")"; then
       warn "skipping ${file}: failed to read IPTC Headline"
@@ -764,6 +758,12 @@ process_headline_workflow() {
     if [[ -n "${existing_headline}" && "${OVERWRITE}" -eq 0 ]]; then
       log "  skipped: IPTC Headline already populated (use --overwrite to replace)"
       SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+      continue
+    fi
+
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log "  PLAN  ${base}: would write $(workflow_field_label)"
+      OK_COUNT=$((OK_COUNT + 1))
       continue
     fi
 
@@ -810,8 +810,12 @@ while [[ $# -gt 0 ]]; do
       RECURSIVE=1
       shift
       ;;
-    -n|--no-recursive)
+    --no-recursive)
       RECURSIVE=0
+      shift
+      ;;
+    -n|--dry-run)
+      DRY_RUN=1
       shift
       ;;
     --overwrite)
@@ -823,7 +827,7 @@ while [[ $# -gt 0 ]]; do
       SINGLE_FILE="$2"
       shift 2
       ;;
-    -l|--list)
+    -l|--list|--files-from)
       [[ $# -lt 2 ]] && die "missing value for $1"
       LIST_FILE="$2"
       shift 2
@@ -916,8 +920,12 @@ log "Found ${#IMAGE_FILES[@]} image(s)"
 log "Model: ${MODEL}"
 log "Workflow: ${WORKFLOW_LABEL}"
 
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  log "Dry run: no model calls, nothing written"
+fi
 init_stage_dir
 process_images
+FAILED=$((FAILED + PS_FAILED))
 
 log "Done. ok=${OK_COUNT} skipped=${SKIPPED_COUNT} failed=${FAILED}"
 if [[ "${FAILED}" -gt 0 ]]; then

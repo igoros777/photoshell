@@ -236,3 +236,13 @@ def test_geocode_forward_cached_and_encoded(tmp_path):
         assert "rc=0 out=41.39 -70.61 place" in proc.stdout, proc.stderr
     calls = curl_calls(tmp_path)
     assert len(calls) == 1 and "Martha%27s%20Vineyard" in calls[0]
+
+
+def test_lib_files_from_trims_whitespace(tmp_path):
+    photos = tmp_path / "photos"
+    b = _touch(photos / "b.jpg")
+    listing = photos / "selection.txt"
+    listing.write_text("   b.jpg  \r\n")
+    out = tmp_path / "list.txt"
+    proc = run_probe(tmp_path, DISCOVER, args=(out, photos, "jpg", 0, listing))
+    assert out.read_text().splitlines() == [str(b)], proc.stderr
