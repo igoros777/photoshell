@@ -11,6 +11,10 @@ import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
+import { foldEdits } from "./modules/runlist.js";
+
+// app.js (a classic script) renders the Runs tab with this
+window.PS_RUNLIST = { foldEdits };
 
 export const STORE_DEFAULTS = {
   folder: "",
@@ -112,6 +116,7 @@ function initSelectionKeys({ bridge, grid, edits, viewer }) {
 
 legacy().then((bridge) => {
   initViewMemory(bridge);
+  bridge.refreshRuns(true);           // the Runs tab may have been drawn before PS_RUNLIST existed
   const grid = initGrid({ store, legacy: bridge });
   // One queue for every edit on the page (the viewer and the grid)
   const edits = createEditQueue({

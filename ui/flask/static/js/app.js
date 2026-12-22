@@ -1184,6 +1184,7 @@ document.addEventListener("DOMContentLoaded", function() {
     var runsTimer = null;
     var lastRunsJson = "";
     var openRunDetails = {};      // run id -> "log" | "changes"
+    var openRunGroups = {};       // oldest run id of an open group of edits -> true
     var highlightJobId = null;
 
     function setRunsOpen(open) {
@@ -1245,7 +1246,8 @@ document.addEventListener("DOMContentLoaded", function() {
         return lastResolvedPath;
     }
 
-    function refreshRuns() {
+    function refreshRuns(force) {
+        if (force === true) lastRunsJson = "";
         var folder = runsFolder();
         if (!folder) { renderRuns([]); return; }
         fetch("/api/runs?dir=" + encodeURIComponent(folder))
@@ -1270,7 +1272,63 @@ document.addEventListener("DOMContentLoaded", function() {
             ? "No runs in this folder yet. Runs that change photos can be undone here."
             : "Choose a folder to see its runs.";
         runsCount.textContent = list.length ? String(list.length) : "";
-        list.forEach(function(run) { runsList.appendChild(renderRunRow(run)); });
+        // consecutive edits fold into one row (main.js publishes the module's foldEdits)
+        var rows = window.PS_RUNLIST ? window.PS_RUNLIST.foldEdits(list) : list;
+        rows.forEach(function(row) {
+            runsList.appendChild(row.group ? renderRunGroup(row) : renderRunRow(row));
+        });
+    }
+
+    function renderRunGroup(group) {
+        var newest = group.runs[0];
+        var key = group.runs[group.runs.length - 1].id;
+        var li = document.createElement("li");
+        li.className = "run-row run-group";
+        var main = document.createElement("div");
+        main.className = "run-row-main";
+        var toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "run-group-toggle";
+        toggle.setAttribute("aria-expanded", openRunGroups[key] ? "true" : "false");
+        toggle.setAttribute("aria-label", (openRunGroups[key] ? "Hide" : "Show") + " the " + group.runs.length + " edits");
+        toggle.innerHTML = '<i class="bi bi-chevron-right" aria-hidden="true"></i>';
+        main.appendChild(toggle);
+        var text = document.createElement("div");
+        text.className = "run-row-text";
+        var title = document.createElement("div");
+        title.className = "run-row-title";
+        title.textContent = group.label;
+        if (newest.folder && newest.folder !== lastResolvedPath) {
+            var where = document.createElement("span");
+            where.className = "run-row-folder";
+            where.textContent = baseName(newest.folder);
+            title.appendChild(where);
+        }
+        var meta = document.createElement("div");
+        meta.className = "run-row-meta";
+        var oldest = group.runs[group.runs.length - 1];
+        meta.textContent = relativeTime(newest.created_at) + " \u00b7 " + group.runs.length + " edits" +
+            (oldest.created_at && newest.created_at - oldest.created_at >= 60
+                ? " since " + relativeTime(oldest.created_at) : "");
+        text.appendChild(title);
+        text.appendChild(meta);
+        main.appendChild(text);
+        li.appendChild(main);
+        var inner = document.createElement("ul");
+        inner.className = "run-group-list";
+        inner.hidden = !openRunGroups[key];
+        group.runs.forEach(function(run) { inner.appendChild(renderRunRow(run)); });
+        li.appendChild(inner);
+        function flip() {
+            var open = inner.hidden;
+            inner.hidden = !open;
+            if (open) openRunGroups[key] = true; else delete openRunGroups[key];
+            toggle.setAttribute("aria-expanded", open ? "true" : "false");
+            toggle.setAttribute("aria-label", (open ? "Hide" : "Show") + " the " + group.runs.length + " edits");
+        }
+        toggle.addEventListener("click", flip);
+        text.addEventListener("click", flip);
+        return li;
     }
 
     function runButton(label, icon, onClick) {
@@ -1410,6 +1468,10 @@ document.addEventListener("DOMContentLoaded", function() {
                 }
                 (data.items || []).forEach(function(item) {
                     var name = baseName(item.path);
+                    if (item.tag === "PhotoShell:Pick") {
+                        addRow(name, "Pick", item.before ? "yes" : "no", item.after ? "yes" : "no");
+                        return;
+                    }
                     if (item.new_path) addRow(name, "File name", name, baseName(item.new_path));
                     if (item.kept) addRow(name, "Whole file", "as exported", "replaced by Sync (kept for undo)");
                     (item.lost || []).forEach(function(what) {

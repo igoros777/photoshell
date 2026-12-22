@@ -3266,3 +3266,22 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-stars-static { color: var(--ps-warning); letter-spacing: 1px; }
 .ps-flag-picked { color: var(--ps-success); }
 .ps-flag-rejected { color: var(--ps-danger); }
+
+/* Runs tab: a group of edits */
+.run-group > .run-row-main .run-row-text { cursor: pointer; }
+.run-group-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--ps-border);
+    border-radius: var(--ps-radius-sm);
+    background: var(--ps-surface2);
+    color: var(--ps-text-muted);
+}
+.run-group-toggle i { transition: transform 0.15s ease-out; }
+.run-group-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
+.run-group-toggle:focus-visible { outline: 1px solid var(--ps-accent); outline-offset: 1px; }
+.run-group-list { list-style: none; margin: 0; padding: 0 0 0 var(--ps-space-lg); border-left: 1px solid var(--ps-border); }
