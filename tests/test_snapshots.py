@@ -1,0 +1,212 @@
+"""Metadata snapshot, diff and conflict-safe undo."""
+
+import os
+import shutil
+import subprocess
+
+import pytest
+
+import snapshots
+from script_helpers import make_jpeg, needs_tools, read_tag, write_tags
+
+pytestmark = needs_tools("convert", "exiftool")
+
+
+def _snap(paths):
+    data, skipped = snapshots.snapshot([str(p) for p in paths])
+    assert skipped == []
+    return data
+
+
+def _run_and_diff(files, change, renames=(), final=None):
+    """Snapshot, apply ``change`` (a callable), snapshot again, diff.
+
+    ``final`` maps a file to where the change left it (default: one hop of ``renames``).
+    """
+    before = _snap(files)
+    change()
+    mapping = dict((str(a), str(b)) for a, b in (final.items() if final else renames))
+    after_paths = [mapping.get(str(f), str(f)) for f in files]
+    after = _snap(after_paths)
+    return before, snapshots.diff(before, after, [(str(a), str(b)) for a, b in renames])
+
+
+def test_snapshot_excludes_derived_tags(tmp_path):
+    thumb = make_jpeg(tmp_path / "t.jpg", size="16x12")
+    jpg = make_jpeg(tmp_path / "a.jpg", {"IPTC:Headline": "x", "EXIF:Artist": "y"})
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-ThumbnailImage<=%s" % thumb, str(jpg)], check=True)
+    tags = _snap([jpg])[str(jpg)]
+    assert tags["IPTC:Headline"] == "x" and tags["IFD0:Artist"] == "y"
+    assert not [t for t in tags if t.endswith(("Offset", "Offsets", "Length", "ByteCounts"))]
+    assert not [t for t in tags if t.split(":")[0] in ("MakerNotes", "Composite", "File", "System")]
+    assert "SourceFile" not in tags and "IFD1:ThumbnailImage" not in tags
+    assert not [v for v in tags.values() if isinstance(v, str) and v.startswith("(Binary data")]
+
+
+def test_diff_and_undo_roundtrip(tmp_path):
+    jpg = make_jpeg(tmp_path / "a.jpg", {"EXIF:ImageDescription": "old description", "IPTC:Keywords": ["k"]})
+    other = make_jpeg(tmp_path / "untouched.jpg")
+    original = _snap([jpg, other])
+
+    def change():
+        write_tags(jpg, {"IPTC:Caption-Abstract": "Café übersicht", "IPTC:Keywords": ["a", "b"],
+                         "EXIF:Artist": "Jane", "GPSLatitude": "40.5", "GPSLatitudeRef": "N",
+                         "EXIF:ImageDescription": ""})
+
+    before, changes = _run_and_diff([jpg, other], change)
+    assert [c["path"] for c in changes] == [str(jpg)]
+    tags = changes[0]["tags"]
+    assert tags["IFD0:Artist"] == [None, "Jane"]
+    assert tags["IPTC:Keywords"] == ["k", ["a", "b"]]     # exiftool reports one keyword as a plain value
+    assert tags["IFD0:ImageDescription"] == ["old description", None]
+    result = snapshots.undo_changes(changes)
+    assert result["skipped"] == []
+    assert result["restored_tags"] == len(tags)
+    assert _snap([jpg, other]) == original
+
+
+def test_undo_skips_changed_since(tmp_path):
+    jpg = make_jpeg(tmp_path / "a.jpg", {"EXIF:Artist": "Before", "IPTC:Headline": "old"})
+    _, changes = _run_and_diff([jpg], lambda: write_tags(jpg, {"EXIF:Artist": "Run", "IPTC:Headline": "new"}))
+    write_tags(jpg, {"EXIF:Artist": "Hand edit"})
+    result = snapshots.undo_changes(changes)
+    assert result["skipped"] == [{"path": str(jpg), "what": "IFD0:Artist", "reason": "changed since"}]
+    assert read_tag(jpg, "EXIF:Artist") == "Hand edit"
+    assert read_tag(jpg, "IPTC:Headline") == "old"
+
+
+def test_undo_reverses_rename_chain(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Headline": "old"})
+    b, c = tmp_path / "b.jpg", tmp_path / "c.jpg"
+
+    def change():
+        os.rename(a, b)
+        write_tags(b, {"IPTC:Headline": "new"})
+        os.rename(b, c)
+
+    _, changes = _run_and_diff([a], change, renames=[(a, b), (b, c)], final={a: c})
+    assert changes[0]["path"] == str(a) and changes[0]["new_path"] == str(c)
+    result = snapshots.undo_changes(changes)
+    assert result["renamed_back"] == 1 and result["skipped"] == []
+    assert a.exists() and not c.exists()
+    assert read_tag(a, "IPTC:Headline") == "old"
+
+
+def test_undo_rename_target_taken_skips(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Headline": "old"})
+    b = tmp_path / "b.jpg"
+
+    def change():
+        os.rename(a, b)
+        write_tags(b, {"IPTC:Headline": "new"})
+
+    _, changes = _run_and_diff([a], change, renames=[(a, b)])
+    make_jpeg(a)                              # someone made a new a.jpg since
+    result = snapshots.undo_changes(changes)
+    assert {"path": str(b), "what": "rename", "reason": "name taken: a.jpg"} in result["skipped"]
+    assert b.exists()
+    assert read_tag(b, "IPTC:Headline") == "old"   # tags still restored where the file is
+
+
+def test_undo_missing_file_skipped(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Headline": "old"})
+    b = make_jpeg(tmp_path / "b.jpg", {"IPTC:Headline": "old"})
+    _, changes = _run_and_diff([a, b], lambda: [write_tags(p, {"IPTC:Headline": "new"}) for p in (a, b)])
+    os.remove(a)
+    result = snapshots.undo_changes(changes)
+    assert result["skipped"] == [{"path": str(a), "what": "file", "reason": "missing"}]
+    assert read_tag(b, "IPTC:Headline") == "old"
+
+
+def test_undo_case_only_rename(tmp_path):
+    upper = make_jpeg(tmp_path / "IMG_1.JPG", {"IPTC:Headline": "old"})
+    lower = tmp_path / "img_1.jpg"
+    _, changes = _run_and_diff([upper], lambda: os.rename(upper, lower), renames=[(upper, lower)])
+    result = snapshots.undo_changes(changes)
+    assert result["renamed_back"] == 1 and result["skipped"] == []
+    assert sorted(os.listdir(tmp_path)) == ["IMG_1.JPG"]
+
+
+def test_undo_case_only_rename_on_case_insensitive_disk(tmp_path, monkeypatch):
+    # Simulate Windows/macOS: the old name "exists" because it is the same file.
+    upper = make_jpeg(tmp_path / "IMG_2.JPG")
+    lower = tmp_path / "img_2.jpg"
+    _, changes = _run_and_diff([upper], lambda: os.rename(upper, lower), renames=[(upper, lower)])
+    real_lexists, real_samefile = os.path.lexists, os.path.samefile
+
+    def lexists(p):
+        return real_lexists(p) or str(p).lower() == str(lower).lower() and real_lexists(lower)
+
+    def samefile(x, y):
+        if {str(x).lower(), str(y).lower()} == {str(lower).lower()}:
+            return True
+        return real_samefile(x, y)
+
+    monkeypatch.setattr(snapshots.os.path, "lexists", lexists)
+    monkeypatch.setattr(snapshots.os.path, "samefile", samefile)
+    result = snapshots.undo_changes(changes)
+    monkeypatch.undo()
+    assert result["renamed_back"] == 1 and result["skipped"] == []
+    assert sorted(os.listdir(tmp_path)) == ["IMG_2.JPG"]
+
+
+def test_undo_restores_kept_file(tmp_path):
+    photos, kept = tmp_path / "photos", tmp_path / "run" / "replaced"
+    jpg = make_jpeg(photos / "a.jpg", {"IPTC:Headline": "export"})
+    original_bytes = jpg.read_bytes()
+
+    def sync_like():
+        kept.mkdir(parents=True)
+        shutil.copy2(jpg, tmp_path / "new.jpg")
+        os.replace(jpg, kept / "a.jpg")
+        os.replace(tmp_path / "new.jpg", jpg)
+        write_tags(jpg, {"IPTC:Headline": "from raw", "EXIF:Artist": "Cam"})
+
+    _, changes = _run_and_diff([jpg], sync_like)
+    changes[0]["kept"], changes[0]["kept_rel"] = True, "a.jpg"
+    result = snapshots.undo_changes(changes, kept_dir=str(kept))
+    assert result["restored_files"] == 1 and result["skipped"] == []
+    assert jpg.read_bytes() == original_bytes
+
+
+def test_undo_kept_file_changed_since_skipped(tmp_path):
+    photos, kept = tmp_path / "photos", tmp_path / "run" / "replaced"
+    jpg = make_jpeg(photos / "a.jpg")
+
+    def sync_like():
+        kept.mkdir(parents=True)
+        shutil.copy2(jpg, kept / "a.jpg")
+        write_tags(jpg, {"IPTC:Headline": "from raw"})
+
+    _, changes = _run_and_diff([jpg], sync_like)
+    changes[0]["kept"], changes[0]["kept_rel"] = True, "a.jpg"
+    write_tags(jpg, {"IPTC:Headline": "hand edit"})
+    result = snapshots.undo_changes(changes, kept_dir=str(kept))
+    assert result["skipped"] == [{"path": str(jpg), "what": "file", "reason": "changed since"}]
+    assert read_tag(jpg, "IPTC:Headline") == "hand edit"
+
+
+def test_snapshot_batches_large_list(tmp_path):
+    first = make_jpeg(tmp_path / "f0.jpg", {"IPTC:Headline": "h"})
+    files = [first] + [shutil.copy(first, tmp_path / ("f%d.jpg" % i)) for i in range(1, 450)]
+    calls = []
+    data, skipped = snapshots.snapshot([str(f) for f in files], progress=lambda i, n: calls.append((i, n)),
+                                       batch=200)
+    assert len(data) == 450 and skipped == []
+    assert calls == [(200, 450), (400, 450), (450, 450)]
+
+
+def test_snapshot_skips_newline_names(tmp_path):
+    ok = make_jpeg(tmp_path / "ok.jpg")
+    odd = tmp_path / "bad\nname.jpg"
+    shutil.copy(ok, odd)
+    data, skipped = snapshots.snapshot([str(ok), str(odd)])
+    assert list(data) == [str(ok)] and skipped == [str(odd)]
+
+
+def test_changes_file_round_trip(tmp_path):
+    changes = [{"path": "/x/é.jpg", "new_path": None, "tags": {"IPTC:Keywords": [None, ["a"]]},
+                "state": {"size": 1, "mtime_ns": 2}, "kept": False}]
+    path = tmp_path / "changes.json.gz"
+    snapshots.write_changes(str(path), changes)
+    assert snapshots.read_changes(str(path)) == changes
