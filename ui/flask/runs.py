@@ -1,0 +1,207 @@
+"""Run records: one folder per pipeline run, kept next to the photos.
+
+``<photo_dir>/.photoshell/runs/<run-id>/`` holds:
+
+- ``run.json``         what ran, when, its status and counts
+- ``log.txt``          the run's log, appended as it arrives
+- ``before.json.gz``   metadata snapshot taken before the first writing step
+                       (deleted once the changes are worked out)
+- ``changes.json.gz``  per file: the tags the run changed (before/after) and renames
+- ``renames.jsonl``    renames reported by the scripts while the run was going
+- ``files.txt``        the photos a run was limited to (Apply to N photos)
+- ``replaced/``        exports Sync replaced, kept so its undo is complete
+
+Records stay at most RETENTION_DAYS and MAX_RUNS per folder; runs younger
+than KEEP_RECENT_DAYS are never pruned for count. Sync's kept exports go
+after KEPT_FILES_DAYS.
+"""
+
+import json
+import os
+import re
+import secrets
+import shutil
+import tempfile
+import time
+
+RUNS_SUBDIR = os.path.join(".photoshell", "runs")
+RETENTION_DAYS = 90
+MAX_RUNS = 50
+KEEP_RECENT_DAYS = 7
+KEPT_FILES_DAYS = 14
+_DAY = 86400
+_RUN_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{4}$")
+
+
+class RunsNotWritable(Exception):
+    """The photo folder can't hold run records (read-only, or .photoshell isn't a folder)."""
+
+
+def valid_run_id(run_id):
+    return bool(run_id) and isinstance(run_id, str) and bool(_RUN_ID_RE.match(run_id))
+
+
+def new_run_id(now=None):
+    now = time.time() if now is None else now
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + "-" + secrets.token_hex(2)
+
+
+def runs_root(photo_dir):
+    return os.path.join(photo_dir, RUNS_SUBDIR)
+
+
+def run_dir(run):
+    return os.path.join(runs_root(run["photo_dir"]), run["id"])
+
+
+def create_run(photo_dir, kind, steps, argv, project_id=None, undo_of=None):
+    """Create a run folder and its run.json (status "running"); raise RunsNotWritable."""
+    root = runs_root(photo_dir)
+    try:
+        os.makedirs(root, exist_ok=True)
+        for _ in range(100):
+            run_id = new_run_id()
+            try:
+                os.mkdir(os.path.join(root, run_id))
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise RunsNotWritable("could not allocate a run id in %s" % root)
+    except OSError as exc:
+        raise RunsNotWritable(str(exc))
+    run = {
+        "id": run_id,
+        "kind": kind,
+        "photo_dir": photo_dir,
+        "steps": list(steps),
+        "argv": [list(a) for a in argv],
+        "status": "running",
+        "created_at": time.time(),
+        "finished_at": None,
+        "counts": {"changed": 0, "renamed": 0, "skipped": 0},
+        "warnings": 0,
+        "project_id": project_id,
+        "children": [],
+        "undo_of": undo_of,
+        "undone_by": None,
+        "has_changes": False,
+        "sync_kept": False,
+    }
+    try:
+        save_run(run)
+    except OSError as exc:
+        raise RunsNotWritable(str(exc))
+    return run
+
+
+def save_run(run):
+    """Write run.json atomically."""
+    d = run_dir(run)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".run-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(run, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, os.path.join(d, "run.json"))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_run(photo_dir, run_id):
+    if not valid_run_id(run_id):
+        return None
+    path = os.path.join(runs_root(photo_dir), run_id, "run.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            run = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(run, dict) or run.get("id") != run_id:
+        return None
+    run["photo_dir"] = photo_dir      # the folder may have moved since
+    return run
+
+
+def append_log(run, text):
+    with open(os.path.join(run_dir(run), "log.txt"), "a", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write(text)
+
+
+def read_log_tail(run, max_lines=2000):
+    try:
+        with open(os.path.join(run_dir(run), "log.txt"), encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return []
+    return lines[-max_lines:]
+
+
+def _folder_runs(folder):
+    root = runs_root(folder)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        run = load_run(folder, name)
+        if run is not None:
+            out.append(run)
+    return out
+
+
+def list_runs(photo_dir, subfolders=(), is_live=lambda run_id: False):
+    """Runs of ``photo_dir`` and of each subfolder, newest first, each tagged with ``folder``.
+
+    A record still marked "running" that no live job owns is saved and
+    returned as "interrupted" (the app stopped while it ran).
+    """
+    found = []
+    for folder in [photo_dir] + [f for f in subfolders if f != photo_dir]:
+        for run in _folder_runs(folder):
+            if run.get("status") == "running" and not is_live(run["id"]):
+                run["status"] = "interrupted"
+                try:
+                    save_run(run)
+                except OSError:
+                    pass
+            run["folder"] = folder
+            found.append(run)
+    found.sort(key=lambda r: (r.get("created_at") or 0, r["id"]), reverse=True)
+    return found
+
+
+def delete_run(run):
+    if run.get("status") == "running":
+        raise ValueError("a running run can't be deleted")
+    shutil.rmtree(run_dir(run), ignore_errors=True)
+
+
+def prune_runs(photo_dir, now=None):
+    """Apply retention to ``photo_dir``'s runs; return the ids removed."""
+    now = time.time() if now is None else now
+    removed = []
+    ordered = sorted(_folder_runs(photo_dir), key=lambda r: (r.get("created_at") or 0, r["id"]), reverse=True)
+    for rank, run in enumerate(ordered):
+        if run.get("status") == "running":
+            continue
+        age = now - (run.get("created_at") or now)
+        too_old = age > RETENTION_DAYS * _DAY
+        over_count = rank >= MAX_RUNS and age >= KEEP_RECENT_DAYS * _DAY
+        if too_old or over_count:
+            delete_run(run)
+            removed.append(run["id"])
+            continue
+        kept_dir = os.path.join(run_dir(run), "replaced")
+        if age > KEPT_FILES_DAYS * _DAY and (run.get("sync_kept") or os.path.isdir(kept_dir)):
+            shutil.rmtree(kept_dir, ignore_errors=True)
+            run["sync_kept"] = False
+            try:
+                save_run(run)
+            except OSError:
+                pass
+    return removed

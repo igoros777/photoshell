@@ -1,0 +1,132 @@
+"""On-disk run records: create, list, recover, prune, delete."""
+
+import json
+import os
+import re
+import time
+
+import pytest
+
+import runs
+from runs import RunsNotWritable
+
+DAY = 86400
+
+
+def _run(photo_dir, age_days=0.0, status="done", kind="run", **fields):
+    run = runs.create_run(str(photo_dir), kind, ["Copyright / Creator"], [["bash", "x.sh"]])
+    run["created_at"] = time.time() - age_days * DAY
+    run["status"] = status
+    run.update(fields)
+    runs.save_run(run)
+    return run
+
+
+def test_create_and_load_run(tmp_path):
+    run = runs.create_run(str(tmp_path), "run", ["A", "B"], [["bash", "a.sh"], ["bash", "b.sh"]])
+    assert re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run["id"])
+    d = runs.run_dir(run)
+    assert d == os.path.join(str(tmp_path), ".photoshell", "runs", run["id"])
+    on_disk = json.loads(open(os.path.join(d, "run.json")).read())
+    assert on_disk["status"] == "running" and on_disk["steps"] == ["A", "B"]
+    assert on_disk["counts"] == {"changed": 0, "renamed": 0, "skipped": 0}
+    loaded = runs.load_run(str(tmp_path), run["id"])
+    assert loaded["argv"] == [["bash", "a.sh"], ["bash", "b.sh"]]
+    runs.append_log(run, "line one\n")
+    runs.append_log(run, "é line two\n")
+    assert open(os.path.join(d, "log.txt"), encoding="utf-8").read() == "line one\né line two\n"
+
+
+def test_ids_unique_in_same_second(tmp_path):
+    ids = {runs.create_run(str(tmp_path), "run", ["A"], [])["id"] for _ in range(30)}
+    assert len(ids) == 30
+
+
+def test_list_newest_first_with_subfolders(tmp_path):
+    root, sub = tmp_path / "proj", tmp_path / "proj" / "cam1"
+    sub.mkdir(parents=True)
+    old = _run(root, age_days=2, kind="project")
+    new_sub = _run(sub, age_days=1)
+    newest = _run(root, age_days=0.5)
+    listed = runs.list_runs(str(root), subfolders=[str(sub)])
+    assert [r["id"] for r in listed] == [newest["id"], new_sub["id"], old["id"]]
+    assert listed[1]["folder"] == str(sub) and listed[0]["folder"] == str(root)
+    assert runs.list_runs(str(tmp_path / "nothing-here")) == []
+
+
+def test_stale_running_becomes_interrupted(tmp_path):
+    live = _run(tmp_path, status="running")
+    dead = _run(tmp_path, status="running")
+    listed = {r["id"]: r for r in runs.list_runs(str(tmp_path), is_live=lambda rid: rid == live["id"])}
+    assert listed[live["id"]]["status"] == "running"
+    assert listed[dead["id"]]["status"] == "interrupted"
+    assert runs.load_run(str(tmp_path), dead["id"])["status"] == "interrupted"
+
+
+def test_corrupt_record_skipped(tmp_path):
+    good = _run(tmp_path)
+    bad = _run(tmp_path)
+    with open(os.path.join(runs.run_dir(bad), "run.json"), "w") as fh:
+        fh.write("{truncated")
+    assert [r["id"] for r in runs.list_runs(str(tmp_path))] == [good["id"]]
+
+
+def test_prune_age_and_count(tmp_path):
+    ancient = [_run(tmp_path, age_days=91 + i) for i in range(3)]
+    middle = [_run(tmp_path, age_days=10 + i) for i in range(55)]      # 10..64 days old
+    recent = [_run(tmp_path, age_days=1 + i * 0.1) for i in range(5)]  # under 7 days
+    removed = set(runs.prune_runs(str(tmp_path)))
+    kept = {r["id"] for r in runs.list_runs(str(tmp_path))}
+    assert {r["id"] for r in ancient} <= removed
+    # 50 newest kept: the 5 recent + the 45 newest of the middle group
+    assert {r["id"] for r in recent} <= kept
+    assert {r["id"] for r in middle[:45]} <= kept
+    assert {r["id"] for r in middle[45:]} <= removed
+    assert len(kept) == 50
+
+
+def test_prune_keeps_recent_runs_past_the_count(tmp_path):
+    recent = [_run(tmp_path, age_days=0.01 * i) for i in range(55)]
+    runs.prune_runs(str(tmp_path))
+    assert len(runs.list_runs(str(tmp_path))) == 55
+    assert recent
+
+
+def test_prune_never_deletes_running(tmp_path):
+    running = _run(tmp_path, age_days=200, status="running")
+    runs.prune_runs(str(tmp_path))
+    assert runs.load_run(str(tmp_path), running["id"]) is not None
+
+
+def test_prune_drops_kept_sync_files_after_14_days(tmp_path):
+    old = _run(tmp_path, age_days=15, sync_kept=True)
+    fresh = _run(tmp_path, age_days=3, sync_kept=True)
+    for r in (old, fresh):
+        os.makedirs(os.path.join(runs.run_dir(r), "replaced"))
+        open(os.path.join(runs.run_dir(r), "replaced", "a.jpg"), "wb").close()
+    runs.prune_runs(str(tmp_path))
+    old_now = runs.load_run(str(tmp_path), old["id"])
+    assert old_now is not None and old_now["sync_kept"] is False
+    assert not os.path.exists(os.path.join(runs.run_dir(old), "replaced"))
+    assert runs.load_run(str(tmp_path), fresh["id"])["sync_kept"] is True
+    assert os.path.exists(os.path.join(runs.run_dir(fresh), "replaced", "a.jpg"))
+
+
+def test_delete_run(tmp_path):
+    done = _run(tmp_path)
+    running = _run(tmp_path, status="running")
+    runs.delete_run(done)
+    assert runs.load_run(str(tmp_path), done["id"]) is None
+    with pytest.raises(ValueError):
+        runs.delete_run(running)
+
+
+@pytest.mark.parametrize("bad", ["../x", "20261222-000000-zzzz", "", "20261222-000000-abcd/../../x"])
+def test_bad_run_id_rejected(tmp_path, bad):
+    assert runs.load_run(str(tmp_path), bad) is None
+
+
+def test_create_run_unwritable_raises(tmp_path):
+    (tmp_path / ".photoshell").write_text("not a folder")
+    with pytest.raises(RunsNotWritable):
+        runs.create_run(str(tmp_path), "run", ["A"], [])
