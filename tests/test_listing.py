@@ -260,3 +260,49 @@ def test_user_folder_named_scenes_is_listed(client, tmp_path):
     make_jpeg(blur / "selected" / "a.jpg")
     names = sorted(f["name"] for f in _get(client, "/api/photos", path=str(blur), recursive=1)["files"])
     assert names == ["a.jpg"]
+
+
+@EXIF
+def test_badges_use_the_file_cache(client, tmp_path, monkeypatch):
+    import search
+    shoot = tmp_path / "shoot"
+    for name in ("a.jpg", "b.jpg"):
+        make_jpeg(shoot / name, {"XMP-xmp:Rating": "2"})
+    reads = []
+    real_service = search.get_service
+
+    class Spy:
+        def json(self, paths, args, **kw):
+            reads.append(len(paths))
+            return real_service().json(paths, args, **kw)
+
+    monkeypatch.setattr(search, "get_service", lambda: Spy())
+    files = _get(client, "/api/photos", path=str(shoot), badges=1)["files"]
+    assert [f["badges"]["rating"] for f in files] == [2, 2] and sum(reads) == 2
+    _get(client, "/api/photos", path=str(shoot), badges=1)
+    assert sum(reads) == 2                                   # unchanged: not read again
+
+
+def test_large_reads_are_split_across_the_exiftool_pool(monkeypatch, tmp_path):
+    import search
+    import threading
+    paths = []
+    for i in range(120):
+        p = tmp_path / ("%03d.jpg" % i)
+        p.write_bytes(b"x")
+        paths.append(str(p))
+    calls = []
+
+    class Fake:
+        pool_size = 2
+
+        def json(self, files, args, **kw):
+            calls.append((threading.get_ident(), list(files)))
+            return [{"SourceFile": f} for f in files]
+
+    monkeypatch.setattr(search, "get_service", lambda: Fake())
+    search._cache.clear()
+    out = search._read(paths, search._BASE_TAGS, cached=True)
+    assert set(out) == set(paths)
+    assert len(calls) == 2 and sorted(f for _t, fs in calls for f in fs) == sorted(paths)
+    search._cache.clear()

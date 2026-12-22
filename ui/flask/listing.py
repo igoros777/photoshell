@@ -222,8 +222,12 @@ def add_badges(items, library=None):
             if _fresh(row, path):
                 facts[path] = _row_facts(row)
     rest = [i["path"] for i in items if i["path"] not in facts and not i.get("video")]
-    for path, rec in _read_tags(rest, _BADGE_TAGS).items():
-        facts[path] = _exif_facts(rec)
+    # the search engine's per-file cache: unchanged files aren't read again
+    import search                         # (search imports this module)
+    usable = [p for p in rest if "\n" not in p and "\r" not in p and search._utf8(p)]
+    for path, rec in search._read(usable, search._BASE_TAGS, cached=True).items():
+        if rec:
+            facts[path] = _exif_facts(rec)
     picked = picks_store.get(library, [i["path"] for i in items]) if library else None
     for item in items:
         f = facts.get(item["path"], {})

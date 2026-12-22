@@ -2,6 +2,7 @@
 exiftool (into a temporary table with the catalog's columns) otherwise.
 The SQL comes from functions/query.py, so both engines match alike."""
 
+import concurrent.futures
 import os
 import sqlite3
 import threading
@@ -41,6 +42,7 @@ def _covers(conn, folder):
 _cache = {}               # path -> (mtime_ns, size, record): unchanged files aren't re-read
 _cache_lock = threading.Lock()
 _CACHE_MAX = 100000
+_SPLIT_MIN = 50           # fewer files than this aren't worth a second exiftool
 _BASE_TAGS = [tag for tag, _kind in Q.COLUMNS.values() if tag]
 
 
@@ -63,9 +65,22 @@ def _read(paths, tags, cached):
         else:
             todo.append((p, key))
     args = ["-fast2", "-n"] + [exiftool_tag_arg(t) for t in tags]
-    for i in range(0, len(todo), 400):
-        batch = todo[i:i + 400]
-        recs = {r.get("SourceFile", ""): r for r in get_service().json([p for p, _k in batch], args, timeout=120)}
+    service = get_service()
+    # one batch per pooled exiftool (at most 400 files each), read in parallel
+    workers = max(1, int(getattr(service, "pool_size", 1) or 1))
+    size = min(400, max(_SPLIT_MIN, -(-len(todo) // workers)))
+    batches = [todo[i:i + size] for i in range(0, len(todo), size)]
+
+    def read(batch):
+        return batch, {r.get("SourceFile", ""): r
+                       for r in service.json([p for p, _k in batch], args, timeout=120)}
+
+    if len(batches) > 1 and workers > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(read, batches))
+    else:
+        results = [read(b) for b in batches]
+    for batch, recs in results:
         for p, key in batch:
             rec = recs.get(p, {})
             out[p] = rec
