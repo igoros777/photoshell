@@ -9,8 +9,8 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                       Browser                                │
-│  index.html + app.js + vendored libs (no build)              │
-│  (vanilla JS, no framework, Bootstrap 5.3 dark theme)        │
+│  index.html + app.js (classic) + main.js and modules/ (ES)   │
+│  vanilla JS, no framework, no build; Bootstrap 5.3 dark      │
 └──────────────────────────┬──────────────────────────────────┘
                            │ HTTP (JSON)
 ┌──────────────────────────▼──────────────────────────────────┐
@@ -21,6 +21,12 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 │  /api/browse      → filesystem navigation for folder picker  │
 │  /api/validate    → checks directory exists + photo count    │
 │  /api/folder_meta → exiftool metadata scan (GPS, captions)   │
+│  /api/folder_summary → coverage counts (catalog or scan)     │
+│  /api/photo_folders → folders below a path that hold photos  │
+│  /api/query       → the search bar (catalog / exiftool)      │
+│  /api/query/folders → folder-name suggestions for in:        │
+│  /api/ai_search   → Ollama keywords → catalog, within scope  │
+│  /api/copy_files  → copy photos, never overwriting           │
 │  /api/advisory    → pre-flight checks (GPS coverage, etc.)   │
 │  /api/preflight   → tool dependency check (exiftool, etc.)   │
 │  /api/ollama_models → lists installed models + vision flag   │
@@ -31,7 +37,7 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 │  /api/search/structured → structured search (async job)      │
 │  /api/search/count  → fast photo file count                  │
 │  /api/thumbnail   → thumbnails, disk-cached (ETag/304)       │
-│  /api/photos      → paginated photo file listing             │
+│  /api/photos      → photo listing (recursive, badges, pages) │
 │  /api/log         → log lines since N (line-based)           │
 │  /api/gps_data    → per-file GPS coordinates for map         │
 │  /api/blur_results → blur detection output (scenes/scores)   │
@@ -41,17 +47,20 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 │  /api/backup      → estimate + run .tar.gz archive           │
 │  /api/docs        → serves markdown docs for in-app reading  │
 │  /api/file_metadata → full EXIF or IPTC data for one file    │
-│  /api/catalog/*   → SQLite catalog: build/search/discover    │
+│  /api/catalog/*   → SQLite catalog: build/update/status/...  │
 │                                                              │
 │  constants.py           → shared PHOTO_EXTENSIONS, labels    │
 │  advisory_checks.py     → metadata pre-flight + GPS extract  │
 │  structured_search.py   → field discovery + filtering engine │
 │  catalog.py             → SQLite catalog search + discovery  │
+│  query.py               → search query → SQL (both engines)  │
 │                                                              │
 │  jobs.py: JobManager (line logs, folder locks, TTL)          │
 │  runs.py / run_recorder.py / snapshots.py: run records, undo │
 │  exiftool_service.py: pooled exiftool -stay_open reads       │
 │  thumbs.py: disk thumbnail cache                             │
+│  listing.py: recursive listing, badges, summaries            │
+│  search.py: runs a query on the catalog or via exiftool      │
 │  On-disk:   .photoshell/catalog.db, presets/, operations.jsonl│
 └──────────────────────────┬──────────────────────────────────┘
                            │ subprocess.Popen (list args, no shell)
@@ -80,7 +89,13 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 **No shell interpolation in subprocess calls.** The Flask app passes user input as list arguments to `subprocess.Popen`, never through `bash -c` with string interpolation. This eliminates command injection.
 
-**One run per folder.** Steps execute sequentially within a pipeline, and the JobManager (`jobs.py`) gives each pipeline, preview, undo and catalog build an exclusive lock on its folder (covering parent and subfolders); backups take a shared lock. A second job on a locked folder gets HTTP 409 with who holds it.
+**One run per folder.** Steps execute sequentially within a pipeline, and the JobManager (`jobs.py`) gives each pipeline, preview, undo and copy an exclusive lock on its folder (covering parent and subfolders); backups take a shared lock. A second job on a locked folder gets HTTP 409 with who holds it. Locks have a **scope**: catalog builds and updates lock the catalog database (`lock_scope="catalog"`, one writer per catalog), not a folder, so indexing never blocks a run and a run never blocks indexing; a run re-indexes the library folders it changed when it ends.
+
+**A browser workspace in ES modules.** `app.js` (a classic script) still owns the steps' settings, the log, Runs, Preview, the map, Blur and the modals. The workspace is native ES modules loaded by `static/js/main.js`, with no build step: a small store persisted to `localStorage` (`photoshell.ui.v1`; missing or mistyped values fall back to defaults) and `header.js`, `pipeline.js`, `inspector.js`, `grid.js`, `selection.js`, `filterbar.js`, `query.js`, `chips.js`, `drawer.js`, `settings.js`. `app.js` announces what happens as DOM events (`ps:folder`, `ps:job-started`, `ps:job-finished`, `ps:steps`) and the modules call back through `window.PS_LEGACY`. Pure modules (store, query parser, selection, labels, request building) are unit-tested with Node's built-in runner (`tests/js/*.test.mjs`).
+
+**One search, two engines.** The search bar's query (parsed in the browser by `query.js`) is turned into SQL by `functions/query.py` from whitelisted columns with bound parameters; text matching is `instr` on case-folded text, so `%` and `_` are literal. "Library" runs it on `<library>/.photoshell/catalog.db`; "This folder" does too when the folder is indexed, and otherwise reads the folder with exiftool into an in-memory table with the same columns and runs the same SQL, so both engines match alike.
+
+**Runs follow the photos' folders.** A selection in one folder runs there with a file list; a selection across folders (or shoots) runs as a project — one record per folder, undoable on its own — under the folder holding them; with no selection, every photo-holding folder below the open one. Create Project Folders, Contact Sheet and Update Catalog run once on the project folder.
 
 **Shared script helper.** `scripts/lib/common.sh` owns the environment check (bash 4.4+, GNU tools), the common options (`-r`, `-t`, `-n`, `--files-from`), file discovery, ok/skipped/failed counting and the exit code, `@@progress` lines, the UTF-8 IPTC write and the cached Geocod.io lookups. Each script still works on its own from the command line.
 
@@ -111,16 +126,22 @@ photoshell/
 │   ├── snapshots.py            # Metadata snapshot, diff and undo
 │   ├── exiftool_service.py     # Pooled exiftool -stay_open for reads
 │   ├── thumbs.py               # Disk thumbnail cache
+│   ├── listing.py              # Recursive listing, badges, folder summaries
+│   ├── search.py               # Runs a search on the catalog or via exiftool
 │   ├── requirements.txt        # Python dependencies (flask>=3.0)
 │   ├── functions/
-│   │   ├── constants.py        # Shared constants (extensions, labels)
+│   │   ├── constants.py        # Shared constants (extensions, labels, skipped folders)
+│   │   ├── query.py            # Search query -> SQL
 │   │   └── advisory_checks.py  # Pre-flight metadata validation
 │   ├── templates/
 │   │   └── index.html          # Single-page application
 │   └── static/
 │       ├── css/style.css       # DaVinci Resolve-inspired theme
-│       ├── js/app.js           # Frontend logic (vanilla JS)
+│       ├── js/app.js           # Steps, log, runs, preview, map, blur, modals
+│       ├── js/main.js          # Workspace entry (ES module) and store
+│       ├── js/modules/         # Workspace modules (grid, search, inspector, ...)
 │       └── vendor/leaflet/     # Leaflet.js + MarkerCluster (vendored)
+├── tests/                      # pytest suite; tests/js/*.test.mjs (node --test)
 ├── docs/                       # Per-script documentation (markdown)
 ├── images/                     # README screenshots
 ├── DESIGN.md                   # Design system specification
@@ -135,7 +156,9 @@ photoshell/
 - **CSRF:** Origin/Referer header validation on all POST/PUT/DELETE requests
 - **Debugger:** the Werkzeug debugger runs only with `--debug`, and only on loopback
 - **Destructive endpoints:** catalog build/remove and backup require an exact folder path (no prefix matching); run ids are validated before any run folder is opened, and Apply's file lists must stay inside their folder
-- **exiftool arguments:** paths with line breaks are rejected (paths are passed one per line via `-@ -`); structured-search fields must be plain tag names
+- **exiftool arguments:** paths with line breaks are rejected (paths are passed one per line via `-@ -`); structured-search fields and `tag:` names must be plain tag names
+- **Search SQL:** built only from whitelisted column maps; every value is a bound parameter
+- **Copying:** `/api/copy_files` only creates new files (never overwrites) and refuses `.photoshell` folders as a destination
 - **Config files sourced by bash** (`photofolders.config.sh`) are written with shell-quoted values
 - **Path traversal:** All file-serving endpoints validate paths stay within the project directory
 - **XSS:** User-derived content goes through `textContent` or `escapeHtml()` before any `innerHTML`

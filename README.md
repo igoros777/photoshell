@@ -156,7 +156,7 @@ flowchart TD
 
 ## Web UI
 
-PhotoShell includes an optional Flask-based web interface for workflow orchestration. Instead of running scripts individually from the command line, the web UI lets you configure, validate, and execute your entire photo workflow from a browser.
+PhotoShell includes an optional Flask-based web interface: a photo-centric workspace where you look through a shoot (or search all of them), pick photos, and run steps on exactly those — with a preview first and undo afterwards.
 
 ### Quick Start
 
@@ -171,48 +171,69 @@ Use `--host` and `--port` to customize the bind address (e.g., `python3 app.py -
 
 The server listens on `127.0.0.1` only. Under WSL, a browser on the same Windows PC normally reaches it at `http://localhost:5050` (WSL forwards localhost); if it doesn't, start the server with `--host 0.0.0.0`. To use it from another machine, start it with `--host 0.0.0.0`: anyone who can reach the port can read and change your photos, so only do this on a trusted network. Extra host names used to reach the server go in `PHOTOSHELL_ALLOWED_HOSTS` (comma-separated). `--debug` turns on the Werkzeug debugger (localhost only).
 
-### Features
+### The workspace
 
-- **Sidebar + inspector layout** — select workflow steps in the sidebar, configure each step's options in the main panel
-- **Folder browser** — navigate and select photo directories on the server via a built-in file browser modal
-- **Folder validation** — verify directories exist, see photo counts, GPS coverage percentage, and metadata stats
-- **Pipeline visualization** — watch workflow steps light up in real-time as they execute (pending → running → done/failed)
+One screen: the photos fill the middle, the steps are on the left (Run and Preview always in view), the clicked photo or step is on the right, and Runs / Log / Preview sit in a panel at the bottom. The header shows the open folder (click it for recent folders), its photo count, GPS share and dates, the library catalog's state and Settings. The last folder, recent folders, library, view, search and layout are remembered between visits.
+
+- **Photos and subfolders** — the grid shows the folder's photos and every photo below it, each with its subfolder; "This level only" shows just the folder. Hidden folders and Blur's output folders are never listed. Badges: GPS, caption, keyword count, RAW, video, Blur score, stock-check results.
+- **Selection** — click, Shift-click (range), Ctrl/Cmd-click (toggle), Ctrl/Cmd-A (every matching photo), Esc (none), All / None / Invert. **Run and Preview act on the selected photos** — in one folder, or across subfolders and shoots (one undoable record per folder); with nothing selected, on every photo-holding folder below the open one. The Run button says what will happen ("Run 2 steps on 3 photos").
+- **Coverage chips** — GPS 13/21 · Caption 0/21 · Keywords 2/21 · Headline 0/21. A chip shows the photos missing that field; "▸ Annotate" / "▸ Fill GPS" ticks the step that fills it in and selects those photos.
+- **Copy selected to…** — copies the selected photos into another folder, never overwriting ("a (2).jpg").
+- **Inspector** — the clicked photo's preview, one-line camera summary (`X-T3 · XF16-55 @ 23mm · f/8 · 1/250 · ISO 160 · 2021-07-04 06:08 · Lewes, DE`), headline, caption, keywords and GPS; or the clicked step's settings.
+
+### Search
+
+One search bar: **This folder** (and below) or **Library** (every shoot). Narrow by folder names with `in:` — `in:2025 fountain`, `in:"Longwood Gardens" sunrise` (every `in:` term must appear in the folder path below the library). Typing `in:` suggests folder names; `camera:` and `lens:` suggest values.
+
+| Search for | Example |
+|---|---|
+| Words (name, caption, headline, keywords, description, place, camera, lens) | `sunrise`, `"golden hour"` |
+| Folder | `in:2025`, `in:"Longwood Gardens"` |
+| A field | `camera:X-T3`, `lens:16-55`, `kw:sunset`, `caption:barn`, `place:Lewes`, `file:DSC_` |
+| Numbers | `iso:>3200`, `f:2.8..5.6`, `focal:35` |
+| Dates | `date:2025-06`, `date:2025-06-01..2025-06-09` |
+| Has / missing | `has:gps`, `!caption` (gps, caption, keywords, headline, description) |
+| Media | `type:video` |
+| Any metadata field | `tag:EXIF:LensModel=XF16-55`, `tag:Headline~^Sun` (regex) |
+| EXIF or IPTC fields only | `exif:fujifilm`, `iptc:wedding` |
+| Pattern | `/^DSC_\d+/` |
+
+"This folder" uses the library catalog when the folder is indexed, and otherwise reads the photos with exiftool. **✨** turns a plain-language description into keywords with a local Ollama model and searches the catalog within the same scope and folder limits.
+
+### Library and catalog
+
+Set the library folder once in **Settings** (the folder holding all your shoots). Its SQLite catalog (`<library>/.photoshell/catalog.db`) is built, updated, pruned or removed there; it records each file's modification time, so **Update** re-indexes changed photos and drops deleted ones. Opening a folder inside the library updates it in the background, and every run updates the folders it changed. Catalog work never blocks runs.
+
+### Steps and tools
+
+- **Folder browser and drag-and-drop** — browse folders on the server, or drop one onto the page
+- **Pipeline visualization** — watch steps light up as they run (pending → running → done/failed), with per-step progress
 - **Step ordering validation** — warns if steps are in a suboptimal order (e.g., GPS Fill should run before Geo Rename)
-- **Advisory pre-flight checks** — detects potential issues before execution (missing GPS, existing metadata that would be overwritten, etc.)
+- **Checks and advisories** — tool checks and pre-flight advisories (missing GPS, data that would be overwritten) behind a badge in the header
 - **Ollama integration** — auto-discovers installed models, flags vision-capable models, validates that the Ollama server is running
 - **Prompt management** — browse, preview, edit, and save prompts for the Ollama annotation workflows
-- **Structured search** — discover available EXIF/IPTC fields from your photos, then search by numeric ranges (aperture, focal length, ISO), date ranges, camera model, lens, file type, keywords, and captions with PCRE regex support. Parallel exiftool processing for large collections. Paginated results with thumbnail prefetching.
-- **Text search** — grep-style metadata search across files with field and media type filters, results shown as thumbnail grid with photo preview modal
-- **Photo thumbnails** — browse photos as a lazy-loaded thumbnail grid with "Load more" pagination, click to preview full-size images
 - **Streaming logs** — line-based log streaming with line numbers, step header highlighting, and scroll-lock indicator
-- **Metadata coverage** — shows GPS, Caption, UserComment, Keywords coverage, camera model breakdown, and date range with option to scan all files
 - **Set GPS location** — geocode a place name via Geocod.io and write GPS coordinates to photos, with optional randomized spread within a radius (miles, km, yards, meters) for natural distribution
 - **GPS map** — interactive Leaflet.js map with clustered markers colored by camera model, click markers for thumbnail + metadata popup (OpenStreetMap tiles, darkened to match the theme; set `PHOTOSHELL_TILE_URL` for another XYZ tile source)
 - **Blur comparison** — before/after slider comparing blurriest vs sharpest photos per scene, with filmstrip navigation and blur score badges
-- **Content view tabs** — toggle between Thumbnails, Map, and Blur Comparison views
 - **Workflow presets** — save, load, and delete named workflow configurations as JSON presets
-- **Preview, undo and run history** — see what the selected steps would change before running them (and untick photos to leave out); every run is kept per folder with exactly what it changed, and can be undone (see below)
-- **Multi-folder project mode** — auto-detect subfolders with photos, run the full pipeline across all subfolders sequentially, skip failures and continue
-- **Photo catalog** — index EXIF/IPTC metadata from large photo collections into SQLite for instant searching. Build, update, prune, and remove catalogs from the UI. Structured filters (numeric ranges, date ranges, camera model dropdowns, keyword search) plus free-text search across all fields. Parallel exiftool workers with real-time progress bar. Now also indexes ImageDescription and UserComment fields.
-- **AI search** — describe what you're looking for in plain language and Ollama generates search keywords + synonyms, then SQL matches them against your catalog metadata (descriptions, captions, headlines, keywords, locations). Four search modes: General, Mood/Atmosphere, Subject/Activity, and Location/Setting.
+- **Preview, undo and run history** — see what the ticked steps would change before running them (and untick photos to leave out); every run is kept per folder with exactly what it changed, and can be undone (see below)
 - **Metadata replace** — find and replace text across 20 EXIF/IPTC/XMP fields with keyword-aware handling, regex, case-insensitive matching, and field discovery
 - **Copyright / Creator** — batch-write photographer name, copyright, email, website, credit, source to all photos with `%Y` year substitution
 - **Consistency audit** — Ollama-powered detection of outliers in AI-generated descriptions (wrong event names, location mismatches, tone drift) with 4 selectable prompts
-- **EXIF/IPTC viewer** — click any photo thumbnail to preview it, then view full EXIF or IPTC metadata in a scrollable table with one click
-- **Drag-and-drop** — drop a folder onto the UI to set the photo directory
-- **Contact sheet splitting** — automatically split large collections across multiple sheets (configurable max images per sheet)
+- **Photo preview** — double-click a photo for the full-size preview, with Rotate, EXIF and IPTC tables, and Download
+- **Contact sheet splitting** — automatically split large collections across multiple sheets (configurable max images per sheet); in a run across folders, one sheet covers them all
 - **Stock compliance** — validate photos against stock agency submission rules (Shutterstock, Adobe Stock, Getty, Alamy, and 5 more) checking file size, dimensions, format, color space, and metadata. Per-file pass/fail/warning results shown as colored tags on thumbnails with a click-to-expand detail modal
 - **Author profiles** — save and load photographer identity (name, copyright, email, website, credit, source) as named profiles in the Copyright/Creator step. Dropdown with email + URL preview, auto-fill copyright from author name
-- **Create Project Folders** — new workflow step wrapping `photofolders.sh` to create standardized folder hierarchies with a visual equipment editor, config load/save, and dry-run preview
+- **Create Project Folders** — wraps `photofolders.sh` to create standardized folder hierarchies with a visual equipment editor, config load/save, and dry-run preview
 - **Backup** — create timestamped archives with size estimation. Compression options: none (default for photos), pigz (parallel, `-0` store mode), gzip, or auto-detect. Cancel button removes incomplete archives
-- **Keyboard shortcuts** — `R` (run), `Esc` (cancel), `/` (focus path), `V` (validate), `?` (help)
+- **Keyboard shortcuts** — `R` (run), `/` (folder), `V` (validate), `?` (help), `Ctrl/Cmd-A` (select all), `Esc` (clear the selection, or cancel a run)
 - **Completion sounds** — audio notification on pipeline success or failure
-- **Responsive** — works on desktop and mobile viewports
 
 ### Preview, undo and run history
 
-- **Preview** (next to Run) dry-runs the selected steps and shows, per step, each photo's field: *now* → *would become*, plus renames. Nothing is written and no AI model is called (AI fields show "written by the model"). Untick photos to leave them out, then **Apply to N photos** runs the same steps on the ticked photos only. Later steps are previewed against the photos as they are now.
-- **Runs panel** (under the log) lists every run for the folder, newest first, and survives page reloads and app restarts. **Changes** shows photo / field / before / after and renames; **Log** shows the run's log; a run still working after a reload is picked up again.
+- **Preview** (next to Run) dry-runs the ticked steps on the same photos Run would act on (the selection, if any) and shows, per step, each photo's field: *now* → *would become*, plus renames. Nothing is written and no AI model is called (AI fields show "written by the model"). Untick photos to leave them out, then **Apply to N photos** runs the same steps on the ticked photos only. Later steps are previewed against the photos as they are now.
+- **Runs** (a tab of the bottom panel) lists every run for the folder, newest first, and survives page reloads and app restarts. **Changes** shows photo / field / before / after and renames; **Log** shows the run's log; a run still working after a reload is picked up again.
 - **Undo this run** puts back every field the run changed and reverses its renames. A field changed again since the run (by hand, by another run or another app) is left alone and listed as skipped. Undo is itself a run, so it can be undone ("redone"). Sync EXIF & Rename keeps the exports it replaces for 14 days, so its undo restores them byte for byte; after that it restores fields and names only.
 - **What isn't undone:** files a run creates (contact sheets, Blur's `analyzed`/`selected` folders, backups, catalog and Stock Compliance results). Undo restores EXIF, IPTC and XMP fields and file names; it can't bring back embedded data a step deletes outright, such as an embedded thumbnail or camera maker notes removed by Scrub with `all`. Changes and the undo log name anything that can't be restored. Runs made before 1.9.0 have no record.
 - **Where it's kept:** `<photo folder>/.photoshell/runs/<run id>/` holds the run's log and what it changed (metadata only, never pixels). Runs are kept 90 days and at most 50 per folder; **Delete** removes one (it can't be undone after that).

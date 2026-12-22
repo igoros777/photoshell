@@ -1,25 +1,25 @@
 # PhotoShell Web UI
 
-The PhotoShell web interface lets you configure, validate, and run your photo processing workflow from a browser — no command line needed.
+The PhotoShell web interface lets you look through a shoot, pick photos, and run steps on exactly those — with a preview first and undo afterwards — from a browser, no command line needed.
 
 ![](../images/14kej7c98tnlup988xaxeaf1njo.jpg)
 
 ## Quick Start
 
-1. Set the **Target Folder** to a directory containing photos
-2. Click the **validate** button (checkmark) to confirm the folder exists and has photos
-3. **Enable workflow steps** by checking them in the sidebar
-4. Click **Run Pipeline** (or press `R`)
+1. Click the **folder button** in the header (or press `/`) and type, paste or browse to a folder of photos. Recent folders are listed there too.
+2. Tick the **steps** to run in the left column; click a step to see its settings on the right.
+3. Optionally **select photos** in the grid (click, Shift-click, Ctrl/Cmd-click). With nothing selected, steps act on the whole folder.
+4. Click **Preview** to see what would change, or **Run** (`R`). The button says what will happen, e.g. "Run 2 steps on 3 photos".
 
 ## Layout
 
-The UI has three areas:
+- **Header** — the open folder (click it for recent folders, the path box, browse and backup), how many photos it holds, GPS share and date range, the library catalog's state, a badge for checks and advisories, and **Settings** (gear).
+- **Left: pipeline** — the steps (grouped as before) with **Run**, **Preview**, **Validate** and **Reset** always in view at the bottom.
+- **Middle: photos** — the search bar, coverage chips, the Grid / Map / Blur views and the selection bar.
+- **Right: inspector** — the clicked photo (preview, camera line, headline, caption, keywords, GPS) or the clicked step's settings. Collapse it with its button; the grid stays where it was.
+- **Bottom: panel** — **Runs**, **Log** and **Preview** tabs. Closed until you run, preview or undo something; drag its top edge to resize. When a run ends while it's closed, a toast offers **Show**.
 
-- **Sidebar** (left) — folder path, step checklist, Run/Validate buttons, presets, shortcuts
-- **Inspector** (center) — configuration options for the selected step
-- **Pipeline strip** (top of inspector) — visual progress of running steps
-
-Click any step name in the sidebar to see its configuration options in the inspector panel.
+PhotoShell remembers the last folder, recent folders, the library, the view, the search and the panel layout between visits.
 
 ## Workflow Steps
 
@@ -94,32 +94,84 @@ The **Annotate - Description**, **Annotate - Keywords**, **Annotate - Headline**
 - The preflight check verifies that `ollama serve` is running before execution
 - **Prompts** can be browsed, previewed, edited temporarily, or saved to the prompts file
 
-## Validation & Pre-Flight
+## Checks and advisories
 
-Before running, click **Validate** to check:
+**Validate** (`V`) checks the tools (exiftool, ImageMagick, Ollama, curl, jq), the step order, and advisories (missing GPS, fields that would be overwritten). Results appear behind the **badge** in the header (and open when there's a problem); advisories found when a folder opens show a toast. Step-order concerns stay in the left column above Run, with **Use suggested order** and **Keep my order**.
 
-- **Tool check** — are exiftool, ImageMagick, Ollama, curl, jq installed?
-- **Advisory checks** — do photos have GPS? Are metadata fields already populated? Will data be overwritten?
-- **Step order** — are steps in a logical sequence?
+## Photos
 
-## Photo Browsing
+The grid shows every photo in the folder **and in its subfolders** (each with its subfolder under the name). **This level only** shows just the folder's own photos. Hidden folders (`.photoshell`) and Blur's output folders (`analyzed`, `scenes`, and `selected` beside `analyzed`) are never shown as photos.
 
-After validating a folder, photos appear as a **thumbnail grid** with lazy loading and "Load more" pagination. Three content view tabs let you switch between:
+Badges on each photo: GPS, caption, keyword count, RAW, video, the Blur score (after Detect Blurry Photos) and stock-check results. Photos load as you scroll.
 
-- **Thumbnails** — browse photos visually, click to preview
-- **Map** — GPS locations on a dark CartoDB map with clustered markers colored by camera model
-- **Blur Comparison** — before/after slider comparing blurriest vs sharpest photos (available after running Blur Detect)
+- **Click** a photo to select it and show it in the inspector; **double-click** (or **Open** in the inspector) for the full-size preview.
+- **Shift-click** selects a range, **Ctrl/Cmd-click** adds or removes one, **Ctrl/Cmd-A** selects every photo that matches (also ones not loaded yet), **Esc** clears the selection.
+- From the keyboard: arrows move, **Space** selects, **Enter** shows the photo in the inspector.
+- The selection bar: **All**, **None**, **Invert** and **Copy selected to…** (makes copies in another folder; a name already there becomes "a (2).jpg", so nothing is overwritten).
 
-## Photo Preview Modal
+Three views: **Grid**, **Map** (GPS locations, clustered, coloured by camera) and **Blur** (before/after slider, after Detect Blurry Photos).
 
-Click any thumbnail to open a full-size preview. The modal header has four buttons:
+## Coverage chips
 
-- **Rotate** — counterclockwise 90° rotation with auto-scaling
-- **EXIF** — view full EXIF metadata in a scrollable table
-- **IPTC** — view full IPTC metadata in a scrollable table
-- **Download** — download the original full-resolution file
+Under the search bar: **GPS 13/21 · Caption 0/21 · Keywords 2/21 · Headline 0/21**, with the date range and cameras, counted over the folder and everything below it (or over the library in Library scope).
 
-The footer shows the full file path and any available metadata (camera, lens, date, aperture, ISO, GPS, headline, caption, keywords).
+- Click a chip to show the photos **without** that field (it adds `!gps`, `!caption`… to the search).
+- **▸ Fill GPS / ▸ Annotate** next to a chip ticks the step that fills it in, selects the photos without it and opens the step's settings — ready for Preview or Run.
+
+## Search
+
+One search bar, with a switch: **This folder** (the open folder and below) or **Library** (every shoot, from the library catalog). Results fill the grid; in Library results each photo shows its folder as a link that opens it.
+
+Limit by folder name with `in:` — usually you search across shoots but narrow by the folder: `in:2025 fountain`, `in:"Longwood Gardens" sunrise`. Several `in:` terms must all appear in the photo's folder path (below the library); case doesn't matter and `%`, `_` and other characters are taken literally. Typing `in:` suggests folder names; `camera:` and `lens:` suggest values seen.
+
+| Search for | Type | Finds photos… |
+|---|---|---|
+| Words | `sunrise`, `"golden hour"` | with the words in the file name, caption, headline, keywords, description, place, camera or lens |
+| Folder | `in:2025`, `in:"Longwood Gardens"` | whose folder path contains the text |
+| Field text | `camera:X-T3`, `lens:16-55`, `kw:sunset`, `caption:barn`, `headline:`, `description:`, `place:Lewes`, `file:DSC_` | whose field contains the text |
+| Numbers | `iso:>3200`, `iso:<=800`, `f:2.8..5.6`, `focal:35` | in the range (`>`, `>=`, `<`, `<=`, `=` or `a..b`) |
+| Dates | `date:2025-06`, `date:2025-06-01..2025-06-09`, `date:>=2025-01` | taken on that day, month or year, or in the range |
+| Has / missing | `has:gps`, `!caption` | with / without GPS, a caption, keywords, a headline or a description |
+| Media | `type:video`, `type:photo` | of that type (videos show a video badge) |
+| Any field | `tag:EXIF:LensModel=XF16-55`, `tag:Headline~^Sun` | whose field equals the value, or matches the regular expression after `~` |
+| EXIF or IPTC only | `exif:fujifilm`, `iptc:wedding` | with the words in the EXIF (camera, lens, description, comment) or IPTC (headline, caption, keywords, copyright, credit, source, place) fields only |
+| Pattern | `/^DSC_\d+/` | whose text matches the regular expression |
+
+Each term shows as a chip under the bar; **×** removes it. Unknown fields are reported under the bar and searched as plain words.
+
+**This folder** uses the library catalog when the folder is inside the library and indexed, and otherwise reads the photos directly (slower on big folders). **Library** needs the catalog: "Build…" opens Settings. In Library scope, `tag:` works only for fields the catalog has; other tags are noted and ignored.
+
+**✨** searches with AI (Ollama): describe what you're looking for in the search box, pick the search mode and model in the ✨ menu, and a local model turns it into keywords and synonyms that are matched against the catalog — within the same scope and `in:` limits. Needs the catalog and `ollama serve`.
+
+## Library and catalog (Settings)
+
+Set the **library folder** once in **Settings** (gear) — the folder that holds all your shoots. Its catalog (`<library>/.photoshell/catalog.db`) makes Library search instant.
+
+- **Build** indexes every photo; **Update** re-indexes new and changed photos and drops deleted ones; **Prune** drops entries for missing files; **Remove** deletes the catalog. Build options limit file types, depth and name patterns.
+- It stays fresh by itself: opening a folder inside the library updates that folder's entries in the background (the header shows "updating…"), and every run updates the folders it changed.
+- Catalog work never blocks Run, Preview or Undo.
+
+## Preview
+
+**Preview** shows what the ticked steps would change without changing anything: for each step, each photo's field as it is *now* and what it *would become*, and any renames. It covers the same photos Run would (the selection, if any). AI steps show "written by the model" (no model is called); Consistency Audit can't be previewed (it needs the model). Untick photos to leave them out, then click **Apply to N photos** to run the same steps on the ticked photos only. Later steps are previewed against the photos as they are now, not as earlier steps would leave them.
+
+## Runs and Undo
+
+The **Runs** tab of the bottom panel lists every run for the folder (for a folder with subfolders, also their runs). It survives reloads; a run still working after a reload is picked up again.
+
+- **Log** shows the run's saved log; **Changes** shows photo, field, before and after, and renames.
+- **Undo** puts back every field the run changed and reverses its renames. Anything changed again since (by hand or by another run) is left as it is and listed as skipped. An undo can itself be undone.
+- **Delete** removes a run's record; it can't be undone after that.
+
+Undo doesn't delete files a run created (contact sheets, Blur's folders, backups), and it can't bring back embedded data a step deletes outright (an embedded thumbnail or camera maker notes removed by Scrub with `all`); Changes and the undo log say so when that happens. Records live in the photo folder's hidden `.photoshell/runs/` folder for 90 days (at most 50 per folder). Only one run, preview or undo can work on a folder at a time.
+
+## Runs across subfolders and shoots
+
+- **Selected photos in one folder:** the steps run on those photos, in that folder.
+- **Selected photos in several folders** (subfolders, or shoots in Library results): the steps run folder by folder, each folder getting its own record (undoable on its own) under one project run. The folder holding them all (the open folder, or the library) is locked while it runs.
+- **Nothing selected:** the steps run on every folder that holds photos at or below the open folder (with **This level only**, just the folder itself).
+- **Create Project Folders**, **Contact Sheet** and **Update Catalog** are about the folder as a whole: in a run across folders they run once on the open folder (Create first, the others last), and the contact sheet covers all of it.
+- Steps that don't take a list of photos (Detect Blurry Photos, Consistency Audit, Contact Sheet, Stock Compliance) look at whole folders even when photos are selected.
 
 ## Workflow Presets
 
@@ -131,52 +183,13 @@ Save your current step configuration as a named preset for reuse:
 
 Presets are stored as JSON files in `.photoshell/presets/`.
 
-## Preview
+## Photo Preview
 
-**Preview** (next to Run) shows what the selected steps would change without changing anything: for each step, each photo's field as it is *now* and what it *would become*, and any renames. AI steps show "written by the model" (no model is called). Consistency Audit can't be previewed (it needs the model). Untick photos to leave them out, then click **Apply to N photos** to run the same steps on the ticked photos only. Later steps are previewed against the photos as they are now, not as earlier steps would leave them.
-
-## Runs and Undo
-
-The **Runs** panel under the log lists every run for the folder (for a project folder, also its subfolders' runs). It opens while a run is active and survives reloads; a run still working after a reload is picked up again.
-
-- **Log** shows the run's saved log; **Changes** shows photo, field, before and after, and renames.
-- **Undo** puts back every field the run changed and reverses its renames. Anything changed again since (by hand or by another run) is left as it is and listed as skipped. An undo can itself be undone.
-- **Delete** removes a run's record; it can't be undone after that.
-
-Undo doesn't delete files a run created (contact sheets, Blur's folders, backups), and it can't bring back embedded data a step deletes outright (an embedded thumbnail or camera maker notes removed by Scrub with `all`); Changes and the undo log say so when that happens. Records live in the photo folder's hidden `.photoshell/runs/` folder for 90 days (at most 50 per folder). Only one run, preview or undo can work on a folder at a time.
-
-## Search
-
-The search panel has four tabs:
-
-### Structured Search
-Discover available EXIF/IPTC fields from your photos, then filter by numeric ranges, date ranges, camera model, lens, file type, keywords, and captions. Results appear as a thumbnail grid with pagination.
-
-### Text Search
-Grep-style metadata search with field and media type filters. Press Enter in the query field to search. An elapsed time indicator shows on the button during search.
-
-### Catalog
-Build a SQLite index of EXIF/IPTC metadata for instant searching across large collections. Supports build, update, prune, and remove operations. Includes both quick search (free text across all fields) and structured filters (same layout as the Structured tab). See the **Catalog** section below.
-
-### AI Search
-Semantic search powered by Ollama. Describe what you're looking for in natural language (e.g., "photos of children playing on a beach at sunset") and Ollama generates search keywords and synonyms from your description, then SQL matches them across all catalog text fields (ImageDescription, UserComment, Caption, Headline, Keywords, location). Requires a catalog and a running Ollama server. Four search modes: General, Mood/Atmosphere, Subject/Activity, and Location/Setting. Results ranked by keyword match count with a 1-10 relevance score and metadata snippets. The generated keywords are displayed so you can see exactly what was searched.
-
-## Photo Catalog
-
-For large photo collections (thousands of files), the Catalog tab provides instant metadata search via a SQLite index:
-
-1. Enter a directory and click **Build** to index all photos
-2. A progress bar shows real-time indexing status
-3. Use **quick search** for free-text queries or **Discover Fields** for structured filters
-4. **Update** adds new files incrementally, **Prune** removes entries for deleted files
+Double-click a photo (or **Open** in the inspector) for a full-size preview. Its buttons: **Rotate**, **EXIF** and **IPTC** (the full metadata in a table) and **Download** (the original file). The footer shows the path, headline, caption, description and keywords.
 
 ## Drag-and-Drop
 
-Drop a folder from your file manager onto the UI to set the photo directory. A full-page overlay with a dashed border appears while dragging.
-
-## Multi-Folder Project Mode
-
-When you select a folder that contains subfolders with photos, PhotoShell auto-detects them. The pipeline runs across all subfolders sequentially, skipping failures and continuing with the rest.
+Drop a folder from your file manager onto the page to open it.
 
 ## Backup
 
@@ -186,19 +199,20 @@ Create a timestamped `.tar.gz` archive of the photo directory before processing.
 
 | Key | Action |
 |-----|--------|
-| `R` | Run the pipeline |
-| `Esc` | Cancel a running pipeline |
-| `/` | Focus the folder path input |
+| `R` | Run |
+| `/` | Open the folder menu (path box) |
 | `V` | Validate the workflow |
 | `?` | Show this help |
+| `Ctrl/Cmd-A` | Select every photo that matches |
+| `Esc` | Clear the selection; with nothing selected, cancel a running pipeline |
+| Arrows, `Space`, `Enter` | In the grid: move, select, show in the inspector |
 
-Shortcuts are disabled when a text field is focused.
+Shortcuts are disabled while typing in a field.
 
 ## Other Controls
 
-- **Reset** button (below Validate) — resets all workflow settings to defaults
-- Clicking a sidebar step again closes its inspector panel
-- Clicking outside the inspector panel closes it
+- **Reset** (bottom of the left column) resets all step settings to their defaults.
+- Clicking a step again closes its settings; clicking in the photo area closes them too.
 
 ## Design
 

@@ -1,5 +1,59 @@
 # Changelog
 
+## 2.0.0 — 2026-12-22
+
+A photo-centric workspace. The photos fill the middle of the screen; you select photos and run steps on exactly those — in one folder, across subfolders, or across shoots found by searching the whole library — with a preview first and undo afterwards. One search bar replaces the four-tab search panel, and the library catalog keeps itself up to date.
+
+### Upgrading from 1.9.0
+- **The Search panel is gone.** Its four tabs are replaced by the search bar above the photos:
+
+  | 1.9.0 | 2.0.0 |
+  |---|---|
+  | Structured tab | `camera:`, `lens:`, `iso:>3200`, `f:2.8..5.6`, `date:2025-06`, `has:gps`, `!caption`, or `tag:Name=value` / `tag:Name~regex` for any field |
+  | Text tab: regex, EXIF-only / IPTC-only | `/regex/`, `exif:word`, `iptc:word` |
+  | Text tab: video media type | `type:video` |
+  | Text tab: fuzzy matching (fzf) | dropped; suggestions while typing replace it |
+  | Text tab: "Copy matches to…" | "Copy selected to…" on the selection |
+  | Catalog tab: quick search and filters | the search bar in **Library** scope |
+  | AI Search tab | the ✨ button and its menu |
+- **Catalog actions moved to Settings** (gear in the header): set the library folder once, then Build, Update, Prune or Remove its catalog there. Builds target the library only.
+- **Folders show the photos in their subfolders too** (each labelled with its subfolder). Tick **This level only** for the old view. With nothing selected, Run acts on every photo-holding folder below the open folder, at any depth (1.9.0 only looked one level down, and only when the folder itself held no photos).
+- **Contact Sheet, Create Project Folders and Update Catalog run once on the open folder** in a run across folders (Create first, the others last; the contact sheet covers the whole project), not once per subfolder.
+- **A selection across folders locks the folder holding them all** (the open folder, or the library for a library selection) while it runs.
+- **Catalog builds no longer lock photo folders:** they lock the catalog file, so runs and indexing don't wait for each other. Existing catalogs are upgraded in place (new columns are added) on the next update.
+- The old metadata-coverage strip and the photo summary line under each thumbnail are gone: the coverage chips and the inspector show that now. `Esc` with photos selected clears the selection (it cancels a run only when nothing is selected).
+
+### Workspace
+- **Layout:** header (open folder with recent folders, photo count, GPS share, dates, library state, settings), the steps on the left with **Run and Preview always in view**, photos in the middle, the clicked photo or step on the right (collapsible), and **Runs / Log / Preview** in a bottom panel that opens when something happens and remembers its height.
+- **Remembered between visits:** the last folder and 10 recent ones, the library, the view (Grid / Map / Blur), the search and its scope, and the panel layout.
+- **Checks and advisories** move to a badge in the header (with toasts) instead of cards above the photos.
+
+### Photos and selection
+- **Grid:** the folder and everything below it, 200 photos a page as you scroll, with badges for GPS, caption, keyword count, RAW, video, Blur score and stock-check results; file names shortened in the middle.
+- **Select** with click, Shift-click, Ctrl/Cmd-click, Ctrl/Cmd-A (every matching photo, also ones not loaded yet), Esc, or the keyboard (arrows, Space, Enter). **All · None · Invert · Copy selected to…** in the selection bar.
+- **Run and Preview act on the selection.** The button says what will happen ("Run 2 steps on 3 photos"). A selection across folders becomes a project run with one undoable record per folder. Preview now covers exactly the photos the run would.
+- **Inspector:** the clicked photo's preview, a one-line camera summary (camera · lens @ focal length · aperture · shutter · ISO · date · place), headline, caption, keywords and GPS; or the clicked step's settings.
+- **Coverage chips:** GPS 13/21 · Caption 0/21 · Keywords 2/21 · Headline 0/21 over the folder and below; a chip shows the photos missing that field, and "▸ Annotate" / "▸ Fill GPS" ticks the step that fills it in and selects those photos.
+- **Copy selected to…** copies photos into another folder without ever overwriting ("a (2).jpg").
+
+### Search
+- **This folder** or **Library**, narrowed by folder names: `in:2025 fountain`, `in:"Longwood Gardens" sunrise` (every `in:` term must appear in the folder path below the library; `%`, `_` and other characters are literal). Typing `in:` suggests folder names; `camera:` and `lens:` suggest values seen.
+- Library results show each photo's folder as a link that opens it; photos indexed but since moved or deleted show as missing and can't be selected.
+- "This folder" uses the library catalog when the folder is indexed and otherwise reads the photos (with the same matching rules either way).
+- **✨ AI search** works within the same scope and folder limits.
+
+### Library catalog
+- Records each file's modification time; **Update** re-indexes new and changed photos and drops deleted ones within the folder it's given.
+- **Kept fresh in the background:** opening a folder inside the library updates it, and every run (and undo) updates the folders it changed.
+
+### API
+- New: `GET /api/photos?recursive=1&badges=1&media=all`, `GET /api/folder_summary`, `GET /api/photo_folders`, `POST /api/query`, `GET /api/query/folders`, `POST /api/catalog/update`, `POST /api/copy_files`, `GET /api/file_metadata?group=summary`.
+- `/api/run` and `/api/runs/<id>/undo` take `library` (re-index after); `/api/preview` takes `files`; `/api/ai_search` takes `scope`, `folder`, `library`, `in` and `this_level`; `/api/catalog/status` reports `modified`.
+
+### Fixes
+- Blur's parallel scoring no longer garbles a result when a file name contains a line break (each worker writes its own record).
+- A run the server refused (busy folder, invalid request) no longer leaves Run disabled.
+
 ## 1.9.0 — 2026-12-22
 
 Changes can now be previewed before they happen and undone afterwards, and each folder keeps a history of its runs. Undo restores EXIF, IPTC and XMP fields and file names exactly; embedded data a step deletes outright (a thumbnail, maker notes) is reported as not restorable.

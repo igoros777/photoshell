@@ -95,39 +95,38 @@ Pulse (running)   1.5s        ease-in-out (infinite)           Pipeline running 
 
 ## Layout
 
-### Desktop (>960px): Sidebar + Main
+### Desktop: the workspace (one CSS grid, `.ps-app`)
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  HEADER BAR (56px, fixed top)                               │
-│  [icon] PhotoShell │ /path/to/photos │ 247 photos │ 82% GPS │
-├────────────┬────────────────────────────────────────────────┤
-│  SIDEBAR   │  MAIN CONTENT                                  │
-│  300px     │  (flex: 1)                                     │
-│  fixed     │                                                 │
-│  overflow-y│  Pipeline view (48px strip)                    │
-│  auto      │  Active step config (inspector panel)          │
-│            │  Content view (thumbnails / map / blur)        │
-│            │  Log panel (collapsible, 300px default)        │
-└────────────┴────────────────────────────────────────────────┘
+┌ HEADER (56px): PhotoShell │ [folder ▾ recent] │ 21 photos · GPS 62% · dates │ Library ✓ │ ⚠ │ ⚙ ┐
+├──────────────┬──────────────────────────────────────────────────────┬──────────────┤
+│ PIPELINE     │ [This folder|Library] [search… in:2025 camera:X-T3] ✨ │ INSPECTOR    │
+│ 280px        │ chips: in: 2025 ×                                    │ 320px        │
+│ steps,       │ GPS 13/21 ▸Fill GPS · Caption 0/21 ▸Annotate · …     │ (collapsible │
+│ scrolls      │ [Grid] [Map] [Blur]                                  │  to 40px)    │
+│              │ 63 photos in this folder and below  □ This level only│ photo or     │
+│ ── sticky ── │ ┌──┐┌──┐┌──┐┌──┐  3 selected · All · None · Invert  │ step         │
+│ ▶ Run 1 step │ └──┘└──┘└──┘└──┘                                     │ settings     │
+│   on 3 photos│                                                      │              │
+│ Preview …    │                                                      │              │
+├──────────────┴──────────────────────────────────────────────────────┴──────────────┤
+│ DRAWER: [Runs] [Log] [Preview]   status line                         ▴ (36px closed; │
+│         resizable 120px–70% of the window when open)                                 │
+└──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Tablet (768-960px): Icon sidebar
-- Sidebar collapses to 48px icon strip
-- Hover/click expands to full 300px overlay
+- **Photos stay visible** without scrolling at 1280×720 with a folder open; the photo area scrolls on its own and its rows never shrink.
+- **Run and Preview are always visible:** the actions block is `position: sticky` at the bottom of the pipeline column.
+- **Messages are not cards above the photos:** checks and advisories live behind the header badge (popover) and toasts; step-order concerns stay in the pipeline column above Run.
+- Below 1100px the side columns narrow (240px / 280px). Below 768px the areas stack in one column (header, pipeline, photos, inspector, drawer) and the page scrolls.
 
-### Mobile (<768px): Full-width
-- No sidebar — bottom tab bar with [Steps] [Map] [Log]
-- Step config is full screen when selected
-- Thumbnails in 2-column grid
-
-### Sidebar Contents (top to bottom)
-1. Folder path (truncated, click to browse)
-2. Step checklist (checkboxes + step names)
-3. Preset dropdown + save button
-4. Run button (primary, full width)
-5. Undo button (secondary, full width)
-6. Keyboard shortcuts reference (dimmed, bottom)
+### Pipeline column (top to bottom)
+1. Location fallback
+2. Preset dropdown + save/delete
+3. Step checklist (checkboxes + step names, grouped)
+4. Order warning (when the ticked order has concerns)
+5. Run (says what will happen), then Preview · Validate · Reset — sticky
+6. Keyboard shortcuts reference (dimmed)
 
 ## Components
 
@@ -138,13 +137,13 @@ Pulse (running)   1.5s        ease-in-out (infinite)           Pipeline running 
 - Connected by thin lines (1px --ps-border)
 - Running node: background `--ps-accent-muted`, pulsing animation
 
-### Thumbnail Grid
-- Item size: 120×80px (3:2 aspect ratio, matching photo standard)
-- Gap: 8px
-- Hover: 2px accent border, slight scale(1.02)
-- Blur score badge: bottom-right corner, monospace, semi-transparent bg
-- RAW files: file-type icon placeholder (camera icon + format label)
-- Lazy loaded via IntersectionObserver
+### Photo Grid
+- A `role="listbox"` (`aria-multiselectable`) of `role="option"` tiles; columns `repeat(auto-fill, minmax(168px, 1fr))`, gap 8px
+- Tile: 3:2 thumbnail (lazy-loaded via IntersectionObserver), file name in monospace with a middle ellipsis, subfolder (or, in library results, the folder as an accent link) in 11px muted text
+- Badges top-left on `rgba(0,0,0,.7)`: GPS (success colour), caption, keyword count, RAW (warning colour, monospace), video, Blur score (monospace); stock-check tags as before
+- Selected: 1px accent border, accent-muted background and a round accent check top-right; keyboard focus: 2px accent outline
+- Missing (a search result whose file is gone): 45% opacity, "missing" in the danger colour, never selectable
+- Hover: border brightens (no scale; flat)
 
 ### Map View
 - OpenStreetMap tiles (street view only, no satellite toggle)
