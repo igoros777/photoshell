@@ -34,6 +34,7 @@ from functions.constants import (
 )
 from functions.catalog import catalog_exists, catalog_stats, catalog_search, catalog_discover, catalog_remove, catalog_lookup_files, catalog_text_metadata, get_catalog_path
 from functions.structured_search import count_photo_files, discover_fields, is_valid_field_name, structured_search
+from exiftool_service import ExifToolError, get_service
 from jobs import FolderBusy, JobManager
 
 logging.basicConfig(
@@ -3138,27 +3139,18 @@ def api_file_metadata():
     else:
         tags = ["-EXIF:all"]
 
-    cmd = ["exiftool", "-json", "-G"] + tags + [filepath]
     try:
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=15,
-            encoding="utf-8",
-            errors="replace",
-        )
-        if proc.returncode != 0:
-            return jsonify({"error": "exiftool failed"}), 500
-        data = json.loads(proc.stdout)
+        data = get_service().json([filepath], ["-G"] + tags, timeout=15)
         if data and isinstance(data, list):
             # Remove SourceFile from output
             record = data[0]
             record.pop("SourceFile", None)
             return jsonify({"group": group, "metadata": record})
         return jsonify({"group": group, "metadata": {}})
-    except subprocess.TimeoutExpired:
-        return jsonify({"error": "Metadata extraction timed out"}), 504
+    except ExifToolError as exc:
+        if "timed out" in str(exc):
+            return jsonify({"error": "Metadata extraction timed out"}), 504
+        return jsonify({"error": "exiftool failed"}), 500
     except Exception as exc:
         logger.error("File metadata failed: %s", exc)
         return jsonify({"error": "An error occurred"}), 500
@@ -3185,22 +3177,16 @@ def api_search_meta():
             continue
 
     try:
-        # Use -@ - to read file paths from stdin instead of command line
-        # to prevent user-supplied paths from being interpreted as arguments
-        cmd = ["exiftool", "-json", "-charset", "exif=UTF8", "-charset", "iptc=UTF8",
-               "-UserComment", "-IPTC:Caption-Abstract", "-IPTC:Keywords",
-               "-IPTC:Headline", "-EXIF:ImageDescription",
-               "-FileName", "-@", "-"]
-        file_list_input = "\n".join(files) + "\n"
-        proc = subprocess.run(
-            cmd, input=file_list_input,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=60, encoding="utf-8", errors="replace",
-        )
-        if proc.returncode not in (0, 1) or not proc.stdout:
+        # The service passes each argument on its own argfile line, so a
+        # user-supplied path can't be read as an option; paths are absolute.
+        exif_data = get_service().json(
+            files,
+            ["-charset", "exif=UTF8", "-charset", "iptc=UTF8",
+             "-UserComment", "-IPTC:Caption-Abstract", "-IPTC:Keywords",
+             "-IPTC:Headline", "-EXIF:ImageDescription", "-FileName"],
+            timeout=60)
+        if not exif_data:
             return jsonify({"results": []})
-
-        exif_data = json.loads(proc.stdout)
     except Exception as exc:
         logger.error("search_meta exiftool failed: %s", exc)
         return jsonify({"results": []})

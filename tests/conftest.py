@@ -37,6 +37,14 @@ def empty_dir(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_exiftool_service():
+    """Each test gets its own pooled exiftool processes (closed afterwards)."""
+    import exiftool_service
+    yield
+    exiftool_service.reset()
+
+
+@pytest.fixture(autouse=True)
 def _isolated_photoshell_cache(tmp_path, monkeypatch):
     """Scripts cache geocoding results; never let a test touch ~/.cache."""
     monkeypatch.setenv("PHOTOSHELL_CACHE_DIR", str(tmp_path / "photoshell-cache"))
