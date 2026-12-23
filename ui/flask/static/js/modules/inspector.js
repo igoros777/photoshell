@@ -12,6 +12,12 @@ function trimNumber(value) {
 }
 
 // "X-T3 · XF16-55 @ 23mm · f/8 · 1/250 · ISO 160 · 2021-07-04 06:08 · Lewes, DE"
+// A rating as stars: 0-5 (rounded; anything above 5 is shown as 5).
+export function starText(rating) {
+  const n = Math.max(0, Math.min(5, Math.round(Number(rating) || 0)));
+  return { n, filled: "\u2605".repeat(n), empty: "\u2606".repeat(5 - n) };
+}
+
 export function curatedLine(m) {
   const parts = [];
   if (m.Model) parts.push(String(m.Model).trim());
@@ -113,7 +119,10 @@ export function initInspector({ store, legacy, viewer = null, doc = document }) 
     const flags = [];
     if (meta.pick) flags.push('<span class="ps-flag-picked"><i class="bi bi-flag-fill" aria-hidden="true"></i> Picked</span>');
     if (rating === -1) flags.push('<span class="ps-flag-rejected"><i class="bi bi-x-circle-fill" aria-hidden="true"></i> Rejected</span>');
-    else if (rating >= 1) flags.push(`<span class="ps-stars-static" aria-label="${rating} star${rating === 1 ? "" : "s"}">${"\u2605".repeat(rating)}<span class="ps-muted">${"\u2606".repeat(5 - rating)}</span></span>`);
+    else if (rating >= 1) {
+      const { n, filled, empty } = starText(rating);
+      flags.push(`<span class="ps-stars-static" aria-label="${n} star${n === 1 ? "" : "s"}">${filled}<span class="ps-muted">${empty}</span></span>`);
+    }
     if (flags.length) rows.push(["Rating", flags.join(" ")]);
     if (meta.Headline) rows.push(["Headline", escapeHtml(meta.Headline)]);
     if (meta["Caption-Abstract"]) rows.push(["Caption", escapeHtml(meta["Caption-Abstract"])]);

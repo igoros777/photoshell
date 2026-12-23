@@ -75,3 +75,12 @@ test("suggestionRows: what the inbox suggests that the photo doesn't already hav
   assert.deepEqual(suggestionRows({ fields: { keywords: { value: ["TREE"] } } }, photo), []);
   assert.deepEqual(suggestionRows(null, photo), []);
 });
+
+test("refind: the photo shown keeps its place in a reloaded grid, by path", async () => {
+  const { refind } = await import("../../ui/flask/static/js/modules/viewer.js");
+  const list = ["/f/a.jpg", "/f/b.jpg", "/f/c.jpg"].map((path) => ({ path }));
+  assert.equal(refind(list, "/f/b.jpg", 1), 1);
+  assert.equal(refind(list, "/f/c.jpg", 0), 2);                 // moved
+  assert.equal(refind(list, "/f/gone.jpg", 1), -1);             // removed (or renamed away)
+  assert.equal(refind([], "/f/a.jpg", 0), -1);
+});

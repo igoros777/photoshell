@@ -4918,7 +4918,15 @@ document.addEventListener("DOMContentLoaded", function() {
         enableStep: function(enableKey) {
             var cb = document.querySelector('input.section-toggle[name="' + enableKey + '"]');
             if (!cb || cb.disabled) return false;
-            if (!cb.checked) cb.click();
+            if (!cb.checked) {
+                // as the builder's "Add step": at its place in the recommended order, not at the end
+                if (!setStepEnabled(enableKey, true)) return false;
+                var canonical = (window.PS_CONFIG && window.PS_CONFIG.stepOrder) || [];
+                if (window.PS_BUILDER && window.PS_BUILDER.insertCanonical) {
+                    setStepOrder(window.PS_BUILDER.insertCanonical(
+                        selectionOrder.filter(function(k) { return k !== enableKey; }), enableKey, canonical));
+                }
+            }
             var step = cb.closest(".sidebar-step");
             if (step && activeStepKey !== step.dataset.step) step.click();
             return true;

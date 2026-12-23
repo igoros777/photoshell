@@ -443,3 +443,13 @@ def test_apply_preset_resets_inputs_the_preset_lacks():
     body = src[src.index("function applyPreset(config)"):]
     body = body[:body.index("btnPresetSave.addEventListener")]
     assert "defaultChecked" in body and "defaultValue" in body
+
+
+def test_coverage_chip_adds_its_step_in_canonical_order():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    body = src[src.index("enableStep: function(enableKey)"):]
+    body = body[:body.index("pickFolder:")]
+    assert "insertCanonical" in body and "setStepEnabled(" in body and "cb.click()" not in body
+    main = (Path(__file__).resolve().parents[1] / "ui" / "flask" / "static" / "js" / "main.js").read_text()
+    assert re.search(r"window\.PS_BUILDER = \{[^}]*insertCanonical", main)

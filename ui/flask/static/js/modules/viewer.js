@@ -84,6 +84,13 @@ function inField(target) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
 }
 
+// Where the photo at ``path`` (shown at ``index``) is in a reloaded grid: its
+// index, or -1 if it isn't there.
+export function refind(items, path, index) {
+  if (items[index] && items[index].path === path) return index;
+  return items.findIndex((it) => it.path === path);
+}
+
 // The AI inbox's suggestions for the photo shown, as rows under its fields:
 // [{field, text (what the row says), value (what Use writes)}]. A field whose
 // suggestion the photo already has is skipped; keywords show only the new ones.
@@ -124,6 +131,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   const workspace = $("ps-app");
 
   let index = -1;
+  let shownPath = null;        // the photo shown (it follows renames; the grid may reload around it)
   let rotation = 0;
   let groups = [];
   let request = 0;
@@ -159,6 +167,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     index = i;
     const mine = ++request;
     const path = item.path;
+    shownPath = path;
     if (!keepImage) {
       rotation = 0;
       img.style.transform = "";
@@ -169,10 +178,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     folderEl.textContent = item.folder || "";
     folderEl.title = item.folder || "";
     download.href = "/api/download?path=" + encodeURIComponent(path);
-    position.textContent = `${formatCount(i + 1)} of ${formatCount(grid.total())}`;
-    // aria-disabled, not disabled: a focused button that became disabled would drop focus to <body>
-    prev.setAttribute("aria-disabled", stepIndex(items(), i, -1) === i ? "true" : "false");
-    next.setAttribute("aria-disabled", stepIndex(items(), i, 1) === i && !grid.hasMore() ? "true" : "false");
+    renderPosition();
     if (!keepImage) {
       line.textContent = "Reading metadata\u2026";
       groups = [];
@@ -209,6 +215,31 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
       metaEl.textContent = "";
     }
   }
+
+  function renderPosition() {
+    position.textContent = `${formatCount(index + 1)} of ${formatCount(grid.total())}`;
+    // aria-disabled, not disabled: a focused button that became disabled would drop focus to <body>
+    prev.setAttribute("aria-disabled", stepIndex(items(), index, -1) === index ? "true" : "false");
+    next.setAttribute("aria-disabled", stepIndex(items(), index, 1) === index && !grid.hasMore() ? "true" : "false");
+  }
+
+  // The grid reloaded under the viewer (after a run): keep showing the same
+  // photo at its new place, or close when it's gone
+  doc.addEventListener("ps:grid-rendered", () => {
+    if (!isOpen() || !shownPath) return;
+    const found = refind(items(), shownPath, index);
+    if (found === index) return;
+    if (found >= 0) {
+      index = found;
+      renderPosition();
+    } else if (!grid.hasMore()) {
+      close();
+      legacy.showToast("The photo you were viewing isn't in the grid any more", "info");
+    }
+  });
+  doc.addEventListener("ps:job-finished", (e) => {
+    for (const [from, to] of (e.detail && e.detail.renamed) || []) if (shownPath === from) shownPath = to;
+  });
 
   async function step(delta) {
     let target = stepIndex(items(), index, delta);

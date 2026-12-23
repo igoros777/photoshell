@@ -11,7 +11,7 @@ import { initGrid } from "./modules/grid.js";
 import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
-import { initBuilder, restoreOrder } from "./modules/builder.js";
+import { initBuilder, insertCanonical, restoreOrder } from "./modules/builder.js";
 import { initMap } from "./modules/map.js";
 import { initInbox } from "./modules/inbox.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
@@ -19,7 +19,7 @@ import { busyFolder, foldEdits } from "./modules/runlist.js";
 
 // app.js (a classic script) renders the Runs tab with this
 window.PS_RUNLIST = { foldEdits, busyFolder };
-window.PS_BUILDER = { restoreOrder };       // app.js applies presets with it
+window.PS_BUILDER = { restoreOrder, insertCanonical };   // app.js applies presets and chip steps with them
 
 export { STORE_DEFAULTS };
 

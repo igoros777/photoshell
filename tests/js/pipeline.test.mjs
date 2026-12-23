@@ -227,3 +227,11 @@ test("buildEditRequest: per-photo values and copies", async () => {
                 /isn't in/);
   assert.equal(buildEditRequest({ root: "/s", paths: ["/s/a.jpg"], fields: { rating: 1 } }).with_copies, undefined);
 });
+
+test("starText: 1-5 stars; out-of-range ratings are clamped, never thrown", async () => {
+  const { starText } = await import("../../ui/flask/static/js/modules/inspector.js");
+  assert.deepEqual(starText(3), { n: 3, filled: "\u2605\u2605\u2605", empty: "\u2606\u2606" });
+  assert.deepEqual(starText(7), { n: 5, filled: "\u2605".repeat(5), empty: "" });
+  assert.deepEqual(starText(2.6), { n: 3, filled: "\u2605".repeat(3), empty: "\u2606\u2606" });
+  assert.equal(starText(0).n, 0);
+});

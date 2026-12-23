@@ -264,3 +264,24 @@ def test_edit_requests_rejected_cleanly(client, tmp_path):
             assert r.status_code == 400, (url, fields, r.status_code, r.get_json())
         r = _post(client, url, dict(base, edit_values=[{"file": str(a), "fields": {"caption": "x\u0000"}}]))
         assert r.status_code == 400, (url, r.get_json())
+
+
+def test_edit_webp_undo_exact(client, tmp_path):
+    shoot = tmp_path / "shoot"
+    shoot.mkdir()
+    w = shoot / "a.webp"
+    subprocess.run(["convert", "-size", "32x24", "xc:gray", str(w)], check=True)
+    original = _snapshot(shoot)
+    before = _md5(w)
+    # stars go to XMP (WebP holds it); the caption's IPTC half can't be stored and is reported
+    r = _post(client, "/api/run", _edit_body(shoot, [w], {"rating": 4, "caption": "A WebP"}))
+    assert r.status_code == 200, r.get_json()
+    job = _wait(r.get_json()["job_id"])
+    assert read_tag(w, "XMP-xmp:Rating") == "4" and read_tag(w, "XMP-dc:Description") == "A WebP"
+    assert "not stored" in app_module.job_manager.log_text(job["id"])
+    run_id = runs.list_runs(str(shoot))[0]["id"]
+    u = _post(client, "/api/runs/%s/undo" % run_id, {"dir": str(shoot)})
+    assert u.status_code == 202, u.get_json()
+    assert _wait(u.get_json()["job_id"])["status"] == "done"
+    assert _snapshot(shoot) == original
+    assert read_tag(w, "XMP-xmp:Rating") == "" and before
