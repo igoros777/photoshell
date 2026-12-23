@@ -35,9 +35,11 @@ export function buildRunRequest(args) {
   return out;
 }
 
-function runRequest({ form, folder, library, scope, selected, photoFolders, recursive }) {
-  const { project_folders: _pf, files: _files, photo_dir: _dir, ...body } = form;
+function runRequest({ form, folder, library, scope, selected, photoFolders, recursive, includeOriginals = false }) {
+  const { project_folders: _pf, files: _files, photo_dir: _dir, include_originals: _io, ...body } = form;
   if (library) body.library = library;
+  // the page shows a shoot's reference originals: the run may act on them
+  if (includeOriginals) body.include_originals = true;
   if (selected.length) {
     const groups = new Map();
     for (const { path, folder: f } of selected) {
@@ -62,13 +64,14 @@ function runRequest({ form, folder, library, scope, selected, photoFolders, recu
 // The /api/run body for an edit (headline, caption, keywords, stars) of
 // ``paths``: a run on ``root`` (the open folder, or the library in Library
 // scope) with the hidden Edit metadata step. Every path must sit under root.
-export function buildEditRequest({ root, library, paths, fields }) {
+export function buildEditRequest({ root, library, paths, fields, includeOriginals = false }) {
   if (!root) throw new Error("Open a folder first");
   const base = root.replace(/\/+$/, "") + "/";
   const outside = paths.find((p) => !p.startsWith(base));
   if (outside) throw new Error(`${outside} isn't in ${root}`);
   const body = { enable_edit_metadata: true, edit_fields: fields, photo_dir: root, files: { [root]: paths.slice() } };
   if (library) body.library = library;
+  if (includeOriginals) body.include_originals = true;
   return body;
 }
 
@@ -79,7 +82,7 @@ export class SelectionChanged extends Error {}
 // What Run and Preview act on. Never widens a selection: if some selected
 // photos can't be found any more, the selection drops them and this throws.
 export async function prepareRequest(form, { store, legacy, grid, fetchFn = (url) => fetch(url) }) {
-  const { library, scope, thisLevelOnly } = store.get();
+  const { library, scope, thisLevelOnly, showOriginals } = store.get();
   const folder = legacy.currentFolder();
   const count = grid.selection.size();
   let selected = [];
@@ -97,13 +100,15 @@ export async function prepareRequest(form, { store, legacy, grid, fetchFn = (url
   let photoFolders = [];
   if (!selected.length && !thisLevelOnly && folder) {
     try {
-      const data = await (await fetchFn("/api/photo_folders?path=" + encodeURIComponent(folder))).json();
+      const data = await (await fetchFn("/api/photo_folders?path=" + encodeURIComponent(folder) +
+                                        (showOriginals ? "&originals=1" : ""))).json();
       photoFolders = (data.folders || []).map((f) => f.path);
     } catch (e) {
       photoFolders = [];
     }
   }
-  return buildRunRequest({ form, folder, library, scope, selected, photoFolders, recursive: !thisLevelOnly });
+  return buildRunRequest({ form, folder, library, scope, selected, photoFolders, recursive: !thisLevelOnly,
+                          includeOriginals: !!showOriginals });
 }
 
 export function initPipeline({ store, legacy, grid, doc = document }) {

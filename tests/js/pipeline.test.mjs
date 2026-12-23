@@ -109,13 +109,14 @@ test("runLabel in Library scope needs a selection", () => {
 
 
 // prepareRequest with stand-ins for the store, the legacy bridge and the grid
-function stubs({ selected = [], resolved = selected, scope = "folder", thisLevelOnly = false, folders = [] } = {}) {
+function stubs({ selected = [], resolved = selected, scope = "folder", thisLevelOnly = false, folders = [],
+                 showOriginals = false } = {}) {
   const ids = new Set(selected.map((it) => it.path));
   const calls = { retained: null, fetched: [] };
   return {
     calls,
     deps: {
-      store: { get: () => ({ library: "", scope, thisLevelOnly }) },
+      store: { get: () => ({ library: "", scope, thisLevelOnly, showOriginals }) },
       legacy: { currentFolder: () => "/p/shoot" },
       grid: {
         selection: { size: () => ids.size, retain: (items) => { calls.retained = items.map((i) => i.path); } },
@@ -180,4 +181,36 @@ test("buildEditRequest: an edit is a run on the open folder, or on the library",
   });
   assert.throws(() => buildEditRequest({ root: "/p/shoot", paths: ["/p/shooting/a.jpg"], fields: {} }), /isn't in/);
   assert.throws(() => buildEditRequest({ root: "", paths: ["/p/a.jpg"], fields: {} }), /folder/);
+});
+
+test("buildRunRequest: include_originals only when the originals are shown", () => {
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: [], photoFolders: [] }), { ...base, photo_dir: "/p/shoot" });
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: [], photoFolders: [], includeOriginals: true }),
+                   { ...base, photo_dir: "/p/shoot", include_originals: true });
+  assert.deepEqual(buildRunRequest({ form: FORM, folder: "/p/shoot", library: "", scope: "folder", recursive: true,
+                                     selected: sel("/p/shoot/originals/x/a.jpg"), photoFolders: [], includeOriginals: true }),
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot/originals/x"],
+                     files: { "/p/shoot/originals/x": ["/p/shoot/originals/x/a.jpg"] }, include_originals: true });
+});
+
+test("prepareRequest: shown originals are in the photo folders and the request", async () => {
+  const { deps, calls } = stubs({ folders: ["/p/shoot/a", "/p/shoot/originals/b"], showOriginals: true });
+  assert.deepEqual(await prepareRequest({ ...base }, deps),
+                   { ...base, photo_dir: "/p/shoot", project_folders: ["/p/shoot/a", "/p/shoot/originals/b"],
+                     include_originals: true });
+  assert.deepEqual(calls.fetched, ["/api/photo_folders?path=%2Fp%2Fshoot&originals=1"]);
+  const hidden = stubs({ folders: ["/p/shoot/a", "/p/shoot/b"] });
+  await prepareRequest({ ...base }, hidden.deps);
+  assert.deepEqual(hidden.calls.fetched, ["/api/photo_folders?path=%2Fp%2Fshoot"]);
+});
+
+test("buildEditRequest: an edit made while originals are shown says so", async () => {
+  const { buildEditRequest } = await import("../../ui/flask/static/js/modules/pipeline.js");
+  const plain = buildEditRequest({ root: "/p/shoot", library: "", paths: ["/p/shoot/originals/a.jpg"], fields: { rating: 3 } });
+  assert.equal(plain.include_originals, undefined);
+  const shown = buildEditRequest({ root: "/p/shoot", library: "", paths: ["/p/shoot/originals/a.jpg"], fields: { rating: 3 },
+                                   includeOriginals: true });
+  assert.equal(shown.include_originals, true);
 });

@@ -452,7 +452,8 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     Object.assign(photo, change);
     render();
     inflight.set(path, (inflight.get(path) || 0) + 1);
-    const pending = Promise.all(list.map((e) => edits.push({ ...e, paths: [path], root, library })));
+    const includeOriginals = store.get().showOriginals;
+    const pending = Promise.all(list.map((e) => edits.push({ ...e, paths: [path], root, library, includeOriginals })));
     // recorded now, so Ctrl+Z right after this press undoes this press (once it's saved)
     history.record({ path, library, done: pending.then((rs) => rs.filter((r) => r.ok && r.runId)
       .map((r) => ({ runId: r.runId, dir: r.dir }))) });

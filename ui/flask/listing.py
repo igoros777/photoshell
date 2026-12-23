@@ -68,11 +68,12 @@ def _walk(root, recursive, exts, include_originals=False, hidden=None):
                 stack.append((os.path.join(folder, d), rel + "/" + d if rel else d))
 
 
-def list_media(root, recursive=False, media="photos", include_originals=False):
-    """Every photo (and video with ``media="all"``) at, or with ``recursive`` below, ``root``."""
+def list_media(root, recursive=False, media="photos", include_originals=False, hidden=None):
+    """Every photo (and video with ``media="all"``) at, or with ``recursive`` below, ``root``.
+    ``hidden``, if given, collects the reference originals folders left out."""
     exts = PHOTO_EXTENSIONS | (VIDEO_EXTENSIONS if media == "all" else set())
     out = []
-    for folder, rel, files in _walk(root, recursive, exts, include_originals):
+    for folder, rel, files in _walk(root, recursive, exts, include_originals, hidden):
         for name, ext in files:
             item = {"name": name, "path": os.path.normpath(os.path.join(folder, name)),
                     "ext": ext, "folder": rel}
@@ -88,12 +89,14 @@ def photo_folders(root, include_originals=False):
             for folder, rel, files in _walk(root, True, PHOTO_EXTENSIONS, include_originals) if files]
 
 
-def originals_count(root):
+def originals_count(root, hidden=None):
     """How many photos the reference originals below ``root`` hold (what
-    "Show originals" would add)."""
-    hidden = []
-    for _walked in _walk(root, True, PHOTO_EXTENSIONS, hidden=hidden):
-        pass
+    "Show originals" would add). ``hidden``: those folders, if a listing of
+    ``root`` already collected them."""
+    if hidden is None:
+        hidden = []
+        for _walked in _walk(root, True, PHOTO_EXTENSIONS, hidden=hidden):
+            pass
     return sum(len(files) for folder in hidden
                for _f, _r, files in _walk(folder, True, PHOTO_EXTENSIONS, include_originals=True))
 

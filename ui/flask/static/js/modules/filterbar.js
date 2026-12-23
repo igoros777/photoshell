@@ -143,10 +143,10 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
   // ---- Running a search ----
 
   function requestBody(q) {
-    const { scope, library, thisLevelOnly } = store.get();
+    const { scope, library, thisLevelOnly, showOriginals } = store.get();
     const { tokens, errors, ...parts } = q;
     return { ...parts, scope, folder: legacy.currentFolder() || undefined, library: library || undefined,
-             this_level: scope === "folder" && thisLevelOnly };
+             this_level: scope === "folder" && thisLevelOnly, ...(showOriginals ? { include_originals: true } : {}) };
   }
 
   function setQuery(text) {
@@ -376,7 +376,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     const q = parseQuery(input.value);
     const words = q.text.join(" ").trim();
     const model = $("ais-model-select").value;
-    const { scope, library, thisLevelOnly } = store.get();
+    const { scope, library, thisLevelOnly, showOriginals } = store.get();
     if (!words) {
       showNotes([{ text: "Describe what you're looking for in the search box first.", kind: "warning" }]);
       return;
@@ -395,6 +395,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
           query: words, model, scope, in: q.in,
           folder: legacy.currentFolder() || undefined, library: library || undefined,
           this_level: scope === "folder" && thisLevelOnly,
+          include_originals: showOriginals || undefined,
           prompt_id: parseInt($("ais-prompt-select").value, 10) || 1,
           prompt_text: promptText && !promptText.readOnly ? promptText.value.trim() : "",
         }),
@@ -490,7 +491,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
   }
 
   async function refreshCoverage() {
-    const { scope, library, thisLevelOnly } = store.get();
+    const { scope, library, thisLevelOnly, showOriginals } = store.get();
     const path = scope === "library" ? library : legacy.currentFolder();
     const mine = ++coverageRequest;
     if (!path) {
@@ -500,6 +501,7 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     }
     const params = new URLSearchParams({ path, recursive: scope === "library" || !thisLevelOnly ? "1" : "0", scope });
     if (library) params.set("library", library);
+    if (showOriginals) params.set("originals", "1");
     coverage.innerHTML = '<span class="ps-coverage-note">Reading the photos\u2026</span>';
     let summary;
     try {
@@ -521,6 +523,11 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     editedTimer = setTimeout(refreshCoverage, 800);
   });
   store.subscribe(["scope", "thisLevelOnly", "library"], refreshCoverage);
+  store.subscribe(["showOriginals"], () => {
+    refreshCoverage();
+    // a search on screen runs again with or without the originals (the folder itself: grid.js)
+    if (store.get().scope === "library" || !isEmptyQuery(parseQuery(input.value))) run();
+  });
   input.addEventListener("input", () => {
     coverage.querySelectorAll(".ps-cov-chip").forEach((b, i) => {
       const chip = ["!gps", "!caption", "!keywords", "!headline"][i];

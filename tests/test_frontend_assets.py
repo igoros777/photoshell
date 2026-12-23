@@ -398,3 +398,11 @@ def test_page_warns_before_closing_with_unsaved_edits():
     main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
     hook = re.search(r'addEventListener\("beforeunload", \(e\) => \{(.*?)\n  \}\);', main, re.S)
     assert hook and "edits.pending()" in hook.group(1) and "preventDefault" in hook.group(1)
+
+
+def test_show_originals_switch_has_an_accessible_name(client):
+    html = client.get("/").get_data(as_text=True)
+    assert re.search(r'<label[^>]*id="ps-show-originals-label"[^>]*>\s*<input type="checkbox" id="ps-show-originals"', html)
+    assert 'id="ps-show-originals-count"' in html
+    m = re.search(r'id="ps-show-originals-label"[^>]*>(.*?)</label>', html, re.S)
+    assert "Show originals" in m.group(1)

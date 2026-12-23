@@ -2,6 +2,7 @@
 // features not yet moved; it publishes window.PS_LEGACY when it's ready.
 
 import { createStore } from "./modules/store.js";
+import { STORE_DEFAULTS, PERSISTED } from "./modules/uistate.js";
 import { initHeader } from "./modules/header.js";
 import { initDrawer } from "./modules/drawer.js";
 import { initInspector } from "./modules/inspector.js";
@@ -18,21 +19,7 @@ import { busyFolder, foldEdits } from "./modules/runlist.js";
 window.PS_RUNLIST = { foldEdits, busyFolder };
 window.PS_BUILDER = { restoreOrder };       // app.js applies presets with it
 
-export const STORE_DEFAULTS = {
-  folder: "",
-  recent: [],
-  library: "",
-  view: "thumbs",
-  scope: "folder",
-  query: "",
-  thisLevelOnly: false,
-  drawerOpen: false,
-  drawerTab: "runs",
-  drawerHeight: 280,
-  inspectorOpen: true,
-};
-
-const PERSISTED = Object.keys(STORE_DEFAULTS);
+export { STORE_DEFAULTS };
 
 function safeStorage() {
   try {
@@ -101,7 +88,8 @@ function initSelectionKeys({ bridge, grid, edits, viewer }) {
     const n = items.length;
     list.forEach((edit) => edited(edit.paths, changeOf(edit)));          // optimistic: the tiles first
     bridge.showToast(`Saving ${n} photo${n === 1 ? "" : "s"}\u2026`, "info");
-    const results = await Promise.all(list.map((edit) => edits.push({ ...edit, root, library: library || "" })));
+    const includeOriginals = store.get().showOriginals;
+    const results = await Promise.all(list.map((edit) => edits.push({ ...edit, root, library: library || "", includeOriginals })));
     list.forEach((edit, i) => {
       if (!results[i].ok || results[i].warning) edited(edit.paths, null);  // read the photos again
     });
@@ -115,6 +103,9 @@ function initSelectionKeys({ bridge, grid, edits, viewer }) {
 }
 
 legacy().then((bridge) => {
+  // every folder opened starts with its reference originals left out
+  // (registered before the grid and the filter bar, which hear it next)
+  document.addEventListener("ps:folder", () => store.set({ showOriginals: false }));
   initViewMemory(bridge);
   bridge.refreshRuns(true);           // the Runs tab may have been drawn before PS_RUNLIST existed
   const grid = initGrid({ store, legacy: bridge });

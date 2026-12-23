@@ -2781,6 +2781,7 @@ body {
 .ps-switch { display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; font-size: 12px; }
 .ps-switch[hidden] { display: none; }
 .ps-switch input { accent-color: var(--ps-accent); }
+.ps-switch-count { color: var(--ps-text-muted); font-variant-numeric: tabular-nums; }
 .ps-selection-bar {
     display: inline-flex;
     align-items: center;

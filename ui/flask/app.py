@@ -2113,14 +2113,16 @@ def api_folder_summary():
         # reading a whole library file by file is too slow: ask for the catalog instead
         return jsonify({"needs_catalog": True, "path": target})
     include = _flag("originals")
-    items, error = _fs_op_with_timeout(lambda: listing.list_media(target, recursive, include_originals=include),
+    hidden = []
+    items, error = _fs_op_with_timeout(lambda: listing.list_media(target, recursive, include_originals=include,
+                                                                  hidden=hidden),
                                        timeout=LISTING_TIMEOUT_SECONDS)
     if error:
         return _filesystem_error_response(error)
     try:
         summary = listing.summarize(items, library, os.path.normpath(target))
         # what "Show originals" would add (a shoot's reference originals below)
-        summary["originals"] = 0 if include or not recursive else listing.originals_count(target)
+        summary["originals"] = 0 if include or not recursive else listing.originals_count(target, hidden)
     except ExifToolError as exc:
         return jsonify({"error": "Could not read the photos: %s" % exc}), 500
     summary["path"] = target

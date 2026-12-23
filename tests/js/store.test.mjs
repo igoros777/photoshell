@@ -91,3 +91,11 @@ test("store ignores values outside their allowed set", () => {
   });
   assert.deepEqual(store.get(), { scope: "folder", view: "map", drawerTab: "runs" });
 });
+
+import { STORE_DEFAULTS, PERSISTED } from "../../ui/flask/static/js/modules/uistate.js";
+
+test("Show originals is off by default and never remembered", () => {
+  assert.equal(STORE_DEFAULTS.showOriginals, false);
+  assert.ok(!PERSISTED.includes("showOriginals"));
+  assert.ok(PERSISTED.includes("thisLevelOnly") && PERSISTED.includes("folder"));
+});

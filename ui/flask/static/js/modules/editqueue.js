@@ -142,7 +142,8 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
       const job = await finished(data.job_id);
       return job.status === "done" ? { ok: true, runId: data.run_id, dir: edit.dir } : { error: "The undo failed (see the Log)" };
     }
-    const body = buildEditRequest({ root: edit.root, library: edit.library, paths: edit.paths, fields: edit.fields });
+    const body = buildEditRequest({ root: edit.root, library: edit.library, paths: edit.paths, fields: edit.fields,
+                                    includeOriginals: !!edit.includeOriginals });
     const { status, data } = await postRun(body);
     if (status >= 400) return refused(status, data, "save");
     const job = await finished(data.job_id);

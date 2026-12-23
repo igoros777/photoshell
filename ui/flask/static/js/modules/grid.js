@@ -93,6 +93,9 @@ export function initGrid({ store, legacy, doc = document }) {
   const countEl = $("ps-grid-count");
   const thisLevel = $("ps-this-level");
   const levelToggle = $("ps-this-level-toggle");
+  const originals = $("ps-show-originals");
+  const originalsLabel = $("ps-show-originals-label");
+  const originalsCount = $("ps-show-originals-count");
   const bar = $("ps-selection-bar");
   const barCount = $("ps-selection-count");
   const scroller = doc.querySelector(".ps-canvas");
@@ -136,6 +139,7 @@ export function initGrid({ store, legacy, doc = document }) {
       const params = new URLSearchParams({ path: source.path, page: String(page), per_page: String(perPage),
                                            recursive: source.recursive ? "1" : "0", badges: badges ? "1" : "0" });
       if (store.get().library) params.set("library", store.get().library);
+      if (source.originals) params.set("originals", "1");
       const res = await fetch("/api/photos?" + params.toString());
       const data = await res.json();
       if (data.error) throw new Error(data.error);
@@ -589,8 +593,35 @@ export function initGrid({ store, legacy, doc = document }) {
   }
 
   function showFolder(path) {
-    return load({ kind: "folder", path, recursive: !store.get().thisLevelOnly });
+    const { thisLevelOnly, showOriginals } = store.get();
+    return load({ kind: "folder", path, recursive: !thisLevelOnly, originals: showOriginals });
   }
+
+  // "Show originals (N)": a shoot's reference originals (originals/ beside
+  // processed/) are left out until this is ticked. Hidden while there are
+  // none below the open folder; N is what ticking it would add.
+  let hiddenOriginals = 0;
+  function renderOriginals() {
+    const on = store.get().showOriginals;
+    originals.checked = on;
+    originalsCount.textContent = hiddenOriginals ? `(${formatCount(hiddenOriginals)})` : "";
+    originalsLabel.hidden = !hiddenOriginals && !on;
+  }
+  originals.addEventListener("change", () => store.set({ showOriginals: originals.checked }));
+  store.subscribe(["showOriginals"], () => {
+    renderOriginals();
+    // a search shown instead follows the switch itself (filterbar.js)
+    const source = state.source;
+    if (source && source.kind === "folder" && source.path === legacy.currentFolder()) showFolder(source.path);
+  });
+  doc.addEventListener("ps:summary", (e) => {
+    const summary = e.detail.summary;
+    // with the originals shown the summary counts them in, and none as hidden: keep the last count
+    if (!summary) hiddenOriginals = 0;
+    else if (summary.originals > 0 || !store.get().showOriginals) hiddenOriginals = summary.originals || 0;
+    renderOriginals();
+  });
+  renderOriginals();
 
   thisLevel.checked = store.get().thisLevelOnly;
   thisLevel.addEventListener("change", () => store.set({ thisLevelOnly: thisLevel.checked }));
