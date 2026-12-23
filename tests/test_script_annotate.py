@@ -216,3 +216,74 @@ def test_annotate_location_with_slash_still_attaches_image(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert read_tag(jpg, "Caption-Abstract") == "A red square"
     assert "Lewes - Rehoboth, DE" in calls[0]
+
+
+# ---- --suggest: the model's text goes to the inbox (@@suggest lines), not the photo ----
+
+import hashlib  # noqa: E402
+import os  # noqa: E402
+import json  # noqa: E402
+
+
+def _suggestions(proc):
+    return [json.loads(line[len("@@suggest "):]) for line in proc.stdout.splitlines() if line.startswith("@@suggest ")]
+
+
+def _md5(path):
+    return hashlib.md5(path.read_bytes()).hexdigest()
+
+
+def _suggest(tmp_path, args, reply="A red square"):
+    bin_dir = _install_ollama_stub(tmp_path / "bin")
+    return run_script("annotate_photos_with_ollama.sh", args, cwd=tmp_path, stub_dir=bin_dir,
+                      env={"OLLAMA_REPLY": reply, "PHOTOSHELL_PROGRESS": "1"})
+
+
+def test_suggest_prints_lines_and_writes_nothing(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg")
+    b = make_jpeg(tmp_path / "sub" / "b.jpg")
+    before = (_md5(a), _md5(b))
+    proc = _suggest(tmp_path, ["--description", "--suggest", "-m", "llava:7b", "--prompt-id", "0", "-r", "."],
+                    reply="A grey field")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = _suggestions(proc)
+    assert sorted(os.path.basename(s["file"]) for s in lines) == ["a.jpg", "b.jpg"]
+    assert all(os.path.isabs(s["file"]) for s in lines)
+    assert lines[0]["field"] == "caption" and lines[0]["value"] == "A grey field" and lines[0]["current"] == ""
+    assert lines[0]["model"] == "llava:7b" and lines[0]["prompt"] == "0"
+    assert (_md5(a), _md5(b)) == before
+    assert "suggested" in proc.stdout
+
+
+def test_suggest_ignores_filled_fields(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Caption-Abstract": "Old caption", "IPTC:Headline": "Old"})
+    proc = _suggest(tmp_path, ["--description", "--suggest", "."], reply="New caption")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (line,) = _suggestions(proc)
+    assert line["current"] == "Old caption" and line["value"] == "New caption"
+    proc = _suggest(tmp_path, ["--headline", "--suggest", "."], reply="New")
+    assert [(s["field"], s["current"], s["value"]) for s in _suggestions(proc)] == [("headline", "Old", "New")]
+    assert read_tag(a, "IPTC:Caption-Abstract") == "Old caption"
+
+
+def test_exclude_from_skips_files(tmp_path):
+    make_jpeg(tmp_path / "a.jpg")
+    b = make_jpeg(tmp_path / "b.jpg")
+    skip = tmp_path / "skip.txt"
+    skip.write_text(str(b) + "\n")
+    proc = _suggest(tmp_path, ["--description", "--suggest", "--exclude-from", skip, "."])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [os.path.basename(s["file"]) for s in _suggestions(proc)] == ["a.jpg"]
+    # and when writing too
+    proc = _suggest(tmp_path, ["--description", "--exclude-from", skip, "."])
+    assert proc.returncode == 0 and read_tag(b, "IPTC:Caption-Abstract") == ""
+    assert read_tag(tmp_path / "a.jpg", "IPTC:Caption-Abstract") == "A red square"
+
+
+def test_suggest_keywords_line_has_current_list(tmp_path):
+    make_jpeg(tmp_path / "a.jpg", {"IPTC:Keywords": ["old", "tree"]})
+    proc = _suggest(tmp_path, ["--keywords", "--suggest", "."], reply="Field, Tree, sky")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (line,) = _suggestions(proc)
+    assert line["field"] == "keywords" and line["current"] == "old, tree"
+    assert [k.strip().lower() for k in line["value"].split(",")] == ["field", "tree", "sky"]

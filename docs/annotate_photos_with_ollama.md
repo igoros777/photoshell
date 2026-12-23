@@ -162,7 +162,7 @@ Here's a sample contact sheet generated using the `./scripts/contact_sheet.sh` s
 - Keywords mode writes `IPTC:Keywords` only when the field is empty, and skips already-populated files.
 - All `EXIF:*` fields are intentionally left unchanged by this script — the technical photo summary lives in `EXIF:ImageDescription` and `EXIF:UserComment` (written by `extract_photo_summary.sh`).
 - On files with multi-segment EXIF (e.g. Nikon Z exports), the script falls back to writing IPTC + XMP only.
-- Test on a copy first if you need a reversible workflow.
+- Test on a copy first if you need a reversible workflow. (From the web UI every run is recorded and can be undone; with "Send to the inbox", the default there since 2.2, nothing is written until you approve a suggestion.)
 
 ## Common options and exit status
 
@@ -171,4 +171,6 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 - `-n`, `--dry-run`: list what would be annotated. No model calls, nothing written, Ollama does not need to be running. (`-n` used to mean `--no-recursive`, which still works.)
 - `--files-from FILE` (same as `-l`/`--list`): process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
 - `--overwrite`: replace existing captions, keywords or headlines.
+- `--suggest`: don't write anything; each result is printed as an `@@suggest {"file","field","value","current","model","prompt"}` line (with `PHOTOSHELL_PROGRESS=1`, as the web UI runs it) for PhotoShell's **AI inbox**, where it's shown beside the field's current value to approve, edit or dismiss. Photos whose field is already filled are asked about too (nothing changes without approval). `field` is `caption`, `keywords` (value and current are `", "`-joined lists) or `headline`; `prompt` is the prompt ID, `default` (the built-in prompt) or `custom` (from `--prompt-file`).
+- `--exclude-from FILE`: leave out the photos listed in FILE (full paths, one per line), in either mode. The web UI uses it so a shoot-level run asks the model once per full export, not again for its copies.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).

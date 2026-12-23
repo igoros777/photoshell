@@ -299,6 +299,17 @@ ps_abspath() {
 
 _ps_machine_lines() { [[ "${PHOTOSHELL_PROGRESS:-}" == "1" ]]; }
 
+# ps_suggest FILE FIELD VALUE CURRENT MODEL PROMPT: a suggested VALUE for
+# FILE's FIELD (caption, keywords, headline) for the web UI's AI inbox, which
+# shows it beside CURRENT (the field's value now); nothing is written to the
+# photo. MODEL and PROMPT say where it came from. Keywords are ", "-joined.
+ps_suggest() {
+  _ps_machine_lines || return 0
+  printf '@@suggest {"file":%s,"field":%s,"value":%s,"current":%s,"model":%s,"prompt":%s}\n' \
+    "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")" "$(_ps_json_str "$3")" \
+    "$(_ps_json_str "$4")" "$(_ps_json_str "$5")" "$(_ps_json_str "$6")"
+}
+
 ps_progress() {
   _ps_machine_lines || return 0
   printf '@@progress {"i":%d,"n":%d,"file":%s}\n' "$1" "$2" "$(_ps_json_str "${3##*/}")"

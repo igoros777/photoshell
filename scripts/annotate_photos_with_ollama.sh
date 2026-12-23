@@ -38,6 +38,9 @@ SELECTED_PROMPT_ID=""
 LIST_PROMPTS_ONLY=0
 PROMPT_FILE_OVERRIDE=""
 OVERWRITE=0
+SUGGEST=0              # --suggest: print @@suggest lines (the web UI's inbox), write nothing
+EXCLUDE_FROM=""        # --exclude-from FILE: leave the listed photos out
+PROMPT_LABEL="default" # which prompt the text came from (for the inbox)
 DRY_RUN=0
 OK_COUNT=0
 SKIPPED_COUNT=0
@@ -90,6 +93,11 @@ Options:
   -f, --file FILE            Process exactly one image file
   -n, --dry-run              Show what would be annotated; no model calls, no writes
       --files-from FILE      Same as --list
+      --suggest              Don't write: print each result as a suggestion for
+                             PhotoShell's AI inbox (@@suggest lines, with the
+                             field's current value). Photos whose field is
+                             already filled are asked about too.
+      --exclude-from FILE    Leave out the photos listed in FILE (one path a line)
       --overwrite            Replace existing values (default: skip files that
                              already have a caption, keywords or headline)
   -l, --list FILE            Read image paths from a text file (one per line)
@@ -268,6 +276,7 @@ configure_prompt() {
     exit 0
   fi
 
+  [[ -n "${PROMPT_FILE_OVERRIDE}" ]] && PROMPT_LABEL="custom"
   if [[ -z "${SELECTED_PROMPT_ID}" ]]; then
     if [[ "${load_status}" -eq 0 ]]; then
       log "Prompt file detected for ${WORKFLOW_LABEL} workflow: ${PROMPT_FILE} (use --list-prompts or --prompt-id ID)"
@@ -278,6 +287,7 @@ configure_prompt() {
 
   if [[ "${SELECTED_PROMPT_ID}" == "0" ]]; then
     PROMPT_TEXT="${DEFAULT_PROMPT_TEXT}"
+    PROMPT_LABEL="0"
     log "Using built-in fallback prompt (ID 0) for ${WORKFLOW_LABEL} workflow"
     return 0
   fi
@@ -290,6 +300,7 @@ configure_prompt() {
 
   if selected_prompt="$(find_prompt_text_by_id "${SELECTED_PROMPT_ID}")"; then
     PROMPT_TEXT="${selected_prompt}"
+    [[ -n "${PROMPT_FILE_OVERRIDE}" ]] && PROMPT_LABEL="custom ${SELECTED_PROMPT_ID}" || PROMPT_LABEL="${SELECTED_PROMPT_ID}"
     log "Using prompt ID ${SELECTED_PROMPT_ID} from ${PROMPT_FILE}"
   else
     warn "prompt ID ${SELECTED_PROMPT_ID} not found in ${PROMPT_FILE}; using built-in fallback prompt"
@@ -638,13 +649,13 @@ process_description_workflow() {
     log "[${idx}/${total}] ${base}"
     ps_progress "${idx}" "${total}" "${file}"
 
-    if [[ "${OVERWRITE}" -eq 0 ]]; then
+    if [[ "${OVERWRITE}" -eq 0 || "${SUGGEST}" -eq 1 ]]; then
       if ! existing_caption="$(read_existing_iptc_caption "${file}")"; then
         warn "skipping ${file}: failed to read IPTC Caption-Abstract"
         FAILED=$((FAILED + 1))
         continue
       fi
-      if [[ -n "${existing_caption}" ]]; then
+      if [[ -n "${existing_caption}" && "${SUGGEST}" -eq 0 ]]; then
         log "  skipped: IPTC Caption-Abstract already populated (use --overwrite to replace)"
         SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
         continue
@@ -664,6 +675,13 @@ process_description_workflow() {
     if ! description="$(generate_model_output "${file}" "${cached_comment}")"; then
       warn "skipping ${file}: failed to get description from ollama"
       FAILED=$((FAILED + 1))
+      continue
+    fi
+
+    if [[ "${SUGGEST}" -eq 1 ]]; then
+      ps_suggest "${file}" caption "${description}" "${existing_caption:-}" "${MODEL}" "${PROMPT_LABEL}"
+      OK_COUNT=$((OK_COUNT + 1))
+      log "  suggested a caption (sent to the inbox; the photo is unchanged)"
       continue
     fi
 
@@ -695,7 +713,7 @@ process_keywords_workflow() {
       continue
     fi
 
-    if [[ -n "${existing_keywords}" && "${OVERWRITE}" -eq 0 ]]; then
+    if [[ -n "${existing_keywords}" && "${OVERWRITE}" -eq 0 && "${SUGGEST}" -eq 0 ]]; then
       log "  skipped: IPTC Keywords already populated (use --overwrite to replace)"
       SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
       continue
@@ -720,6 +738,15 @@ process_keywords_workflow() {
     if ! split_keywords_from_output "${output}"; then
       warn "skipping ${file}: ollama returned no valid keywords"
       FAILED=$((FAILED + 1))
+      continue
+    fi
+
+    if [[ "${SUGGEST}" -eq 1 ]]; then
+      local joined
+      joined="$(printf '%s, ' "${GENERATED_KEYWORDS[@]}")"
+      ps_suggest "${file}" keywords "${joined%, }" "${existing_keywords}" "${MODEL}" "${PROMPT_LABEL}"
+      OK_COUNT=$((OK_COUNT + 1))
+      log "  suggested ${#GENERATED_KEYWORDS[@]} keyword(s) (sent to the inbox; the photo is unchanged)"
       continue
     fi
 
@@ -780,7 +807,7 @@ process_headline_workflow() {
       continue
     fi
 
-    if [[ -n "${existing_headline}" && "${OVERWRITE}" -eq 0 ]]; then
+    if [[ -n "${existing_headline}" && "${OVERWRITE}" -eq 0 && "${SUGGEST}" -eq 0 ]]; then
       log "  skipped: IPTC Headline already populated (use --overwrite to replace)"
       SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
       continue
@@ -799,6 +826,13 @@ process_headline_workflow() {
     if ! headline="$(generate_model_output "${file}" "${cached_comment}")"; then
       warn "skipping ${file}: failed to get headline from ollama"
       FAILED=$((FAILED + 1))
+      continue
+    fi
+
+    if [[ "${SUGGEST}" -eq 1 ]]; then
+      ps_suggest "${file}" headline "${headline}" "${existing_headline}" "${MODEL}" "${PROMPT_LABEL}"
+      OK_COUNT=$((OK_COUNT + 1))
+      log "  suggested a headline (sent to the inbox; the photo is unchanged)"
       continue
     fi
 
@@ -847,6 +881,15 @@ while [[ $# -gt 0 ]]; do
     --overwrite)
       OVERWRITE=1
       shift
+      ;;
+    --suggest)
+      SUGGEST=1
+      shift
+      ;;
+    --exclude-from)
+      [[ $# -lt 2 ]] && die "missing value for $1"
+      EXCLUDE_FROM="$2"
+      shift 2
       ;;
     -f|--file)
       [[ $# -lt 2 ]] && die "missing value for $1"
@@ -942,12 +985,29 @@ else
   collect_images_from_directory
 fi
 
+if [[ -n "${EXCLUDE_FROM}" ]]; then
+  [[ -f "${EXCLUDE_FROM}" ]] || die "--exclude-from: no such file: ${EXCLUDE_FROM}"
+  declare -A _excluded=()
+  while IFS= read -r _line || [[ -n "${_line}" ]]; do
+    [[ -n "${_line}" ]] && _excluded["$(ps_abspath "${_line}")"]=1
+  done < "${EXCLUDE_FROM}"
+  _kept=()
+  for _f in "${IMAGE_FILES[@]}"; do
+    [[ -n "${_excluded[$(ps_abspath "${_f}")]+_}" ]] || _kept+=("${_f}")
+  done
+  if [[ "${#_kept[@]}" -lt "${#IMAGE_FILES[@]}" ]]; then
+    log "Leaving out $(( ${#IMAGE_FILES[@]} - ${#_kept[@]} )) listed photo(s) (--exclude-from)"
+  fi
+  IMAGE_FILES=("${_kept[@]+"${_kept[@]}"}")
+fi
 log "Found ${#IMAGE_FILES[@]} image(s)"
 log "Model: ${MODEL}"
 log "Workflow: ${WORKFLOW_LABEL}"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   log "Dry run: no model calls, nothing written"
+elif [[ "${SUGGEST}" -eq 1 ]]; then
+  log "Suggestions only: the model's text goes to the AI inbox; no photo is written"
 fi
 init_stage_dir
 process_images
