@@ -15,6 +15,7 @@
 import { createEditHistory, editsForKey } from "./editqueue.js";
 import { curatedLine } from "./inspector.js";
 import { escapeHtml, formatCount } from "./util.js";
+import { mergeKeywords } from "./inbox.js";
 
 // The next index from ``index`` in direction ``delta`` (+1/-1) whose photo
 // isn't missing; ``index`` itself when there's none that way.
@@ -81,6 +82,30 @@ const FOCUSABLE = 'button:not([disabled]), a[href], input:not([disabled]), texta
 function inField(target) {
   const tag = target && target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
+}
+
+// The AI inbox's suggestions for the photo shown, as rows under its fields:
+// [{field, text (what the row says), value (what Use writes)}]. A field whose
+// suggestion the photo already has is skipped; keywords show only the new ones.
+export function suggestionRows(item, photo) {
+  if (!item || !item.fields || !photo) return [];
+  const rows = [];
+  for (const field of ["headline", "caption", "keywords"]) {
+    const f = item.fields[field];
+    if (!f) continue;
+    if (field === "keywords") {
+      const have = new Set((photo.keywords || []).map((w) => w.toLowerCase()));
+      const fresh = (f.value || []).filter((w) => !have.has(String(w).trim().toLowerCase()));
+      if (fresh.length) {
+        rows.push({ field, text: "+ " + fresh.join(", "), value: mergeKeywords(photo.keywords, f.value) });
+      }
+    } else if (String(f.value || "").trim() && String(f.value).trim() !== String(photo[field] || "").trim()) {
+      rows.push({ field, text: String(f.value), value: String(f.value) });
+    }
+  }
+  // the order the fields are shown in
+  return rows.sort((a, b) => ["caption", "headline", "keywords"].indexOf(a.field) -
+                             ["caption", "headline", "keywords"].indexOf(b.field));
 }
 
 export function initViewer({ store, legacy, grid, edits = null, doc = document }) {
@@ -172,6 +197,11 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
       renderMeta();
       editor.load(item, summary);
       listeners.forEach((fn) => fn(item, summary));
+      // the AI inbox's pending suggestions for this photo
+      const pending = await fetch("/api/inbox/photo?path=" + encodeURIComponent(path)).then((r) => r.json())
+        .catch(() => ({ item: null }));
+      if (mine !== request) return;
+      editor.suggest(pending.item || null);
     } catch (e) {
       if (mine !== request) return;
       line.textContent = "Couldn't read the metadata";
@@ -318,6 +348,9 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
   const pickBtn = $("ps-viewer-pick");
   const unflag = $("ps-viewer-unflag");
   const controls = [headline, caption, kwInput, reject, pickBtn, unflag, ...stars];
+  const suggestBoxes = { headline: $("ps-suggest-headline"), caption: $("ps-suggest-caption"),
+                         keywords: $("ps-suggest-keywords") };
+  let suggestion = null;            // the inbox item for the photo shown
 
   // Controls are made read-only / aria-disabled, never disabled: a disabled control
   // that has focus drops it to <body>, and the viewer would lose the keyboard
@@ -392,11 +425,69 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     kwInput.value = "";
     renderFlags();
     renderKeywords();
+    renderSuggestions();
+  }
+
+  // "Suggested: … · Use · Dismiss" under each field the AI inbox has text for
+  function renderSuggestions() {
+    const rows = photo && suggestion && suggestion.path === photo.path ? suggestionRows(suggestion, photo) : [];
+    for (const [field, box] of Object.entries(suggestBoxes)) {
+      const row = rows.find((r) => r.field === field);
+      box.hidden = !row;
+      box.textContent = "";
+      if (!row) continue;
+      const label = doc.createElement("span");
+      label.className = "ps-suggestion-text";
+      label.textContent = "Suggested: " + row.text;
+      const use = doc.createElement("button");
+      use.type = "button";
+      use.className = "ps-link-btn";
+      use.textContent = "Use";
+      use.title = "Write this into the photo (and its copies)";
+      if (!edits) use.setAttribute("aria-disabled", "true");
+      use.addEventListener("click", () => useSuggestion(row));
+      const dismiss = doc.createElement("button");
+      dismiss.type = "button";
+      dismiss.className = "ps-link-btn";
+      dismiss.textContent = "Dismiss";
+      dismiss.addEventListener("click", () => dismissSuggestion(row.field));
+      box.append(label, " \u00b7 ", use, " \u00b7 ", dismiss);
+    }
+  }
+
+  function suggest(item) {
+    suggestion = item;
+    renderSuggestions();
+  }
+
+  async function forget(path, field) {
+    try {
+      await fetch("/api/inbox/discard", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ items: [{ path, fields: [field] }] }) });
+    } catch (e) { /* the inbox keeps it; nothing else is lost */ }
+    if (suggestion && suggestion.path === path && suggestion.fields) {
+      const fields = { ...suggestion.fields };
+      delete fields[field];
+      suggestion = { ...suggestion, fields };
+    }
+    renderSuggestions();
+    doc.dispatchEvent(new CustomEvent("ps:inbox", { detail: { paths: [path] } }));
+  }
+
+  async function useSuggestion(row) {
+    if (!photo || !edits) return;
+    const path = photo.path;
+    if (await act([{ kind: "fields", fields: { [row.field]: row.value }, withCopies: true }])) forget(path, row.field);
+  }
+
+  function dismissSuggestion(field) {
+    if (photo) forget(photo.path, field);
   }
 
   // A new photo: stars and flags work at once (from its tile); the text
   // fields wait, read-only, for its metadata
   function clear(item) {
+    suggestion = null;
     photo = { ...seedFromItem(item), ...(overrides.get(item.path) || {}) };
     setEnabled(!!edits, { fields: false });
     render();
@@ -437,9 +528,10 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     return scope === "library" ? library : legacy.currentFolder();
   }
 
-  // Send ``list`` (edits of this photo) through the queue; the panel shows the change at once
+  // Send ``list`` (edits of this photo) through the queue; the panel shows the change at once.
+  // Resolves true when every edit was saved.
   async function act(list) {
-    if (!photo || !edits || !list.length) return;
+    if (!photo || !edits || !list.length) return false;
     const path = photo.path;
     const library = store.get().library || "";
     const root = rootFor();
@@ -473,6 +565,7 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     legacy.refreshRuns();
     // the tiles show what was saved: after a failure they read the photo again
     doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change: failed ? null : change } }));
+    return !failed;
   }
 
   async function undoLast() {
@@ -551,5 +644,5 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
   });
   unflag.addEventListener("click", () => key("u"));
 
-  return { load, clear, key, undo: undoLast };
+  return { load, clear, key, undo: undoLast, suggest };
 }

@@ -275,6 +275,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
 
   doc.addEventListener("ps:folder", () => { drafts.clear(); ticked.clear(); load(); });
   doc.addEventListener("ps:job-finished", load);          // a suggest run filled it
+  doc.addEventListener("ps:inbox", load);                 // the viewer used or dismissed one
   store.subscribe(["scope", "library", "thisLevelOnly", "showOriginals"], load);
   let editedTimer = null;
   doc.addEventListener("ps:edited", () => {                // "changed since" may change

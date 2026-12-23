@@ -59,3 +59,19 @@ test("seedFromItem: stars and pick are known from the tile at once", () => {
                    { path: "/f/b.jpg", rating: 0, pick: null, headline: "", caption: "", keywords: [], partial: true });
   assert.deepEqual(seedFromItem({ path: "/f/c.jpg" }).pick, null);
 });
+
+test("suggestionRows: what the inbox suggests that the photo doesn't already have", async () => {
+  const { suggestionRows } = await import("../../ui/flask/static/js/modules/viewer.js");
+  const item = { fields: {
+    caption: { value: "A misty field" }, headline: { value: "Dawn" },
+    keywords: { value: ["Field", "sky", "mist"] },
+  } };
+  const photo = { caption: "Old caption", headline: "Dawn ", keywords: ["field", "tree"] };
+  assert.deepEqual(suggestionRows(item, photo), [
+    { field: "caption", text: "A misty field", value: "A misty field" },
+    { field: "keywords", text: "+ sky, mist", value: ["field", "tree", "sky", "mist"] },
+  ]);
+  // nothing new: no rows
+  assert.deepEqual(suggestionRows({ fields: { keywords: { value: ["TREE"] } } }, photo), []);
+  assert.deepEqual(suggestionRows(null, photo), []);
+});

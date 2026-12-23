@@ -1640,12 +1640,15 @@
                 </div>
                 <label class="ps-viewer-label" for="ps-viewer-headline">Headline</label>
                 <input type="text" class="form-control form-control-sm ps-viewer-input" id="ps-viewer-headline" autocomplete="off">
+                <div class="ps-suggestion" id="ps-suggest-headline" aria-live="polite" hidden></div>
                 <label class="ps-viewer-label" for="ps-viewer-caption">Caption</label>
                 <textarea class="form-control form-control-sm ps-viewer-input" id="ps-viewer-caption" rows="3"></textarea>
+                <div class="ps-suggestion" id="ps-suggest-caption" aria-live="polite" hidden></div>
                 <div class="ps-viewer-label" id="ps-viewer-keywords-label">Keywords</div>
                 <div class="ps-keywords" id="ps-viewer-keywords" role="group" aria-labelledby="ps-viewer-keywords-label">
                     <input type="text" class="ps-keyword-input" id="ps-viewer-keyword-input" aria-label="Add keywords (Enter or comma)" placeholder="Add keyword" autocomplete="off">
                 </div>
+                <div class="ps-suggestion" id="ps-suggest-keywords" aria-live="polite" hidden></div>
                 <div class="ps-viewer-status" id="ps-viewer-status" aria-live="polite"></div>
             </div>
             <input type="search" class="form-control form-control-sm ps-viewer-filter" id="ps-viewer-filter" aria-label="Filter the metadata" placeholder="Filter tags (e.g. iso)" autocomplete="off" spellcheck="false">
