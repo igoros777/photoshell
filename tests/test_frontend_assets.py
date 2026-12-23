@@ -426,3 +426,20 @@ def test_annotate_steps_send_to_the_inbox_by_default(client):
     for prefix in ("desc", "kw", "hl"):
         assert re.search(r'<input[^>]*name="%s_inbox"[^>]*id="%s-inbox"[^>]*checked' % (prefix, prefix), html)
         assert re.search(r'<label[^>]*for="%s-inbox"[^>]*>Send to the inbox' % prefix, html)
+
+
+def test_inbox_tab_and_panel(client):
+    html = client.get("/").get_data(as_text=True)
+    assert re.search(r'<button[^>]*role="tab"[^>]*id="ps-tab-inbox"[^>]*aria-controls="ps-drawer-inbox"', html)
+    assert re.search(r'id="ps-tab-inbox"[^>]*>(?:(?!</button>).)*Inbox(?:(?!</button>).)*id="ps-inbox-count"', html, re.S)
+    assert re.search(r'id="ps-drawer-inbox"[^>]*role="tabpanel"[^>]*aria-labelledby="ps-tab-inbox"', html)
+    for needed in ('id="ps-inbox-list"', 'id="ps-inbox-approve-all"', 'id="ps-inbox-filter"'):
+        assert needed in html, needed
+
+
+def test_apply_preset_resets_inputs_the_preset_lacks():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    body = src[src.index("function applyPreset(config)"):]
+    body = body[:body.index("btnPresetSave.addEventListener")]
+    assert "defaultChecked" in body and "defaultValue" in body

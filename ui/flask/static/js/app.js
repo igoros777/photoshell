@@ -1076,6 +1076,19 @@ document.addEventListener("DOMContentLoaded", function() {
     });
 
     function applyPreset(config) {
+        // A step setting the preset doesn't have (added since it was saved, like
+        // 2.2's "Send to the inbox") starts from its default, not from whatever is set now
+        document.querySelectorAll(".step-config [name]").forEach(function(el) {
+            if (el.name in config || el.classList.contains("section-toggle")) return;
+            if (el.type === "checkbox" || el.type === "radio") {
+                el.checked = el.defaultChecked;
+            } else if (el.tagName === "SELECT") {
+                var chosen = Array.prototype.find.call(el.options, function(o) { return o.defaultSelected; });
+                el.value = chosen ? chosen.value : (el.options[0] ? el.options[0].value : "");
+            } else {
+                el.value = el.defaultValue;
+            }
+        });
         // Settings first; then the steps, through the change path a click takes
         // (step numbers, exclusivity and order warnings update), in the saved order
         Object.keys(config).forEach(function(key) {

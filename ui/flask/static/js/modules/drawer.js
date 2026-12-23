@@ -1,9 +1,9 @@
-// The bottom drawer: Runs, Log and Preview tabs. Closed until something
+// The bottom drawer: Runs, Log, Preview and Inbox tabs. Closed until something
 // happens; a run, preview or undo opens it; it remembers its height.
 //
 // The pure helpers at the top are unit-tested; initDrawer() wires the DOM.
 
-export const TABS = ["runs", "log", "preview"];
+export const TABS = ["runs", "log", "preview", "inbox"];
 export const MIN_HEIGHT = 120;
 
 export function clampHeight(height, viewportHeight) {

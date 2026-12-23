@@ -1419,7 +1419,7 @@
     <!-- ================================================================== -->
     <!-- DRAWER: Runs, Log and Preview                                       -->
     <!-- ================================================================== -->
-    <section class="ps-drawer" id="ps-drawer" aria-label="Runs, log and preview">
+    <section class="ps-drawer" id="ps-drawer" aria-label="Runs, log, preview and inbox">
         <div class="ps-drawer-resize" id="ps-drawer-resize" role="separator" aria-orientation="horizontal"
              aria-label="Resize the panel" tabindex="0"></div>
         <div class="ps-drawer-bar">
@@ -1435,6 +1435,10 @@
                 <button type="button" class="ps-drawer-tab" role="tab" data-tab="preview" id="ps-tab-preview"
                         aria-selected="false" aria-controls="ps-drawer-preview" tabindex="-1">
                     <i class="bi bi-eye" aria-hidden="true"></i> Preview
+                </button>
+                <button type="button" class="ps-drawer-tab" role="tab" data-tab="inbox" id="ps-tab-inbox"
+                        aria-selected="false" aria-controls="ps-drawer-inbox" tabindex="-1">
+                    <i class="bi bi-inbox" aria-hidden="true"></i> Inbox <span class="ps-tab-count" id="ps-inbox-count" hidden></span>
                 </button>
             </div>
             <span class="ps-drawer-status" id="ps-drawer-status" aria-live="polite"></span>
@@ -1493,6 +1497,22 @@
                 </section>
 
                 <p class="ps-drawer-empty">Preview shows what the ticked steps would change, before anything changes.</p>
+            </div>
+            <div class="ps-drawer-panel" id="ps-drawer-inbox" role="tabpanel" aria-labelledby="ps-tab-inbox" hidden>
+                <!-- The AI inbox: Annotate's suggestions waiting to be approved, edited or dismissed -->
+                <div class="ps-inbox-toolbar">
+                    <span class="ps-inbox-summary" id="ps-inbox-summary" aria-live="polite"></span>
+                    <label class="ps-inbox-filter-label" for="ps-inbox-filter">Show</label>
+                    <select class="form-select form-select-sm ps-inbox-filter" id="ps-inbox-filter">
+                        <option value="">All fields</option>
+                        <option value="caption">Captions</option>
+                        <option value="keywords">Keywords</option>
+                        <option value="headline">Headlines</option>
+                    </select>
+                    <button type="button" class="btn btn-sm btn-photoshell" id="ps-inbox-approve-all" disabled>Approve all</button>
+                </div>
+                <p class="ps-inbox-empty" id="ps-inbox-empty">No suggestions here. Run an Annotate step with "Send to the inbox" ticked.</p>
+                <ul class="ps-inbox-list" id="ps-inbox-list" aria-label="Suggestions"></ul>
             </div>
         </div>
     </section>

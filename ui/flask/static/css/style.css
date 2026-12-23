@@ -3443,3 +3443,30 @@ body.ps-viewer-open { overflow: hidden; }
 
 .ps-viewer .ps-icon-btn[aria-disabled="true"], .ps-star[aria-disabled="true"], .ps-flag[aria-disabled="true"] { color: var(--ps-text-dim); pointer-events: none; }
 .ps-viewer-input[readonly] { color: var(--ps-text-muted); }
+
+
+/* ---- The Inbox tab (AI suggestions waiting for approval) ---- */
+.ps-tab-count { margin-left: 4px; padding: 0 6px; border-radius: 9px; font-size: 11px; background: var(--ps-accent); color: #fff; }
+.ps-tab-count[hidden] { display: none; }
+.ps-inbox-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--ps-border); }
+.ps-inbox-summary { flex: 1; font-size: 12px; color: var(--ps-text-muted); }
+.ps-inbox-filter-label { font-size: 12px; color: var(--ps-text-muted); margin: 0; }
+.ps-inbox-filter { width: auto; font-size: 12px; }
+.ps-inbox-empty { font-size: 12px; color: var(--ps-text-muted); padding: 12px; margin: 0; }
+.ps-inbox-empty[hidden] { display: none; }
+.ps-inbox-list { list-style: none; margin: 0; padding: 8px 12px; display: grid; gap: 8px; }
+.ps-inbox-card { display: flex; gap: 12px; padding: 8px; border: 1px solid var(--ps-border); border-radius: var(--ps-radius-md); background: var(--ps-surface); }
+.ps-inbox-card.ps-inbox-missing { opacity: 0.6; }
+.ps-inbox-thumb { width: 120px; height: 90px; object-fit: cover; border-radius: 3px; flex: none; background: #222; }
+.ps-inbox-body { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.ps-inbox-head { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+.ps-inbox-name { font-weight: 600; color: var(--ps-text); }
+.ps-inbox-folder { color: var(--ps-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-inbox-missing-label { color: var(--ps-warning, #c9a227); }
+.ps-inbox-field { display: grid; gap: 2px; font-size: 12px; }
+.ps-inbox-tick { font-weight: 600; margin: 0; display: inline-flex; gap: 6px; align-items: center; }
+.ps-inbox-tick input { accent-color: var(--ps-accent); }
+.ps-inbox-changed { font-size: 11px; padding: 0 6px; border-radius: 3px; background: rgba(201, 162, 39, 0.2); color: #c9a227; }
+.ps-inbox-now { color: var(--ps-text-muted); overflow-wrap: anywhere; }
+.ps-inbox-help { font-size: 11px; color: var(--ps-text-muted); }
+.ps-inbox-actions { display: flex; gap: 6px; }

@@ -13,6 +13,7 @@ import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
 import { initBuilder, restoreOrder } from "./modules/builder.js";
 import { initMap } from "./modules/map.js";
+import { initInbox } from "./modules/inbox.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
 import { busyFolder, foldEdits } from "./modules/runlist.js";
 
@@ -34,7 +35,7 @@ export const store = createStore(STORE_DEFAULTS, {
   storage: safeStorage(),
   key: "photoshell.ui.v1",
   persist: PERSISTED,
-  allowed: { scope: ["folder", "library"], view: ["thumbs", "map", "blur"], drawerTab: ["runs", "log", "preview"] },
+  allowed: { scope: ["folder", "library"], view: ["thumbs", "map", "blur"], drawerTab: ["runs", "log", "preview", "inbox"] },
 });
 
 // Resolves with the legacy bridge once app.js has finished setting up.
@@ -139,6 +140,7 @@ legacy().then((bridge) => {
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),
+    inbox: initInbox({ store, legacy: bridge, edits }),
     inspector: initInspector({ store, legacy: bridge, viewer }),
     drawer: initDrawer({ store, legacy: bridge }),
     header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder
