@@ -89,6 +89,14 @@ def photo_folders(root, include_originals=False):
             for folder, rel, files in _walk(root, True, PHOTO_EXTENSIONS, include_originals) if files]
 
 
+def folders(root, recursive=False, include_originals=False):
+    """``root`` and (with ``recursive``) every folder below it that a listing
+    walks (hidden, Blur output and, unless included, reference originals left
+    out), photos or not."""
+    return [os.path.normpath(folder) for folder, _rel, _files in
+            _walk(root, recursive, PHOTO_EXTENSIONS, include_originals)]
+
+
 def originals_count(root, hidden=None):
     """How many photos the reference originals below ``root`` hold (what
     "Show originals" would add). ``hidden``: those folders, if a listing of

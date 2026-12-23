@@ -253,7 +253,30 @@ def _handle_machine_line(job_id, step_index, line):
         if hook:
             hook(step_index, plan)
         return True
+    suggest = _parse_at_line(line, "suggest")
+    if suggest is not None:
+        _keep_suggestion(job_id, suggest)
+        return True
     return False
+
+
+def _keep_suggestion(job_id, line):
+    """An @@suggest line (Annotate --suggest): into the photo's inbox."""
+    import inbox
+    if not all(isinstance(line.get(k), str) for k in ("file", "field", "value")) or line["field"] not in inbox.FIELDS:
+        return
+    if not os.path.isfile(line["file"]):
+        return
+    try:
+        inbox.add(line["file"], line["field"], line["value"], line.get("model") or "", line.get("prompt") or "",
+                  line.get("current") or "")
+    except (OSError, ValueError) as exc:
+        job_manager.append(job_id, "[WARN] could not keep the suggestion for %s: %s\n"
+                           % (os.path.basename(line["file"]), exc))
+        return
+    with job_manager.edit(job_id) as job:
+        if job is not None:
+            job["suggested"] = job.get("suggested", 0) + 1
 
 
 RENAMES_SHOWN = 1000
@@ -431,8 +454,15 @@ def _record_after(job_id, recorder, outcome):
         job_manager.append(job_id, "[WARN] %s\n" % error)
     counts = recorder.run.get("counts") or {}
     library = job_manager.hook(job_id, "library")
-    if library and counts.get("renamed"):
-        picks.rename(library, _renamed_pairs(recorder.run))
+    if counts.get("renamed"):
+        import inbox
+        pairs = _renamed_pairs(recorder.run)
+        try:
+            inbox.rename(pairs)
+        except OSError as exc:
+            job_manager.append(job_id, "[WARN] the AI inbox couldn't follow the renames: %s\n" % exc)
+        if library:
+            picks.rename(library, pairs)
     if library and (counts.get("changed") or counts.get("renamed")):
         target = _changed_folder(recorder.run)
         if _queue_catalog_update(library, target):
@@ -936,6 +966,27 @@ def _gps_pair(value):
     return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
+def _suggest_step(label, cmd, data):
+    """An Annotate step whose text goes to the AI inbox (--suggest) instead of the photos."""
+    cmd = cmd + ["--suggest"]
+    if data.get("_suggest_exclude"):
+        cmd += ["--exclude-from", data["_suggest_exclude"]]
+    return {"label": label + " \u2192 inbox", "cmd": cmd, "suggest": True}
+
+
+def _copies_to_skip(photo_dir, project_folders, include_originals):
+    """The copies a whole-folder suggest run leaves out: those whose full export
+    it asks about anyway (each path also as its real path, as scripts see it)."""
+    import copies
+    roots = project_folders or [photo_dir]
+    paths = []
+    for root in roots:
+        paths += [i["path"] for i in listing.list_media(root, not project_folders, include_originals=include_originals)]
+    kept = set(copies.collapse(paths))
+    skipped = [p for p in paths if p not in kept]
+    return sorted(set(skipped) | {os.path.realpath(p) for p in skipped})
+
+
 def _build_step(key, data):
     """Build a single {label, cmd} dict for a given step key, or None."""
     photo_dir = data["photo_dir"]
@@ -1009,6 +1060,8 @@ def _build_step(key, data):
             cmd.append("--overwrite")
         if data.get("desc_file"):
             cmd += ["--file", data["desc_file"]]
+        if data.get("desc_inbox"):
+            return _suggest_step("Annotate (Description)", cmd, data)
         return {"label": "Annotate (Description)", "cmd": cmd}
 
     if key == "enable_annotate_kw" and data.get(key):
@@ -1021,6 +1074,8 @@ def _build_step(key, data):
             cmd.append("--recursive")
         if data.get("kw_file"):
             cmd += ["--file", data["kw_file"]]
+        if data.get("kw_inbox"):
+            return _suggest_step("Annotate (Keywords)", cmd, data)
         return {"label": "Annotate (Keywords)", "cmd": cmd}
 
     if key == "enable_annotate_hl" and data.get(key):
@@ -1033,6 +1088,8 @@ def _build_step(key, data):
             cmd.append("--recursive")
         if data.get("hl_file"):
             cmd += ["--file", data["hl_file"]]
+        if data.get("hl_inbox"):
+            return _suggest_step("Annotate (Headline)", cmd, data)
         return {"label": "Annotate (Headline)", "cmd": cmd}
 
     if key == "enable_blur" and data.get(key):
@@ -1253,14 +1310,15 @@ _RECURSIVE_FIELDS = {
 
 def _describe_step(key, step, data):
     """Add key, writes, takes_files and recursive to a built step."""
-    writes = key in WRITE_STEP_KEYS and "--dry-run" not in step["cmd"]
+    writes = key in WRITE_STEP_KEYS and "--dry-run" not in step["cmd"] and not step.get("suggest")
     if key == "enable_metadata_consistency":
         writes = writes and "--fix" in step["cmd"]
     step.update(
         key=key,
         writes=writes,
-        # Consistency compares across the whole folder, so it never gets a file list
-        takes_files=writes and key != "enable_metadata_consistency",
+        # Consistency compares across the whole folder, so it never gets a file list;
+        # a suggest run writes nothing but still runs on just the selected photos
+        takes_files=(writes or bool(step.get("suggest"))) and key != "enable_metadata_consistency",
         recursive=bool(data.get(_RECURSIVE_FIELDS.get(key, ""), False)),
     )
     return step
@@ -3845,6 +3903,7 @@ def api_run():
     _cleanup_stale_jobs()
 
     data = request.get_json(force=True)
+    data.pop("_suggest_exclude", None)          # (the server makes that list)
     photo_dir = data.get("photo_dir", "").strip()
 
     # Check if only photofolders is enabled (it creates directories, doesn't need one)
@@ -3872,6 +3931,14 @@ def api_run():
     problem = _originals_error(data, photo_dir)
     if problem:
         return jsonify({"error": problem}), 400
+    if data.get("files") is None and photo_dir and any(s.get("suggest") for s in steps):
+        # a whole folder (or shoot): ask the model once per full export, not again for its copies
+        folders = data.get("project_folders") if isinstance(data.get("project_folders"), list) else None
+        folders = [f for f in (_normalize_browser_path(str(f)) for f in folders or []) if os.path.isdir(f)] or None
+        skipped = _copies_to_skip(photo_dir, folders, data.get("include_originals") is True)
+        if skipped:
+            data["_suggest_exclude"] = _write_file_list(skipped)
+            steps = build_pipeline(data)
     # A writing step that can't take a file list changes every photo in the
     # folder: with selected photos, the user confirms that first.
     whole = [s["label"] for s in steps if s.get("writes") and not s.get("takes_files")]
@@ -4477,6 +4544,105 @@ def api_query():
     except ExifToolError as exc:
         return jsonify({"error": "Could not read the photos: %s" % exc}), 500
     return jsonify(result)
+
+
+# ---------------------------------------------------------------------------
+# The AI inbox (Annotate's suggestions, kept beside the photos until approved)
+# ---------------------------------------------------------------------------
+
+def _inbox_now(paths):
+    """{path: {field: value now}} from the search's per-file cache."""
+    import inbox
+    usable = [p for p in paths if os.path.isfile(p) and "\n" not in p and "\r" not in p and search._utf8(p)]
+    out = {}
+    for path, rec in search._read(usable, search._BASE_TAGS, cached=True).items():
+        out[path] = {"caption": str(rec.get("Caption-Abstract") or "").strip(),
+                     "headline": str(rec.get("Headline") or "").strip(),
+                     "keywords": inbox.keyword_list(rec.get("Keywords"))}
+    return out
+
+
+def _inbox_same(field, a, b):
+    if field == "keywords":
+        return sorted(w.casefold() for w in a or []) == sorted(w.casefold() for w in b or [])
+    return str(a or "").strip() == str(b or "").strip()
+
+
+def _inbox_items(entries, root):
+    """The inbox's entries as one item per photo, with each field's value now."""
+    grouped = {}
+    for e in entries:
+        grouped.setdefault(e["path"], {})[e["field"]] = e
+    now = _inbox_now(list(grouped))
+    items = []
+    for path, fields in grouped.items():
+        rel = os.path.relpath(os.path.dirname(path), root) if root else ""
+        here = now.get(path)
+        out = {}
+        for field, e in fields.items():
+            value_now = here.get(field) if here else None
+            out[field] = {"value": e["value"], "current": e["current"], "now": value_now,
+                          "changed_since": here is not None and not _inbox_same(field, value_now, e["current"]),
+                          "model": e.get("model", ""), "prompt": e.get("prompt", ""),
+                          "created_at": e.get("created_at")}
+        items.append({"path": path, "name": os.path.basename(path), "folder": "" if rel == "." else rel,
+                      "missing": not os.path.isfile(path), "fields": out})
+    return items
+
+
+@app.route("/api/inbox")
+def api_inbox():
+    """The suggestions waiting for the photos at (``recursive=1``: and below) ``path``."""
+    import inbox
+    target, failure = _listing_target()
+    if failure:
+        return failure
+    recursive, include = _flag("recursive"), _flag("originals")
+    folders, error = _fs_op_with_timeout(lambda: listing.folders(target, recursive, include_originals=include),
+                                         timeout=LISTING_TIMEOUT_SECONDS)
+    if error:
+        return _filesystem_error_response(error)
+    try:
+        items = _inbox_items(inbox.entries(folders), target)
+    except ExifToolError as exc:
+        return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+    return jsonify({"items": items, "total": len(items), "path": target})
+
+
+@app.route("/api/inbox/photo")
+def api_inbox_photo():
+    """One photo's suggestions (the viewer), or ``item: null``."""
+    import inbox
+    raw = request.args.get("path", "")
+    if not raw or "\0" in raw:
+        return jsonify({"error": "path is required"}), 400
+    path = os.path.normpath(_normalize_browser_path(raw))
+    entries = list(inbox.for_photo(path).values())
+    if not entries:
+        return jsonify({"item": None})
+    try:
+        (item,) = _inbox_items(entries, os.path.dirname(path))
+    except ExifToolError as exc:
+        return jsonify({"error": "Could not read the photo: %s" % exc}), 500
+    return jsonify({"item": item})
+
+
+@app.route("/api/inbox/discard", methods=["POST"])
+def api_inbox_discard():
+    """Drop suggestions: ``{items: [{path, fields?}]}`` (no fields: all of the photo's)."""
+    import inbox
+    body = request.get_json(force=True, silent=True)
+    items = body.get("items") if isinstance(body, dict) else None
+    if not isinstance(items, list) or not all(
+            isinstance(i, dict) and isinstance(i.get("path"), str) and i["path"] and "\0" not in i["path"]
+            and (i.get("fields") is None or (isinstance(i["fields"], list)
+                                              and all(f in inbox.FIELDS for f in i["fields"])))
+            for i in items):
+        return jsonify({"error": "items must be [{path, fields?}] (fields: caption, keywords, headline)"}), 400
+    gone = 0
+    for i in items:
+        gone += inbox.discard(os.path.normpath(_normalize_browser_path(i["path"])), i.get("fields"))
+    return jsonify({"discarded": gone})
 
 
 MAP_POINTS_MAX = 5000

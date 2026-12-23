@@ -419,3 +419,10 @@ def test_app_js_no_longer_reads_gps_data():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "ui" / "flask" / "static" / "js" / "app.js").read_text()
     assert "/api/gps_data" not in src and "function initMap" not in src
+
+
+def test_annotate_steps_send_to_the_inbox_by_default(client):
+    html = client.get("/").get_data(as_text=True)
+    for prefix in ("desc", "kw", "hl"):
+        assert re.search(r'<input[^>]*name="%s_inbox"[^>]*id="%s-inbox"[^>]*checked' % (prefix, prefix), html)
+        assert re.search(r'<label[^>]*for="%s-inbox"[^>]*>Send to the inbox' % prefix, html)
