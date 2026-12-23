@@ -306,3 +306,16 @@ def test_large_reads_are_split_across_the_exiftool_pool(monkeypatch, tmp_path):
     assert set(out) == set(paths)
     assert len(calls) == 2 and sorted(f for _t, fs in calls for f in fs) == sorted(paths)
     search._cache.clear()
+
+
+@EXIF
+def test_blur_output_survives_stray_system_files(client, tmp_path):
+    """Final review (minor 3, re-graded): Windows drops Thumbs.db / desktop.ini into
+    folders; one such file must not expose Blur's copies."""
+    blur = tmp_path / "blur"
+    make_jpeg(blur / "a.jpg")
+    make_jpeg(blur / "analyzed" / "0001_a.jpg")
+    (blur / "analyzed" / "Thumbs.db").write_bytes(b"x")
+    (blur / "analyzed" / "desktop.ini").write_text("[.ShellClassInfo]")
+    names = sorted(f["name"] for f in _get(client, "/api/photos", path=str(blur), recursive=1)["files"])
+    assert names == ["a.jpg"]

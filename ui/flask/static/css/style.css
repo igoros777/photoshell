@@ -3380,3 +3380,6 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-add-name { font-size: 12px; }
 .ps-add-desc { font-size: 11px; color: var(--ps-text-muted); line-height: 1.3; }
 .ps-add-footer { display: flex; justify-content: flex-end; margin-top: var(--ps-space-sm); }
+
+.ps-viewer .ps-icon-btn[aria-disabled="true"], .ps-star[aria-disabled="true"], .ps-flag[aria-disabled="true"] { color: var(--ps-text-dim); pointer-events: none; }
+.ps-viewer-input[readonly] { color: var(--ps-text-muted); }

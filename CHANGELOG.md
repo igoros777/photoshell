@@ -11,6 +11,7 @@ Look at a photo full size and fix its headline, caption, keywords, stars, reject
 - **RAW files get their stars written into the file**, like every other PhotoShell step (no sidecars). Lightroom and Bridge read stars on proprietary RAW files from `.xmp` sidecars only, so they won't show stars set here on those files.
 - **Removed endpoints** the page no longer used: `POST /api/search`, `POST /api/search/structured` (and its status), `GET /api/catalog/search`, and `/api/ai_search` without a `scope`. The command-line `scripts/search_exif_iptc.sh` is unchanged.
 - **Folders named `analyzed` or `scenes`** are hidden only when they hold Blur's output (`NNNN_<name>` files; `scene_NNNNNNNNNN` folders); a folder of your own with one of those names is listed now.
+- **The first catalog Update after upgrading reads every photo again** (once), to pick up the star ratings already in your files (from Lightroom or Bridge).
 - `/api/copy_files` runs as a job (202 with its id; the result comes from `/api/status`). The library's coverage in Library scope needs its catalog.
 
 ### Viewer and editing

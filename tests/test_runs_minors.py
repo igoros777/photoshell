@@ -237,3 +237,25 @@ def test_sync_undo_through_symlinked_folder(client, tmp_path):
     assert changes[0]["kept"] is True
     assert _undo(client, processed, run["id"])["status"] == "done"
     assert (real / "processed" / "DSCF0001-Edit.jpg").read_bytes() == exported
+
+
+def test_deleting_a_redo_keeps_the_original_undoable(client, tmp_path):
+    """Final review I7: a deleted record changes no files; after deleting a redo,
+    the original's changes are on disk, so it must stay undoable."""
+    shoot = tmp_path / "shoot"
+    a = make_jpeg(shoot / "a.jpg")
+    body = {"enable_edit_metadata": True, "edit_fields": {"rating": 4}, "photo_dir": str(shoot),
+            "files": {str(shoot): [str(a)]}}
+    r = _post(client, "/api/run", body)
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    original = r.get_json()["run_id"]
+    assert _undo(client, shoot, original)["status"] == "done"
+    undo_id = runs.load_run(str(shoot), original)["undone_by"]
+    assert _undo(client, shoot, undo_id)["status"] == "done"                # redo: rating 4 again
+    redo_id = runs.load_run(str(shoot), undo_id)["undone_by"]
+    assert read_tag(a, "XMP-xmp:Rating") == "4"
+    assert client.delete("/api/runs/%s" % redo_id, query_string={"dir": str(shoot)}).status_code == 200
+    first = runs.load_run(str(shoot), original)
+    assert not first.get("undone_by") and not first.get("redone_by")
+    assert _undo(client, shoot, original)["status"] == "done"
+    assert read_tag(a, "XMP-xmp:Rating") == ""

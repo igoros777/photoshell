@@ -67,13 +67,30 @@ def _case_insensitive(path):
 
 
 def _norm(folder):
-    """A folder's lock key: its real path, case-folded on disks that ignore letter case
-    (one folder typed as Photos and photos is one folder there)."""
-    path = os.path.realpath(folder).rstrip(os.sep) or os.sep
-    return path.casefold() if _case_insensitive(path) else path
+    """A folder's lock key: its real path (letter case is dealt with when keys are compared)."""
+    return os.path.realpath(folder).rstrip(os.sep) or os.sep
 
 
 def _overlaps(a, b):
+    """Whether two lock keys are the same folder or one holds the other. On a disk
+    that ignores letter case both are compared case-folded: the decision is made
+    per volume (either path may tell), so a path whose case can't be probed (no
+    letters below the mount point) still conflicts with one spelled differently."""
+    if _same_or_nested(a, b):
+        return True
+    if not _same_or_nested(a.casefold(), b.casefold()):
+        return False
+    return _same_volume(a, b) and (_case_insensitive(a) or _case_insensitive(b))
+
+
+def _same_volume(a, b):
+    try:
+        return os.stat(a).st_dev == os.stat(b).st_dev
+    except OSError:
+        return _mount_point(a).casefold() == _mount_point(b).casefold()
+
+
+def _same_or_nested(a, b):
     if a == b:
         return True
     return a.startswith(b + os.sep) or b.startswith(a + os.sep) or b == os.sep or a == os.sep

@@ -4887,6 +4887,8 @@ document.addEventListener("DOMContentLoaded", function() {
     // ---- Keyboard shortcuts ----
 
     document.addEventListener("keydown", function(e) {
+        // The photo viewer owns the keyboard while it's open (R must not run the pipeline under it)
+        if (document.body.classList.contains("ps-viewer-open")) return;
         // Don't fire shortcuts when typing in inputs/textareas
         var tag = document.activeElement ? document.activeElement.tagName : "";
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;

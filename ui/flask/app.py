@@ -4547,8 +4547,9 @@ def _live_job_for_run(run_id):
 def _unmark_undone(folder, target_id, undo_id):
     """The record of undo ``undo_id`` was deleted: its target is no longer marked undone.
 
-    If that undo was itself a redo, the run it redid is undone again (by the
-    undo the redo reversed)."""
+    Deleting a record changes no files: when it was a redo, the run it redid
+    has its changes on disk, so that run only loses its "redone" mark and stays
+    undoable."""
     target = runs.load_run(folder, target_id)
     if target is None or target.get("undone_by") != undo_id:
         return
@@ -4558,7 +4559,6 @@ def _unmark_undone(folder, target_id, undo_id):
         first = runs.load_run(folder, target["undo_of"])
         if first is not None and first.get("redone_by") == undo_id:
             first["redone_by"] = None
-            first["undone_by"] = target["id"]
             runs.save_run(first)
 
 

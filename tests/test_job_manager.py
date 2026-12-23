@@ -184,6 +184,33 @@ def test_case_probe_is_cached_per_mount(tmp_path, monkeypatch):
     jobs._CASE_CACHE.clear()
     for name in ("Aa", "Bb", "Cc"):
         (tmp_path / name).mkdir()
-        jobs._norm(str(tmp_path / name))
+        jobs._case_insensitive(str(tmp_path / name))
     assert len(calls) == 1
     jobs._CASE_CACHE.clear()
+
+
+def test_lock_folding_is_decided_per_volume_not_per_path(tmp_path, monkeypatch):
+    """Final review I5: a lock on a folder with no letters below the mount point
+    (undecided probe) was stored unfolded, so a later lock inside it, spelled in
+    another case, didn't conflict."""
+    import jobs
+    mount = tmp_path / "PHOTOS"
+    (mount / "2025" / "Acadia").mkdir(parents=True)
+    # the volume's mount point, however the path spells its letters
+    monkeypatch.setattr(jobs, "_mount_point",
+                        lambda path: str(mount) if path.casefold().startswith(str(mount).casefold()) else "/")
+
+    def probe(path):
+        rest = path[len(str(mount)):]
+        return None if rest.swapcase() == rest else True     # a case-insensitive volume, as far as it can tell
+
+    monkeypatch.setattr(jobs, "_probe_case_insensitive", probe)
+    jobs._CASE_CACHE.clear()
+    try:
+        jm = JobManager()
+        jm.create("pipeline", ["A"], folder=str(mount / "2025"), lock="exclusive")
+        with pytest.raises(FolderBusy):
+            jm.create("pipeline", ["B"], folder=str(mount / "2025" / "Acadia").replace("PHOTOS", "photos"),
+                      lock="exclusive")
+    finally:
+        jobs._CASE_CACHE.clear()

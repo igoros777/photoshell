@@ -78,42 +78,39 @@ function inField(target) {
 }
 
 // 0-5, X, P, U on the grid's selection: one star edit and/or one pick run
-// for all of the selected photos, through the page's edit queue.
+// for all of the selected photos, through the page's edit queue. Every key
+// counts: the tiles show the change at once (optimistic), so a key pressed
+// before the last one is saved acts on what the tiles show.
 function initSelectionKeys({ bridge, grid, edits, viewer }) {
-  let busy = false;
+  const changeOf = (edit) => (edit.kind === "pick" ? { pick: edit.pick } : { rating: edit.fields.rating });
+  const edited = (paths, change) => document.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change } }));
   document.addEventListener("keydown", async (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || !/^[0-5xXpPuU]$/.test(e.key)) return;
     if (inField(e.target) || viewer.isOpen() || document.querySelector(".modal.show, dialog[open]")) return;
     if (document.getElementById("photo-thumbs").style.display === "none" || !grid.selection.size()) return;
     e.preventDefault();
-    if (busy) return;                      // one key at a time for a selection
-    busy = true;
-    try {
-      const items = (await grid.selectedItems()).filter((it) => !it.missing);
-      const list = selectionEdits(e.key, items);
-      if (!list.length) {
-        const noCatalog = /^[pP]$/.test(e.key) && items.some((it) => !it.badges || it.badges.pick === null);
-        bridge.showToast(noCatalog ? "Picks need the library catalog (Settings \u203a Library)" : "Nothing to change", "info");
-        return;
-      }
-      const { scope, library } = store.get();
-      const root = scope === "library" ? library : bridge.currentFolder();
-      const n = items.length;
-      bridge.showToast(`Saving ${n} photo${n === 1 ? "" : "s"}\u2026`, "info");
-      const results = await Promise.all(list.map((edit) => edits.push({ ...edit, root, library: library || "" })));
-      list.forEach((edit, i) => {
-        if (results[i].ok) {
-          const change = edit.kind === "pick" ? { pick: edit.pick } : { rating: edit.fields.rating };
-          document.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: edit.paths, change } }));
-        }
-      });
-      const failed = results.find((r) => r.error);
-      if (failed) bridge.showToast(failed.error, "danger");
-      else bridge.showToast(`Saved ${n} photo${n === 1 ? "" : "s"} \u00b7 undo it in Runs`, "success");
-      bridge.refreshRuns();
-    } finally {
-      busy = false;
+    const items = (await grid.selectedItems()).filter((it) => !it.missing);
+    const list = selectionEdits(e.key, items);
+    if (!list.length) {
+      const noCatalog = /^[pP]$/.test(e.key) && items.some((it) => !it.badges || it.badges.pick === null);
+      bridge.showToast(noCatalog ? "Picks need the library catalog (Settings \u203a Library)" : "Nothing to change", "info");
+      return;
     }
+    const { scope, library } = store.get();
+    const root = scope === "library" ? library : bridge.currentFolder();
+    const n = items.length;
+    list.forEach((edit) => edited(edit.paths, changeOf(edit)));          // optimistic: the tiles first
+    bridge.showToast(`Saving ${n} photo${n === 1 ? "" : "s"}\u2026`, "info");
+    const results = await Promise.all(list.map((edit) => edits.push({ ...edit, root, library: library || "" })));
+    list.forEach((edit, i) => {
+      if (!results[i].ok || results[i].warning) edited(edit.paths, null);  // read the photos again
+    });
+    const failed = results.find((r) => r.error);
+    const warned = results.find((r) => r.warning);
+    if (failed) bridge.showToast(failed.error, "danger");
+    else if (warned) bridge.showToast(warned.warning, "warning");
+    else bridge.showToast(`Saved ${n} photo${n === 1 ? "" : "s"} \u00b7 undo it in Runs`, "success");
+    bridge.refreshRuns();
   });
 }
 
@@ -127,6 +124,15 @@ legacy().then((bridge) => {
     onState: ({ state }) => document.dispatchEvent(new CustomEvent("ps:edit-state", { detail: { state } })),
   });
   const viewer = initViewer({ store, legacy: bridge, grid, edits });
+  // a finished run renamed photos: edits still waiting go to the new names
+  document.addEventListener("ps:job-finished", (e) => edits.remap(e.detail.renamed || []));
+  // edits still waiting (behind a run in their folder) would be lost with the page: ask first
+  window.addEventListener("beforeunload", (e) => {
+    if (edits.pending()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
   initSelectionKeys({ bridge, grid, edits, viewer });
   grid.hooks.openViewer = (index) => viewer.open(index);
   const settings = initSettings({ store, legacy: bridge });

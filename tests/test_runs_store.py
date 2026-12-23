@@ -155,3 +155,17 @@ def test_list_runs_marks_an_orphaned_run_interrupted(tmp_path):
     run = runs.create_run(folder, "run", ["S"], [])
     assert runs.list_runs(folder, is_live=lambda rid: False)[0]["status"] == "interrupted"
     assert runs.load_run(folder, run["id"])["status"] == "interrupted"
+
+
+def test_edits_do_not_push_runs_out_of_retention(tmp_path):
+    """Final review I6: every star press is a run; 60 of them must not prune an
+    8-day-old Sync (and its kept originals). Edits have their own, larger count."""
+    sync = _run(tmp_path, age_days=8)
+    edits = [_run(tmp_path, age_days=1 + i * 0.01, kind="edit") for i in range(60)]
+    removed = set(runs.prune_runs(str(tmp_path)))
+    assert sync["id"] not in removed and runs.load_run(str(tmp_path), sync["id"]) is not None
+    assert not removed & {e["id"] for e in edits}
+    old_edits = [_run(tmp_path, age_days=10 + i * 0.001, kind="edit") for i in range(runs.MAX_EDIT_RUNS + 5)]
+    removed = set(runs.prune_runs(str(tmp_path)))
+    assert len(removed & {e["id"] for e in old_edits}) == 65                # over their own count, past 7 days
+    assert sync["id"] not in removed

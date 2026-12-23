@@ -135,7 +135,9 @@ test("createSender: an edit is a run; the reply has its id, and a field the file
   const postRun = async (body) => { runs.push(body); return { status: 200, data: { job_id: "j1", run_id: "r1" } }; };
   const log = "Run r1\nFAIL a.webp: not stored (the file type can't hold it): IPTC:Headline\n";
   let polls = 0;
-  const { fetchFn } = fakeServer(() => (++polls < 2 ? [200, { status: "running", log: "" }] : [200, { status: "done", log }]));
+  // the script exits 3 for a field it couldn't store: the job has a warning, the run changed the photo
+  const { fetchFn } = fakeServer((url) => url.startsWith("/api/runs/") ? [200, { counts: { changed: 1 } }]
+    : (++polls < 2 ? [200, { status: "running", log: "" }] : [200, { status: "done", warnings: 1, log }]));
   const send = createSender({ postRun, fetchFn, sleep: async () => {} });
   const reply = await send({ kind: "fields", root: "/p/s", library: "", paths: ["/p/s/a.webp"], fields: { headline: "H" } });
   assert.deepEqual(reply, { ok: true, runId: "r1", dir: "/p/s", warning: "Some fields can't be stored in this file type" });
@@ -143,7 +145,7 @@ test("createSender: an edit is a run; the reply has its id, and a field the file
   const clean = createSender({ postRun, fetchFn: fakeServer(() => [200, { status: "done", log: "Run r1\n" }]).fetchFn,
                               sleep: async () => {} });
   assert.deepEqual(await clean({ kind: "rating", root: "/p/s", paths: ["/p/s/a.jpg"], fields: { rating: 2 } }),
-                   { ok: true, runId: "r1", dir: "/p/s", warning: undefined });
+                   { ok: true, runId: "r1", dir: "/p/s" });
 });
 
 test("createSender: busy, refused, picks and undo", async () => {
@@ -182,4 +184,82 @@ test("selectionEdits: one edit (or pick) for the whole selection", () => {
     { kind: "pick", pick: false, paths: ["/f/b.jpg"] }]);
   assert.deepEqual(selectionEdits("0", [{ path: "/f/a.jpg", badges: {} }]), []);
   assert.deepEqual(selectionEdits("q", items), []);
+});
+
+// ---- final review C1: an edit that wrote nothing must not read "Saved" ----
+
+function editServer({ warnings = 0, changed = 1, log = "" } = {}) {
+  return fakeServer((url) => {
+    if (url.startsWith("/api/status/")) return [200, { status: "done", warnings, log }];
+    if (url.startsWith("/api/runs/")) return [200, { id: "r1", counts: { changed } }];
+    return [404, {}];
+  });
+}
+const postOk = async () => ({ status: 200, data: { job_id: "j1", run_id: "r1" } });
+
+test("createSender: a run whose photo failed (exit 3, nothing changed) is an error", async () => {
+  const send = createSender({ postRun: postOk, fetchFn: editServer({ warnings: 1, changed: 0 }).fetchFn, sleep: async () => {} });
+  const reply = await send({ kind: "rating", root: "/p/s", paths: ["/p/s/gone.jpg"], fields: { rating: 4 } });
+  assert.ok(reply.error && !reply.ok, JSON.stringify(reply));
+  assert.match(reply.error, /gone\.jpg|couldn't/i);
+});
+
+test("createSender: some photos failed: saved, with a warning saying how many", async () => {
+  const send = createSender({ postRun: postOk, fetchFn: editServer({ warnings: 1, changed: 2 }).fetchFn, sleep: async () => {} });
+  const reply = await send({ kind: "rating", root: "/p/s", paths: ["/p/s/a.jpg", "/p/s/b.jpg", "/p/s/c.jpg"], fields: { rating: 2 } });
+  assert.equal(reply.ok, true);
+  assert.match(reply.warning, /2 of 3/);
+});
+
+test("createSender: no warnings: saved, whatever the count", async () => {
+  const send = createSender({ postRun: postOk, fetchFn: editServer({ warnings: 0, changed: 0 }).fetchFn, sleep: async () => {} });
+  const reply = await send({ kind: "rating", root: "/p/s", paths: ["/p/s/a.jpg"], fields: { rating: 2 } });
+  assert.equal(reply.ok, true);
+});
+
+test("queue.remap: edits waiting behind a run follow the photos it renamed", async () => {
+  const sent = [];
+  let busyOnce = true;
+  let remapNow;
+  const q = createEditQueue({
+    send: async (edit) => {
+      sent.push(edit.paths.slice());
+      if (busyOnce) { busyOnce = false; return { busy: true }; }
+      return { ok: true };
+    },
+    wait: async () => { remapNow(); },
+  });
+  remapNow = () => q.remap([["/f/a-Edit.jpg", "/f/a.jpg"], ["/f/b-Edit.jpg", "/f/b.jpg"]]);
+  const first = q.push({ kind: "rating", paths: ["/f/a-Edit.jpg"], fields: { rating: 1 } });
+  const second = q.push({ kind: "rating", paths: ["/f/b-Edit.jpg"], fields: { rating: 2 } });
+  await Promise.all([first, second]);
+  assert.deepEqual(sent, [["/f/a-Edit.jpg"], ["/f/a.jpg"], ["/f/b.jpg"]]);
+});
+
+// ---- final review I1: Ctrl+Z right after a press undoes that press, not an older one ----
+import { createEditHistory } from "../../ui/flask/static/js/modules/editqueue.js";
+
+test("createEditHistory: undo waits for the press it undoes, never an older one", async () => {
+  const h = createEditHistory();
+  h.record({ path: "a", done: Promise.resolve([{ runId: "r1" }]) });
+  let resolveB;
+  h.record({ path: "b", done: new Promise((r) => { resolveB = r; }) });
+  const take = h.takeLast();
+  setTimeout(() => resolveB([{ runId: "r2" }]), 10);
+  const last = await take;
+  assert.equal(last.path, "b");
+  assert.deepEqual(last.runs, [{ runId: "r2" }]);
+  assert.deepEqual((await h.takeLast()).runs, [{ runId: "r1" }]);
+  assert.equal(await h.takeLast(), null);
+});
+
+test("createEditHistory: collapsed presses (one run) undo once; a press that saved nothing is skipped", async () => {
+  const h = createEditHistory();
+  h.record({ path: "a", done: Promise.resolve([{ runId: "r1" }]) });
+  h.record({ path: "b", done: Promise.resolve([{ runId: "r2" }]) });
+  h.record({ path: "b", done: Promise.resolve([{ runId: "r2" }]) });       // collapsed into the same run
+  h.record({ path: "c", done: Promise.resolve([]) });                       // failed
+  const [x, y] = await Promise.all([h.takeLast(), h.takeLast()]);           // two quick Ctrl+Z, in order
+  assert.deepEqual([x.path, x.runs[0].runId, y.path, y.runs[0].runId], ["b", "r2", "a", "r1"]);
+  assert.equal(await h.takeLast(), null);
 });

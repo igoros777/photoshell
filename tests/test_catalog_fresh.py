@@ -228,3 +228,17 @@ def test_update_catalog_step_waits_for_catalog_lock(client, tmp_path):
         _time.sleep(0.1)
     assert app_module.job_manager.get(job_id)["status"] == "done", app_module.job_manager.log_text(job_id)
     assert os.path.exists(db)
+
+
+def test_upgraded_catalog_reads_existing_ratings(tmp_path):
+    """Final review I4: a 2.0 catalog gains the rating column empty; an Update must fill
+    it for photos that haven't changed (their ratings came from Lightroom/Bridge)."""
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "a" / "r.jpg", {"XMP-xmp:Rating": "4"})
+    db = _build(lib)
+    subprocess.run(["sqlite3", str(db), "ALTER TABLE photos DROP COLUMN rating;"], check=True)   # a 2.0 catalog
+    proc = run_script("catalog_build.sh", ["-d", db, "-m", "update", lib], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    conn = sqlite3.connect(str(db))
+    assert dict(conn.execute("SELECT file_name, rating FROM photos")) == {"r.jpg": 4}
+    conn.close()

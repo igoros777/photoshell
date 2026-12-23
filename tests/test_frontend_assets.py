@@ -368,3 +368,33 @@ def test_help_page_doc_links_resolve(client):
     assert "edit_metadata" in keys
     for key in keys:
         assert client.get("/api/docs/" + key).status_code == 200, key
+
+
+def test_viewer_keeps_the_keyboard():
+    """Final review C2: a click that disabled a control dropped focus to <body>,
+    so the viewer's keys stopped working and R reached app.js's Run."""
+    js = REPO / "ui" / "flask" / "static" / "js"
+    app_js = (js / "app.js").read_text()
+    shortcuts = app_js[app_js.index("// ---- Keyboard shortcuts ----"):][:900]
+    assert "ps-viewer-open" in shortcuts                      # app.js's shortcuts stand down under the viewer
+    viewer = (js / "modules" / "viewer.js").read_text()
+    capture = re.search(r'doc\.addEventListener\("keydown", \(e\) => \{\s*if \(!isOpen\(\)(.*?)\n  \}, true\);', viewer, re.S)
+    assert capture and "handleKey(e)" in capture.group(1)      # keys outside the dialog reach it too
+    assert ".inert = true" in viewer                           # the workspace behind it can't take focus
+    assert not re.search(r"\.disabled = (true|!edits|stepIndex)", viewer)   # focus never falls out of a control
+
+
+def test_grid_keys_are_never_swallowed():
+    """Final review I3: a second key while the first selection edit was saving was dropped."""
+    main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
+    keys = main[main.index("function initSelectionKeys"):main.index("legacy().then(")]
+    assert "if (busy) return" not in keys
+    assert "optimistic" in keys                    # tiles show the change at once, so the next key sees it
+
+
+def test_page_warns_before_closing_with_unsaved_edits():
+    """Final review (minor 11, re-graded): edits waiting behind a run were lost
+    silently if the tab was closed."""
+    main = (REPO / "ui" / "flask" / "static" / "js" / "main.js").read_text()
+    hook = re.search(r'addEventListener\("beforeunload", \(e\) => \{(.*?)\n  \}\);', main, re.S)
+    assert hook and "edits.pending()" in hook.group(1) and "preventDefault" in hook.group(1)

@@ -31,8 +31,9 @@ def _blur_output_cached(path, name, _mtime):
     except OSError:
         return True
     if name == "analyzed":
-        files = [e for e in entries if e.is_file()]
-        return all(_BLUR_ANALYZED_FILE.match(e.name) for e in files)
+        # only photos count: Windows' Thumbs.db / desktop.ini and the like don't
+        photos = [e for e in entries if e.is_file() and os.path.splitext(e.name)[1].lower() in PHOTO_EXTENSIONS]
+        return all(_BLUR_ANALYZED_FILE.match(e.name) for e in photos)
     return any(e.is_dir() and _BLUR_SCENE_DIR.match(e.name) for e in entries)
 
 

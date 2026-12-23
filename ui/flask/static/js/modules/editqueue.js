@@ -13,6 +13,7 @@
 // createSender() talks to the server.
 
 import { buildEditRequest } from "./pipeline.js";
+import { mapThroughRenames } from "./grid.js";
 
 const LIMIT_MS = 10 * 60 * 1000;
 
@@ -25,9 +26,10 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
   const queue = [];            // {edit, resolvers, started}
   let pumping = false;
 
-  async function attempt(edit) {
+  async function attempt(entry) {
     const start = now();
     for (;;) {
+      const edit = entry.edit;               // (remap may have moved it to new names)
       onState({ state: "saving", edit });
       let reply;
       try {
@@ -48,7 +50,7 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
     while (queue.length) {
       const entry = queue[0];
       entry.started = true;
-      const result = await attempt(entry.edit);
+      const result = await attempt(entry);
       queue.shift();
       entry.resolvers.forEach((resolve) => resolve(result));
     }
@@ -70,7 +72,13 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
     });
   }
 
-  return { push, pending: () => queue.length };
+  // A run renamed photos: edits not yet saved follow them to their new names
+  function remap(pairs) {
+    if (!pairs || !pairs.length) return;
+    for (const entry of queue) entry.edit = { ...entry.edit, paths: mapThroughRenames(entry.edit.paths, pairs) };
+  }
+
+  return { push, pending: () => queue.length, remap };
 }
 
 // What a Lightroom key does to a photo with this rating and pick (pick is
@@ -140,8 +148,24 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
     const job = await finished(data.job_id);
     if (job.status !== "done") return { error: "The edit failed (see the Log)" };
     const log = Array.isArray(job.log) ? job.log.join("\n") : String(job.log || "");
-    return { ok: true, runId: data.run_id, dir: body.photo_dir,
-             warning: log.includes("not stored") ? "Some fields can't be stored in this file type" : undefined };
+    const done = { ok: true, runId: data.run_id, dir: body.photo_dir };
+    if (!job.warnings) return done;
+    // the script failed some photos (exit 3): the run record says how many it changed
+    let changed = null;
+    if (data.run_id) {
+      const res = await fetchFn("/api/runs/" + encodeURIComponent(data.run_id) + "?dir=" + encodeURIComponent(body.photo_dir));
+      const run = await readJson(res);
+      if (res.ok && run.counts) changed = run.counts.changed || 0;
+    }
+    const n = edit.paths.length;
+    const name = (edit.paths[0] || "").split("/").pop();
+    if (changed === 0) {
+      return { error: n === 1 ? `Couldn't save ${name} (it was moved or can't be written; see the Log)`
+                              : `Couldn't save the ${n} photos (see the Log)` };
+    }
+    if (log.includes("not stored")) return { ...done, warning: "Some fields can't be stored in this file type" };
+    return { ...done, warning: changed === null ? "Some photos couldn't be saved (see the Log)"
+                                                : `Saved ${changed} of ${n}; the rest couldn't be written (see the Log)` };
   };
 }
 
@@ -170,4 +194,45 @@ export function selectionEdits(key, items) {
     flag(items.filter(picked), false);
   }
   return out;
+}
+
+// The viewer's Ctrl/Cmd+Z history. A press is recorded when it's made (with
+// the promise of the runs it saved), so an undo right after a press waits for
+// that press instead of undoing an older one. Presses that collapsed into one
+// run are undone once; a press that saved nothing is skipped.
+export function createEditHistory() {
+  const entries = [];                  // {path, library, done: Promise<[{runId, dir}]>}, newest last
+  const undone = new Set();
+  let chain = Promise.resolve();
+
+  async function next() {
+    while (entries.length) {
+      const entry = entries.pop();
+      let runs = [];
+      try {
+        runs = await entry.done;
+      } catch (e) {
+        runs = [];
+      }
+      runs = (runs || []).filter((r) => r && r.runId && !undone.has(r.runId));
+      if (runs.length) {
+        runs.forEach((r) => undone.add(r.runId));
+        return { ...entry, runs };
+      }
+    }
+    return null;
+  }
+
+  return {
+    record(entry) {
+      entries.push(entry);
+    },
+    // The newest change still to undo (null when there's none); calls run in order
+    takeLast() {
+      const result = chain.then(next);
+      chain = result.catch(() => null);
+      return result;
+    },
+    size: () => entries.length,
+  };
 }

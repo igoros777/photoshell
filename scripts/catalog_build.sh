@@ -212,9 +212,15 @@ COLUMNS = [
 ]
 conn = sqlite3.connect(sys.argv[1])
 have = {row[1] for row in conn.execute("PRAGMA table_info(photos)")}
+added = []
 for name, kind in COLUMNS:
     if name not in have:
         conn.execute("ALTER TABLE photos ADD COLUMN %s %s" % (name, kind))
+        added.append(name)
+# A new field (e.g. rating, from 2.1) is empty in every existing row: forget the
+# rows' file times so the next Update reads every photo again and fills it in
+if [n for n in added if n not in ("indexed_at", "updated_at", "file_mtime")]:
+    conn.execute("UPDATE photos SET file_mtime = NULL")
 conn.commit()
 conn.close()
 PY

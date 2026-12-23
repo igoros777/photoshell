@@ -31,6 +31,7 @@ import time
 RUNS_SUBDIR = os.path.join(".photoshell", "runs")
 RETENTION_DAYS = 90
 MAX_RUNS = 50
+MAX_EDIT_RUNS = 1000      # the viewer's and the grid's edits (every star press is one) count apart
 KEEP_RECENT_DAYS = 7
 KEPT_FILES_DAYS = 14
 _DAY = 86400
@@ -282,12 +283,18 @@ def prune_runs(photo_dir, now=None):
     now = time.time() if now is None else now
     removed = []
     ordered = sorted(_folder_runs(photo_dir), key=lambda r: (r.get("created_at") or 0, r["id"]), reverse=True)
-    for rank, run in enumerate(ordered):
+    ranks = {"edit": 0, "run": 0}
+    for run in ordered:
         if run.get("status") == "running":
             continue
+        # edits are ranked among edits, so many star presses never push a
+        # pipeline run (and Sync's kept originals) out of undo's reach
+        group = "edit" if run.get("kind") == "edit" else "run"
+        rank = ranks[group]
+        ranks[group] += 1
         age = now - (run.get("created_at") or now)
         too_old = age > RETENTION_DAYS * _DAY
-        over_count = rank >= MAX_RUNS and age >= KEEP_RECENT_DAYS * _DAY
+        over_count = rank >= (MAX_EDIT_RUNS if group == "edit" else MAX_RUNS) and age >= KEEP_RECENT_DAYS * _DAY
         if too_old or over_count:
             delete_run(run)
             removed.append(run["id"])

@@ -12,7 +12,7 @@
 // stepIndex(), filterGroups(), valueText(), keywordsOf() and addKeywords()
 // are pure and unit-tested.
 
-import { editsForKey } from "./editqueue.js";
+import { createEditHistory, editsForKey } from "./editqueue.js";
 import { curatedLine } from "./inspector.js";
 import { escapeHtml, formatCount } from "./util.js";
 
@@ -52,6 +52,21 @@ export function keywordsOf(value) {
   return [String(value)];
 }
 
+// What the editor knows of a photo before its metadata arrives: its stars and
+// pick from the tile, so a key pressed at once still acts on the right values
+export function seedFromItem(item) {
+  const b = (item && item.badges) || {};
+  return {
+    path: item.path,
+    rating: Number.isFinite(b.rating) ? b.rating : 0,
+    pick: b.pick === undefined ? null : b.pick,
+    headline: "",
+    caption: "",
+    keywords: [],
+    partial: true,
+  };
+}
+
 // The list with the words typed into the keyword box added (split on commas)
 export function addKeywords(list, typed) {
   const out = list.slice();
@@ -81,6 +96,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   const download = $("ps-viewer-download");
   const prev = $("ps-viewer-prev");
   const next = $("ps-viewer-next");
+  const workspace = $("ps-app");
 
   let index = -1;
   let rotation = 0;
@@ -129,8 +145,9 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     folderEl.title = item.folder || "";
     download.href = "/api/download?path=" + encodeURIComponent(path);
     position.textContent = `${formatCount(i + 1)} of ${formatCount(grid.total())}`;
-    prev.disabled = stepIndex(items(), i, -1) === i;
-    next.disabled = stepIndex(items(), i, 1) === i && !grid.hasMore();
+    // aria-disabled, not disabled: a focused button that became disabled would drop focus to <body>
+    prev.setAttribute("aria-disabled", stepIndex(items(), i, -1) === i ? "true" : "false");
+    next.setAttribute("aria-disabled", stepIndex(items(), i, 1) === i && !grid.hasMore() ? "true" : "false");
     if (!keepImage) {
       line.textContent = "Reading metadata\u2026";
       groups = [];
@@ -179,6 +196,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     opener = doc.activeElement;
     root.hidden = false;
     doc.body.classList.add("ps-viewer-open");
+    if (workspace) workspace.inert = true;           // nothing behind the dialog takes focus or clicks
     filter.value = "";
     show(i);
     $("ps-viewer-close").focus();
@@ -195,6 +213,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     if (!isOpen()) return;
     root.hidden = true;
     doc.body.classList.remove("ps-viewer-open");
+    if (workspace) workspace.inert = false;
     request += 1;
     img.removeAttribute("src");
     if (!grid.focusTile(index) && opener && opener.focus) opener.focus();
@@ -217,6 +236,17 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   // Keys stop here: app.js's shortcuts (R runs the pipeline) must not fire under the viewer
   root.addEventListener("keydown", (e) => {
     e.stopPropagation();
+    handleKey(e);
+  });
+  // ...and if focus ever lands outside the dialog (on <body>), the keys still belong to it
+  doc.addEventListener("keydown", (e) => {
+    if (!isOpen() || root.contains(e.target)) return;
+    e.stopPropagation();
+    if (e.key !== "Tab") root.focus();
+    handleKey(e);
+  }, true);
+
+  function handleKey(e) {
     if (e.key === "Tab") {
       trapTab(e);
       return;
@@ -246,7 +276,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
     else if (e.key === "Home") { e.preventDefault(); show(stepIndex(items(), -1, 1)); }
     else if (e.key === "End") { e.preventDefault(); show(stepIndex(items(), items().length, -1)); }
-  });
+  }
 
   const editor = initEditor({
     store, legacy, edits, viewerRoot: root, doc,
@@ -289,15 +319,24 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
   const unflag = $("ps-viewer-unflag");
   const controls = [headline, caption, kwInput, reject, pickBtn, unflag, ...stars];
 
+  // Controls are made read-only / aria-disabled, never disabled: a disabled control
+  // that has focus drops it to <body>, and the viewer would lose the keyboard
+  function setEnabled(on, { fields = on } = {}) {
+    for (const c of controls) {
+      if (c.tagName === "INPUT" || c.tagName === "TEXTAREA") c.readOnly = !fields;
+      else c.setAttribute("aria-disabled", on ? "false" : "true");
+    }
+  }
+
   let photo = null;                 // {path, rating, pick, headline, caption, keywords}
   const overrides = new Map();      // path -> values sent but not yet saved
   const inflight = new Map();       // path -> actions not yet answered
-  const history = [];               // [{path, library, runs: [{runId, dir}]}], newest last
+  const history = createEditHistory();
 
   function setStatus(text, kind = "", { undo = false } = {}) {
     status.className = "ps-viewer-status" + (kind ? " ps-status-" + kind : "");
     status.textContent = text;
-    if (undo && history.length) {
+    if (undo && history.size()) {
       status.append(" \u00b7 ");
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -340,7 +379,7 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
       remove.className = "ps-keyword-remove";
       remove.setAttribute("aria-label", "Remove keyword " + word);
       remove.textContent = "\u00d7";
-      remove.disabled = !edits;
+      if (!edits) remove.setAttribute("aria-disabled", "true");
       remove.addEventListener("click", () => save("keywords", photo.keywords.filter((w) => w !== word)));
       chip.append(remove);
       kwBox.insertBefore(chip, kwInput);
@@ -355,12 +394,27 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     renderKeywords();
   }
 
+  // A new photo: stars and flags work at once (from its tile); the text
+  // fields wait, read-only, for its metadata
   function clear(item) {
-    photo = null;
-    controls.forEach((c) => { c.disabled = true; });
+    photo = { ...seedFromItem(item), ...(overrides.get(item.path) || {}) };
+    setEnabled(!!edits, { fields: false });
     render();
     if (!inflight.get(item.path)) setStatus("");
   }
+
+  // A run renamed photos: the photo shown and its unsaved changes follow
+  doc.addEventListener("ps:job-finished", (e) => {
+    for (const [from, to] of e.detail.renamed || []) {
+      if (photo && photo.path === from) photo.path = to;
+      for (const map of [overrides, inflight]) {
+        if (map.has(from)) {
+          map.set(to, map.get(from));
+          map.delete(from);
+        }
+      }
+    }
+  });
 
   function load(item, summary) {
     const m = summary.metadata || {};
@@ -374,7 +428,7 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
       keywords: keywordsOf(m.Keywords),
       ...(overrides.get(item.path) || {}),
     };
-    controls.forEach((c) => { c.disabled = !edits; });
+    setEnabled(!!edits);
     render();
   }
 
@@ -398,14 +452,12 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     Object.assign(photo, change);
     render();
     inflight.set(path, (inflight.get(path) || 0) + 1);
-    const results = await Promise.all(list.map((e) => edits.push({ ...e, paths: [path], root, library })));
+    const pending = Promise.all(list.map((e) => edits.push({ ...e, paths: [path], root, library })));
+    // recorded now, so Ctrl+Z right after this press undoes this press (once it's saved)
+    history.record({ path, library, done: pending.then((rs) => rs.filter((r) => r.ok && r.runId)
+      .map((r) => ({ runId: r.runId, dir: r.dir }))) });
+    const results = await pending;
     inflight.set(path, inflight.get(path) - 1);
-    const runs = results.filter((r) => r.ok && r.runId).map((r) => ({ runId: r.runId, dir: r.dir }));
-    const last = history[history.length - 1];
-    // collapsed star presses share one run: remember it once
-    if (runs.length && !(last && last.runs.some((r) => runs.some((x) => x.runId === r.runId)))) {
-      history.push({ path, library, runs });
-    }
     const failed = results.find((r) => r.error);
     if (!inflight.get(path) || failed) overrides.delete(path);
     if (failed) {
@@ -413,15 +465,19 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
       reload(path);
     } else {
       const warned = results.find((r) => r.warning);
-      setStatus(warned ? "Saved, but " + warned.warning.toLowerCase() : "Saved", warned ? "warning" : "", { undo: true });
+      const text = !warned ? "Saved" : warned.warning.startsWith("Saved") ? warned.warning
+        : "Saved, but " + warned.warning.toLowerCase();
+      setStatus(text, warned ? "warning" : "", { undo: true });
     }
     legacy.refreshRuns();
-    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change } }));
+    // the tiles show what was saved: after a failure they read the photo again
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change: failed ? null : change } }));
   }
 
   async function undoLast() {
     if (!edits) return;
-    const last = history.pop();
+    setStatus("Undoing\u2026");
+    const last = await history.takeLast();
     if (!last) {
       setStatus("Nothing to undo here");
       return;

@@ -48,3 +48,14 @@ test("keywordsOf and addKeywords", () => {
   assert.deepEqual(addKeywords(["beach"], " sun, beach ,, sea"), ["beach", "sun", "sea"]);
   assert.deepEqual(addKeywords([], "  "), []);
 });
+
+// ---- final review I2: a key pressed before the photo's metadata arrives isn't lost ----
+import { seedFromItem } from "../../ui/flask/static/js/modules/viewer.js";
+
+test("seedFromItem: stars and pick are known from the tile at once", () => {
+  assert.deepEqual(seedFromItem({ path: "/f/a.jpg", badges: { rating: 3, pick: false } }),
+                   { path: "/f/a.jpg", rating: 3, pick: false, headline: "", caption: "", keywords: [], partial: true });
+  assert.deepEqual(seedFromItem({ path: "/f/b.jpg", badges: { rating: null, pick: null } }),
+                   { path: "/f/b.jpg", rating: 0, pick: null, headline: "", caption: "", keywords: [], partial: true });
+  assert.deepEqual(seedFromItem({ path: "/f/c.jpg" }).pick, null);
+});
