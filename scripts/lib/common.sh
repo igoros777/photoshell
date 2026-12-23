@@ -190,14 +190,32 @@ ps_discover_files() {
 # (PHOTOSHELL_SKIP_ORIGINALS=1). Splice them in right after DIR (and any
 # -maxdepth): "-path P -prune -o" per folder. Prints nothing otherwise, so the
 # command line behaves as before.
+#   PHOTOSHELL_SKIP_ORIGINALS=ci: the volume folds letter case, so any
+#   spelling (Originals, PROCESSED…) counts.
 ps_originals_prune_args() {
-  local dir="$1" found
-  [[ "${PHOTOSHELL_SKIP_ORIGINALS:-0}" == "1" ]] || return 0
+  local dir="$1" found match
+  case "${PHOTOSHELL_SKIP_ORIGINALS:-0}" in
+    1) match=-name ;;
+    ci) match=-iname ;;
+    *) return 0 ;;
+  esac
   [[ "${dir}" == -* ]] && dir="./${dir}"
   while IFS= read -r -d '' found; do
-    [[ -d "${found%/*}/processed" ]] || continue
-    printf '%s\0' -path "${found}" -prune -o
-  done < <(find "${dir}" -mindepth 1 -name .photoshell -prune -o -type d -name originals -print0 2>/dev/null)
+    [[ -n "$(find "${found%/*}" -mindepth 1 -maxdepth 1 -type d "${match}" processed -print -quit 2>/dev/null)" ]] \
+      || continue
+    printf '%s\0' -path "$(_ps_glob_quote "${found}")" -prune -o
+  done < <(find "${dir}" -mindepth 1 -name .photoshell -prune -o -type d "${match}" originals -print0 2>/dev/null)
+}
+
+# PATH with find's -path pattern characters ([ ] * ? \) escaped, so it matches only itself.
+_ps_glob_quote() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\[/\\[}"
+  s="${s//\]/\\]}"
+  s="${s//\*/\\*}"
+  s="${s//\?/\\?}"
+  printf '%s' "${s}"
 }
 
 # Sets PS_FIND_ARGS: find arguments (add -print/-print0) for DIR's files of

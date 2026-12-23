@@ -384,8 +384,12 @@ def _siblings(parent, part):
     """The sibling names skip_folder's rules look at, as far as they matter for ``part``."""
     if part == "selected" and os.path.isdir(os.path.join(parent, "analyzed")):
         return {"analyzed"}
-    if part == "originals" and os.path.isdir(os.path.join(parent, "processed")):
-        return {"processed"}
+    if part.casefold() == "originals":
+        try:
+            with os.scandir(parent) as it:
+                return {e.name for e in it if e.is_dir() and e.name.casefold() == "processed"}
+        except OSError:
+            return set()
     return set()
 
 

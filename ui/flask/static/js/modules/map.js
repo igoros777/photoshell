@@ -38,6 +38,13 @@ export function colorFor(model, palette = CAMERA_COLORS) {
   return palette[h % palette.length];
 }
 
+// What dragging a marker moves: a copy's full export (which takes all its copies
+// along) when the open folder ``root`` holds it, else the photo itself.
+export function dragTarget(point, root) {
+  const base = String(root || "").replace(/\/+$/, "") + "/";
+  return point.export && point.export.startsWith(base) ? point.export : point.path;
+}
+
 // The /api/map_points source for what the grid shows (grid.current()).
 export function sourceFor(current) {
   if (!current) return null;
@@ -157,8 +164,11 @@ export function initMap({ store, legacy, grid, edits, doc = document, L = window
         (p.model ? `<div class="ps-map-tooltip-meta">${escapeHtml(p.model)}</div>` : "") +
         `<div class="ps-map-tooltip-meta">Drag the marker to move it</div></div>`,
         { maxWidth: 160, className: "ps-map-popup" });
-      // dragging a marker moves that photo (and its copies)
-      marker.on("dragend", () => place([p.path], marker.getLatLng(), { moved: p.name }));
+      // dragging a marker moves that photo (and its copies; a copy's marker moves its full export)
+      marker.on("dragend", () => {
+        const { scope, library } = store.get();
+        place([dragTarget(p, scope === "library" ? library : legacy.currentFolder())], marker.getLatLng(), { moved: p.name });
+      });
       cluster.addLayer(marker);
       bounds.push([p.lat, p.lon]);
     }

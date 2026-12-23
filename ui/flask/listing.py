@@ -62,7 +62,7 @@ def _walk(root, recursive, exts, include_originals=False, hidden=None):
             names = set(dirs)
             for d in reversed(dirs):
                 if skip_folder(d, names, folder, include_originals):
-                    if hidden is not None and not include_originals and is_reference_originals(d, names):
+                    if hidden is not None and not include_originals and is_reference_originals(d, names, folder):
                         hidden.append(os.path.join(folder, d))
                     continue
                 stack.append((os.path.join(folder, d), rel + "/" + d if rel else d))

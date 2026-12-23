@@ -73,3 +73,39 @@ def test_sync_still_reads_originals_with_env(shoot):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert read_tag(_export(shoot), "EXIF:Model") == "NIKON Z 9"                  # EXIF came from the original
     assert _md5(_original(shoot)) == before
+
+
+@pytest.mark.parametrize("shoot_name", ["[Client] Wedding", "Best * of ? 2026", "back\\slash"])
+def test_recursive_run_skips_originals_under_glob_like_names(tmp_path, shoot_name):
+    lib = tmp_path / "lib"
+    original = make_jpeg(lib / shoot_name / "originals" / "z9" / "a.jpg", {"Model": "NIKON Z 9"})
+    export = make_jpeg(lib / shoot_name / "processed" / "full" / "a.jpg")
+    before = _md5(original)
+    proc = run_script("metadata_copyright.sh", ["-a", "Jane Doe", "-r", lib], cwd=lib, env=SKIP)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _md5(original) == before and read_tag(export, "EXIF:Artist") == "Jane Doe"
+
+
+@pytest.mark.parametrize("names", [("Originals", "Processed"), ("ORIGINALS", "processed")])
+def test_mixed_case_originals_on_a_case_insensitive_volume(tmp_path, names, monkeypatch):
+    # (tmp_path is case-sensitive: the rule must not hide them here; /mnt/c is case-insensitive)
+    orig, proc_name = names
+    shoot = tmp_path / "s"
+    original = make_jpeg(shoot / orig / "a.jpg")
+    make_jpeg(shoot / proc_name / "b.jpg")
+    before = _md5(original)
+    proc = run_script("metadata_copyright.sh", ["-a", "Jane Doe", "-r", shoot], cwd=shoot, env=SKIP)
+    assert proc.returncode == 0
+    assert _md5(original) != before                   # case-sensitive disk: exact names only, as the spec says
+
+
+def test_case_insensitive_mode_prunes_either_spelling(tmp_path):
+    # the server passes "ci" for a case-insensitive volume (/mnt/c): Originals beside Processed counts
+    shoot = tmp_path / "s"
+    original = make_jpeg(shoot / "Originals" / "a.jpg")
+    export = make_jpeg(shoot / "Processed" / "b.jpg")
+    before = _md5(original)
+    proc = run_script("metadata_copyright.sh", ["-a", "Jane Doe", "-r", shoot], cwd=shoot,
+                      env={"PHOTOSHELL_SKIP_ORIGINALS": "ci"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _md5(original) == before and read_tag(export, "EXIF:Artist") == "Jane Doe"

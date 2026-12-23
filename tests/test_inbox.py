@@ -174,3 +174,18 @@ def test_inbox_listing_covers_subfolders_without_originals(client, shoot):
     assert "DSC_1.JPG" in [i["name"] for i in items]
     assert [i["name"] for i in _inbox(client, shoot / FULL)["items"]] == ["a.jpg", "gone.jpg"]
     assert _inbox(client, shoot)["total"] == 0                # not recursive: the shoot's own level
+
+
+def test_discard_keeps_suggestions_that_were_not_written(client, tmp_path):
+    # an approval that partly failed (a photo open elsewhere) must not drop what it didn't write
+    a = make_jpeg(tmp_path / "a.jpg", {"IPTC:Caption-Abstract": "Written", "IPTC:Keywords": ["x", "y"]})
+    b = make_jpeg(tmp_path / "b.jpg", {"IPTC:Caption-Abstract": "Old"})
+    for p in (a, b):
+        inbox.add(str(p), "caption", "Written", "m", "1", "")
+        inbox.add(str(p), "keywords", "x, y", "m", "1", "")
+    r = _post(client, "/api/inbox/discard", {"items": [
+        {"path": str(a), "fields": ["caption", "keywords"], "written": {"caption": "Written", "keywords": ["y", "x"]}},
+        {"path": str(b), "fields": ["caption", "keywords"], "written": {"caption": "Written", "keywords": ["x", "y"]}}]})
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["discarded"] == 2 and r.get_json()["kept"] == 2
+    assert inbox.for_photo(str(a)) == {} and set(inbox.for_photo(str(b))) == {"caption", "keywords"}

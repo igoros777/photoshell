@@ -47,12 +47,41 @@ def blur_output(path, name):
     return _blur_output_cached(path, name, mtime)
 
 
-def is_reference_originals(name, siblings):
+def case_insensitive(folder):
+    """Whether ``folder``'s volume folds letter case (as Windows drives under WSL do)."""
+    try:
+        from jobs import _case_insensitive          # (the lock logic's probe, cached per volume)
+    except ImportError:
+        return False
+    try:
+        return bool(_case_insensitive(folder))
+    except OSError:
+        return False
+
+
+def is_reference_originals(name, siblings, parent=None):
     """A shoot's reference originals: a folder named ``originals`` beside a
     folder named ``processed`` (Create Project Folders' layout). The camera
     files there are what Sync reads EXIF and names from; PhotoShell leaves
-    them out of listings and whole-folder runs unless the user shows them."""
-    return name == "originals" and "processed" in siblings
+    them out of listings and whole-folder runs unless the user shows them.
+    Exact names; on a case-insensitive volume (``parent`` given) either spelling."""
+    if name == "originals" and "processed" in siblings:
+        return True
+    if parent is None or name.casefold() != "originals":
+        return False
+    return any(s.casefold() == "processed" for s in siblings) and case_insensitive(parent)
+
+
+def _originals_at(parent, name):
+    """Whether the folder ``name`` in ``parent`` is a shoot's reference originals."""
+    if name.casefold() != "originals":
+        return False
+    try:
+        with os.scandir(parent) as it:
+            siblings = {e.name for e in it if e.is_dir()}
+    except OSError:
+        return False
+    return is_reference_originals(name, siblings, parent)
 
 
 def in_reference_originals(path, root):
@@ -62,7 +91,7 @@ def in_reference_originals(path, root):
         return False
     parent = root
     for part in rel.split(os.sep):
-        if part == "originals" and os.path.isdir(os.path.join(parent, "processed")):
+        if _originals_at(parent, part):
             return True
         parent = os.path.join(parent, part)
     return False
@@ -73,7 +102,7 @@ def inside_reference_originals(path):
     path = os.path.normpath(path)
     while True:
         parent, name = os.path.split(path)
-        if name == "originals" and os.path.isdir(os.path.join(parent, "processed")):
+        if name and _originals_at(parent, name):
             return True
         if not name or parent == path:
             return False
@@ -90,7 +119,7 @@ def skip_folder(name, siblings, parent=None, include_originals=False):
     that name is listed; without it the names alone decide."""
     if name.startswith("."):
         return True
-    if not include_originals and is_reference_originals(name, siblings):
+    if not include_originals and is_reference_originals(name, siblings, parent):
         return True
     if name in ("analyzed", "scenes"):
         return parent is None or blur_output(os.path.join(parent, name), name)

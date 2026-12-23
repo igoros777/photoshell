@@ -148,3 +148,20 @@ def test_run_refuses_originals_unless_included(client, shoot):
     assert "reference originals" in _run(client, files, status=400)["error"]
     _run(client, dict(files, include_originals=True))
     _run(client, dict(COPYRIGHT, photo_dir=str(jpg)))                 # opened inside originals: as today
+
+
+def test_either_spelling_on_a_case_insensitive_volume(client, tmp_path, monkeypatch):
+    import jobs
+    root = tmp_path / "shoot"
+    original = make_jpeg(root / "Originals" / "z9" / "DSC_1.JPG")
+    make_jpeg(root / "Processed" / "full" / "DSC_1.jpg")
+    listed = lambda: sorted(f["name"] for f in _get(client, "/api/photos", path=str(root), recursive=1)["files"])
+    assert listed() == ["DSC_1.JPG", "DSC_1.jpg"]                  # a case-sensitive disk: exact names only
+    monkeypatch.setattr(jobs, "_case_insensitive", lambda path: True)
+    assert listed() == ["DSC_1.jpg"]
+    assert _get(client, "/api/folder_summary", path=str(root), recursive=1)["originals"] == 1
+    body = dict(COPYRIGHT, photo_dir=str(root), files={str(root): [str(original)]})
+    assert "reference originals" in _run(client, body, status=400)["error"]
+    before = _md5s(root, ["Originals/z9/DSC_1.JPG"])
+    _run(client, dict(COPYRIGHT, photo_dir=str(root), mc_recursive=True))     # the script's own recursion too
+    assert _md5s(root, ["Originals/z9/DSC_1.JPG"]) == before

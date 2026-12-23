@@ -506,7 +506,7 @@ def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_lis
     The outcome is "done", "failed" (a step exited non-zero, other than the
     partial-failure code 3) or "cancelled".
     """
-    env = dict(recorder.env if recorder is not None else {}, **_originals_env(job_id))
+    env = dict(recorder.env if recorder is not None else {}, **_originals_env(job_id, cwd))
     for i, step in enumerate(steps):
         if _cancel_requested(job_id):
             return "cancelled", None
@@ -861,9 +861,13 @@ def _originals_error(data, photo_dir):
     return None
 
 
-def _originals_env(job_id):
-    """The scripts' own recursion leaves reference originals out unless the run included them."""
-    return {"PHOTOSHELL_SKIP_ORIGINALS": "0" if job_manager.hook(job_id, "include_originals") else "1"}
+def _originals_env(job_id, folder):
+    """The scripts' own recursion leaves reference originals out unless the run included them
+    ("ci": on a case-insensitive volume, any spelling of originals/processed counts)."""
+    from functions.constants import case_insensitive
+    if job_manager.hook(job_id, "include_originals"):
+        return {"PHOTOSHELL_SKIP_ORIGINALS": "0"}
+    return {"PHOTOSHELL_SKIP_ORIGINALS": "ci" if case_insensitive(folder) else "1"}
 
 
 def _edit_request_error(data):
@@ -4294,7 +4298,7 @@ def _preview_steps(job_id, folder, steps, sections, rows):
             job_manager.update(job_id, on_plan=lambda _i, plan: plans.append(plan),
                                on_rename=lambda frm, to: renames.append((frm, to)))
             cmd = step["cmd"][:2] + ["-n"] + step["cmd"][2:]
-            rc = _run_step(job_id, i, cmd, folder, _originals_env(job_id))
+            rc = _run_step(job_id, i, cmd, folder, _originals_env(job_id, folder))
             step_rows = _preview_rows(folder, step["label"], plans, renames)
             section["rows_total"] = len(step_rows)
             if rc not in (0, PARTIAL_FAILURE_EXIT):
@@ -4638,7 +4642,10 @@ def api_inbox_photo():
 
 @app.route("/api/inbox/discard", methods=["POST"])
 def api_inbox_discard():
-    """Drop suggestions: ``{items: [{path, fields?}]}`` (no fields: all of the photo's)."""
+    """Drop suggestions: ``{items: [{path, fields?, written?}]}`` (no fields: all of
+    the photo's). With ``written`` ({field: value}, after an approval) a field
+    goes only if the photo now holds that value, so what an edit couldn't
+    write stays in the inbox."""
     import inbox
     body = request.get_json(force=True, silent=True)
     items = body.get("items") if isinstance(body, dict) else None
@@ -4646,12 +4653,30 @@ def api_inbox_discard():
             isinstance(i, dict) and isinstance(i.get("path"), str) and i["path"] and "\0" not in i["path"]
             and (i.get("fields") is None or (isinstance(i["fields"], list)
                                               and all(f in inbox.FIELDS for f in i["fields"])))
+            and (i.get("written") is None or isinstance(i["written"], dict))
             for i in items):
-        return jsonify({"error": "items must be [{path, fields?}] (fields: caption, keywords, headline)"}), 400
-    gone = 0
-    for i in items:
-        gone += inbox.discard(os.path.normpath(_normalize_browser_path(i["path"])), i.get("fields"))
-    return jsonify({"discarded": gone})
+        return jsonify({"error": "items must be [{path, fields?, written?}] (fields: caption, keywords, headline)"}), 400
+    paths = [os.path.normpath(_normalize_browser_path(i["path"])) for i in items]
+    checked = [p for p, i in zip(paths, items) if i.get("written") is not None]
+    try:
+        now = _inbox_now(checked) if checked else {}
+    except ExifToolError as exc:
+        return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+    gone = kept = 0
+    for path, i in zip(paths, items):
+        fields = i.get("fields")
+        written = i.get("written")
+        if written is not None:
+            fields = fields if fields is not None else list(written)
+            here = now.get(path) or {}
+            landed = [f for f in fields if f in written and here
+                      and _inbox_same(f, here.get(f), inbox.keyword_list(written[f]) if f == "keywords" else written[f])]
+            kept += len(fields) - len(landed)
+            fields = landed
+            if not fields:
+                continue
+        gone += inbox.discard(path, fields)
+    return jsonify({"discarded": gone, "kept": kept})
 
 
 MAP_POINTS_MAX = 5000
@@ -4722,15 +4747,19 @@ def api_map_points():
         rel = os.path.relpath(os.path.dirname(path), root)
         return "" if rel == "." else rel
 
+    import copies
+    indexes = {}
     points, missing = [], []
     for path in paths:
         f = facts.get(path) or {}
         if f.get("lat") is None:
             missing.append(path)
         else:
+            # a copy's marker names the full export it follows: dragging it moves them all
+            full = copies.full_export_of(path, indexes)
             points.append({"path": path, "name": os.path.basename(path), "folder": where(path),
-                           "lat": f["lat"], "lon": f["lon"], "model": f.get("model"), "date": f.get("date")})
-    import copies
+                           "lat": f["lat"], "lon": f["lon"], "model": f.get("model"), "date": f.get("date"),
+                           "export": full if full and full != os.path.normpath(path) else None})
     missing = copies.collapse(missing)
     truncated = len(points) > MAP_POINTS_MAX or len(missing) > MAP_POINTS_MAX
     return jsonify({"points": points[:MAP_POINTS_MAX], "total": len(paths), "truncated": truncated,

@@ -44,3 +44,27 @@ test("newlyChanged: fields that turned 'changed since' between two loads", async
   assert.deepEqual(newlyChanged(before, after), ["caption"]);
   assert.deepEqual(newlyChanged(null, after), []);              // first load: nothing to untick beyond the default
 });
+
+test("syncCard: a card's drafts and ticks follow each suggestion, not just the photo", async () => {
+  const { syncCard } = await import("../../ui/flask/static/js/modules/inbox.js");
+  const caption = { value: "A field", current: "", now: "", changed_since: false, created_at: 1 };
+  let item = { path: "/s/a.jpg", missing: false, fields: { caption } };
+  let state = syncCard(null, item, null);
+  assert.deepEqual(state.draft, { caption: "A field" });
+  assert.deepEqual([...state.ticks], ["caption"]);
+  state.draft.caption = "Edited by me";                                      // the user's edit is kept...
+  const later = { ...item, fields: { caption, keywords: { value: ["sky"], current: [], now: ["tree"], changed_since: false, created_at: 2 } } };
+  state = syncCard(item, later, state);
+  assert.equal(state.draft.caption, "Edited by me");
+  assert.deepEqual(state.draft.keywords, ["tree", "sky"]);                   // ...a field suggested later gets its own draft
+  assert.ok(state.ticks.has("keywords"));
+  const replaced = { ...later, fields: { ...later.fields, caption: { ...caption, value: "A newer caption", created_at: 3 } } };
+  state = syncCard(later, replaced, state);
+  assert.equal(state.draft.caption, "A newer caption");                      // a replaced suggestion starts again
+  const edited = { ...replaced, fields: { ...replaced.fields, caption: { ...replaced.fields.caption, changed_since: true } } };
+  state = syncCard(replaced, edited, state);
+  assert.ok(!state.ticks.has("caption"));                                    // edited since: unticked
+  const gone = { ...edited, fields: { keywords: edited.fields.keywords } };
+  state = syncCard(edited, gone, state);
+  assert.deepEqual(Object.keys(state.draft), ["keywords"]);
+});

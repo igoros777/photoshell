@@ -54,6 +54,38 @@ export function newlyChanged(before, after) {
                               !(before.fields[f] && before.fields[f].changed_since));
 }
 
+// A card's state {draft: {field: value}, ticks: Set, seen: {field: created_at}}
+// after the inbox loads ``item`` again (``prev``: the item before, or null). Each
+// field is its own suggestion: a new or replaced one (another created_at)
+// starts from its default and ticked if approvable; an unchanged one keeps the
+// user's edit and tick, except that one changed since is unticked again.
+export function syncCard(prev, item, state) {
+  const out = state ? { draft: { ...state.draft }, ticks: new Set(state.ticks), seen: { ...state.seen } }
+                    : { draft: {}, ticks: new Set(), seen: {} };
+  const fresh = defaultApproval(item);
+  const ok = new Set(approvable(item));
+  const stale = new Set(newlyChanged(prev, item));
+  for (const field of FIELDS) {
+    const f = item.fields[field];
+    if (!f) {
+      delete out.draft[field];
+      delete out.seen[field];
+      out.ticks.delete(field);
+      continue;
+    }
+    if (out.seen[field] !== f.created_at || !(field in out.draft)) {
+      out.draft[field] = fresh[field];
+      out.seen[field] = f.created_at;
+      if (ok.has(field)) out.ticks.add(field);
+      else out.ticks.delete(field);
+    } else if (stale.has(field)) {
+      out.draft[field] = fresh[field];
+      out.ticks.delete(field);
+    }
+  }
+  return out;
+}
+
 // One edit for the approvals [{path, fields}]: each photo its own values.
 export function approvalEdit(approvals, { root, library }) {
   return {
@@ -81,9 +113,8 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
 
   let items = [];
   let request = 0;
-  // the values a card shows, as edited: path -> {field: value}; and which fields are ticked
-  const drafts = new Map();
-  const ticked = new Map();
+  // each card's state (syncCard): the values it shows, as edited, and which fields are ticked
+  const cards = new Map();
 
   function scopeRoot() {
     const { scope, library } = store.get();
@@ -114,32 +145,18 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     }
     const previous = new Map(items.map((it) => [it.path, it]));
     items = data.items || [];
-    // a field edited since its suggestion: unticked, and its draft starts again from what the photo has now
-    for (const item of items) {
-      const stale = newlyChanged(previous.get(item.path), item);
-      if (!stale.length) continue;
-      const on = ticked.get(item.path);
-      const draft = drafts.get(item.path);
-      const fresh = defaultApproval(item);
-      for (const f of stale) {
-        if (on) on.delete(f);
-        if (draft) draft[f] = fresh[f];
-      }
-    }
+    for (const item of items) cards.set(item.path, syncCard(previous.get(item.path) || null, item, cards.get(item.path) || null));
     const paths = new Set(items.map((it) => it.path));
-    for (const key of [...drafts.keys()]) if (!paths.has(key)) drafts.delete(key);
+    for (const key of [...cards.keys()]) if (!paths.has(key)) cards.delete(key);
     render();
   }
 
-  function draftOf(item) {
-    if (!drafts.has(item.path)) drafts.set(item.path, defaultApproval(item));
-    return drafts.get(item.path);
+  function cardOf(item) {
+    if (!cards.has(item.path)) cards.set(item.path, syncCard(null, item, null));
+    return cards.get(item.path);
   }
-
-  function tickedOf(item) {
-    if (!ticked.has(item.path)) ticked.set(item.path, new Set(approvable(item)));
-    return ticked.get(item.path);
-  }
+  const draftOf = (item) => cardOf(item).draft;
+  const tickedOf = (item) => cardOf(item).ticks;
 
   const visibleFields = (item) => FIELDS.filter((f) => item.fields[f] && (!filter.value || filter.value === f));
 
@@ -202,11 +219,10 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
   list.addEventListener("input", (e) => {
     const li = e.target.closest(".ps-inbox-card");
     const field = e.target.dataset.field;
-    if (!li || !field) return;
-    const draft = drafts.get(li.dataset.path) || {};
-    draft[field] = field === "keywords"
+    const item = li && items.find((it) => it.path === li.dataset.path);
+    if (!item || !field) return;
+    draftOf(item)[field] = field === "keywords"
       ? e.target.value.split(",").map((w) => w.trim()).filter(Boolean) : e.target.value;
-    drafts.set(li.dataset.path, draft);
   });
   list.addEventListener("change", (e) => {
     const li = e.target.closest(".ps-inbox-card");
@@ -254,7 +270,6 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     } catch (e) {
       legacy.showToast(e.message || "Couldn't discard", "danger");
     }
-    entries.forEach((e) => drafts.delete(e.path));
     load();
   }
 
@@ -262,10 +277,12 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     const root = scopeRoot();
     if (!root) return;
     const { library, showOriginals } = store.get();
+    // only fields with a value to write (a draft is always there for a shown field; never send undefined)
     const approvals = picked.map(({ item, fields }) => {
       const draft = draftOf(item);
-      return { path: item.path, fields: Object.fromEntries(fields.map((f) => [f, draft[f]])) };
-    });
+      return { path: item.path, fields: Object.fromEntries(fields.filter((f) => draft[f] !== undefined).map((f) => [f, draft[f]])) };
+    }).filter((a) => Object.keys(a.fields).length);
+    if (!approvals.length) return;
     const n = approvals.length;
     legacy.showToast(`Saving ${plural(n)}\u2026`, "info");
     approveAll.disabled = true;
@@ -278,8 +295,9 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
       load();
       return;
     }
-    // saved: the approved fields leave the inbox (an undo doesn't bring them back)
-    await discard(approvals.map((a) => ({ path: a.path, fields: Object.keys(a.fields) })));
+    // saved: the approved fields that the photos now hold leave the inbox (an
+    // undo doesn't bring them back); a photo the edit couldn't write keeps its suggestions
+    await discard(approvals.map((a) => ({ path: a.path, fields: Object.keys(a.fields), written: a.fields })));
     doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null } }));
     const undo = { label: "Undo", onClick: async () => {
       const reply = await edits.push({ kind: "undo", runId: result.runId, dir: result.dir, library: library || "", paths });
@@ -294,7 +312,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
 
   // ---- What the tab covers follows the grid's folder ----
 
-  doc.addEventListener("ps:folder", () => { drafts.clear(); ticked.clear(); load(); });
+  doc.addEventListener("ps:folder", () => { cards.clear(); load(); });
   doc.addEventListener("ps:job-finished", load);          // a suggest run filled it
   doc.addEventListener("ps:inbox", load);                 // the viewer used or dismissed one
   store.subscribe(["scope", "library", "thisLevelOnly", "showOriginals"], load);

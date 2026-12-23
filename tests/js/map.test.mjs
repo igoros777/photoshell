@@ -33,3 +33,12 @@ test("sourceFor: the map asks for what the grid shows", () => {
                    { kind: "paths", paths: ["/s/a.jpg", "/s/b.jpg"] });
   assert.equal(sourceFor(null), null);
 });
+
+test("dragTarget: moving a copy's marker moves its full export (and so every copy)", async () => {
+  const { dragTarget } = await import("../../ui/flask/static/js/modules/map.js");
+  assert.equal(dragTarget({ path: "/s/processed/insta/a.jpg", export: "/s/processed/full/a.jpg" }, "/s"), "/s/processed/full/a.jpg");
+  assert.equal(dragTarget({ path: "/s/processed/full/a.jpg", export: null }, "/s"), "/s/processed/full/a.jpg");
+  // the open folder doesn't hold the export (only the Instagram folder is open): that photo alone
+  assert.equal(dragTarget({ path: "/s/processed/insta/a.jpg", export: "/s/processed/full/a.jpg" }, "/s/processed/insta"),
+               "/s/processed/insta/a.jpg");
+});

@@ -93,3 +93,14 @@ def test_map_points_for_a_list_of_photos(client, shoot):
     assert [p["name"] for p in data["no_gps"]] == ["DSC_0002.jpg"] and data["total"] == 2
     _points(client, 400, source={"kind": "paths", "paths": "x"})
     _points(client, 400, source={"kind": "paths", "paths": ["relative.jpg"]})
+
+
+def test_map_points_name_a_copys_full_export(client, shoot):
+    # DSC_0001's Instagram copy gets a position: its marker says which full export it follows
+    from script_helpers import write_tags
+    copy = shoot / "processed/social/instagram/DSC_0001.jpg"
+    write_tags(copy, {"GPSLatitude": 47.5, "GPSLatitudeRef": "N", "GPSLongitude": 8.7, "GPSLongitudeRef": "E"})
+    points = {p["path"]: p for p in _points(client, source={"kind": "folder", "path": str(shoot / "processed"),
+                                                            "recursive": True})["points"]}
+    assert points[str(copy)]["export"] == str(shoot / FULL / "DSC_0001.jpg")
+    assert points[str(shoot / FULL / "DSC_0001.jpg")]["export"] is None
