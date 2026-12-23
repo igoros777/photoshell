@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ----------------------------------------------------------------------------
-# Edit a photo's headline, caption, keywords and star rating in place.
+# Edit a photo's headline, caption, keywords, star rating and GPS position in place.
 #
 # Each field is written to its IPTC and XMP twins, so Lightroom, Bridge and
 # PhotoShell agree; only the fields given are touched. The web UI's viewer
@@ -38,6 +38,10 @@ Field options:
   --keywords "a, b"   IPTC:Keywords and XMP-dc:Subject (the list is replaced;
                       keywords are separated by commas)
   --rating N          XMP-xmp:Rating: 1-5 stars, 0 none, -1 rejected
+  --gps LAT,LON       GPS position in signed decimal degrees (south and west
+                      negative), rounded to 6 decimals: EXIF GPS, or XMP
+                      where the file's EXIF can't be written
+  --clear-gps         Remove the GPS position (EXIF and XMP)
 
 Options:
   -n, --dry-run       Show what would change; write nothing
@@ -60,6 +64,7 @@ SET_HEADLINE=0; HEADLINE=""
 SET_CAPTION=0; CAPTION=""
 SET_KEYWORDS=0; KEYWORDS=""
 SET_RATING=0; RATING=""
+SET_GPS=0; GPS_LAT=""; GPS_LON=""   # SET_GPS: 1 set, 2 clear
 FILES=()
 
 while [[ $# -gt 0 ]]; do
@@ -78,6 +83,13 @@ while [[ $# -gt 0 ]]; do
       esac
       shift 2
       ;;
+    --gps)
+      [[ $# -ge 2 ]] || ps_die "--gps requires LAT,LON"
+      SET_GPS=1; GPS_LAT="${2%%,*}"; GPS_LON="${2#*,}"
+      [[ "$2" == *,* ]] || GPS_LON=""
+      shift 2
+      ;;
+    --clear-gps) SET_GPS=2; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; FILES+=("$@"); break ;;
     -*) ps_die "unknown option: $1 (see --help)" ;;
@@ -85,8 +97,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING)) -eq 0 ]]; then
-  ps_die "nothing to edit: give --headline, --caption, --keywords or --rating"
+if [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING + SET_GPS)) -eq 0 ]]; then
+  ps_die "nothing to edit: give --headline, --caption, --keywords, --rating or --gps"
+fi
+if [[ "${SET_GPS}" -eq 1 ]]; then
+  _num='^[[:space:]]*-?[0-9]+(\.[0-9]+)?[[:space:]]*$'
+  [[ "${GPS_LAT}" =~ ${_num} && "${GPS_LON}" =~ ${_num} ]] \
+    && awk -v a="${GPS_LAT}" -v o="${GPS_LON}" 'BEGIN { exit !(a >= -90 && a <= 90 && o >= -180 && o <= 180) }' \
+    || ps_die "--gps must be LAT,LON in decimal degrees: latitude -90 to 90, longitude -180 to 180"
+  GPS_LAT="$(awk -v v="${GPS_LAT}" 'BEGIN { printf "%.6f", v }')"
+  GPS_LON="$(awk -v v="${GPS_LON}" 'BEGIN { printf "%.6f", v }')"
 fi
 if [[ "${SET_RATING}" -eq 1 ]]; then
   [[ "${RATING}" =~ ^-?[0-9]+$ ]] && (( RATING >= -1 && RATING <= 5 )) \
@@ -138,7 +158,7 @@ fi
 [[ "${SET_RATING}" -eq 1 ]] && add_pair "${RATING}" XMP-xmp:Rating
 
 USES_IPTC=0
-for tag in "${TAGS[@]}"; do [[ "${tag}" == IPTC:* ]] && USES_IPTC=1; done
+for tag in "${TAGS[@]+"${TAGS[@]}"}"; do [[ "${tag}" == IPTC:* ]] && USES_IPTC=1; done
 
 # Read FILE's tags back; print the ones that don't hold what was written.
 not_stored() {
@@ -157,8 +177,39 @@ not_stored() {
   done
 }
 
+# GPS_NOTE says where the position went (set by write_gps)
+GPS_NOTE=""
+write_gps() {
+  local file="$1" rc=0
+  GPS_NOTE=""
+  if [[ "${SET_GPS}" -eq 2 ]]; then
+    ps_clear_gps "${file}"
+    return
+  fi
+  ps_write_gps "${file}" "${GPS_LAT}" "${GPS_LON}" || rc=$?
+  [[ "${rc}" -eq 2 ]] && GPS_NOTE=" (GPS in XMP: this file's EXIF can't be written)"
+  [[ "${rc}" -ne 1 ]]
+}
+
+# Whether FILE reads back the GPS position written (or none, when cleared)
+gps_stored() {
+  local file="$1" lat="" lon="" out
+  out="$(exiftool -q -q -n -f -s3 -GPSLatitude -GPSLongitude "${file}" 2>/dev/null || true)"
+  { IFS= read -r lat; IFS= read -r lon; } <<< "${out}" || true
+  [[ "${lat}" == "-" ]] && lat=""
+  [[ "${lon}" == "-" ]] && lon=""
+  if [[ "${SET_GPS}" -eq 2 ]]; then
+    [[ -z "${lat}" && -z "${lon}" ]]
+    return
+  fi
+  [[ -n "${lat}" && -n "${lon}" ]] || return 1
+  awk -v a="${lat}" -v o="${lon}" -v wa="${GPS_LAT}" -v wo="${GPS_LON}" \
+    'BEGIN { d1 = a - wa; d2 = o - wo; exit !(d1 < 1e-6 && d1 > -1e-6 && d2 < 1e-6 && d2 > -1e-6) }'
+}
+
 write_file() {
   local file="$1"
+  [[ "${#ARGS[@]}" -gt 0 ]] || return 0
   if [[ "${USES_IPTC}" -eq 1 ]]; then
     ps_exiftool_write "${file}" "${ARGS[@]}"
   else
@@ -191,7 +242,13 @@ while IFS= read -r file; do
   N=$((N + 1))
   ps_progress "${N}" "${TOTAL}" "${file}"
   if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
-    ps_plan_args "${file}" "${ARGS[@]}"
+    [[ "${#ARGS[@]}" -gt 0 ]] && ps_plan_args "${file}" "${ARGS[@]}"
+    if [[ "${SET_GPS}" -eq 1 ]]; then
+      mapfile -t _gps_args < <(ps_gps_args "${GPS_LAT}" "${GPS_LON}")
+      ps_plan_args "${file}" "${_gps_args[@]:0:4}"
+    elif [[ "${SET_GPS}" -eq 2 ]]; then
+      ps_plan_args "${file}" -GPS:GPSLatitude= -GPS:GPSLongitude=
+    fi
     ps_log "  PLAN  ${file##*/}"
     ps_ok
     continue
@@ -201,13 +258,22 @@ while IFS= read -r file; do
     ps_fail
     continue
   fi
-  missing="$(not_stored "${file}")"
+  if [[ "${SET_GPS}" -ne 0 ]] && ! write_gps "${file}"; then
+    ps_log "  FAIL  ${file##*/} (exiftool could not write its GPS position)"
+    ps_fail
+    continue
+  fi
+  missing=""
+  [[ "${#TAGS[@]}" -gt 0 ]] && missing="$(not_stored "${file}")"
+  if [[ "${SET_GPS}" -ne 0 ]] && ! gps_stored "${file}"; then
+    missing="${missing:+${missing}$'\n'}GPS position"
+  fi
   if [[ -n "${missing}" ]]; then
     ps_log "  FAIL  ${file##*/}: not stored (the file type can't hold it): ${missing//$'\n'/, }"
     ps_fail
     continue
   fi
-  ps_log "  OK    ${file##*/}"
+  ps_log "  OK    ${file##*/}${GPS_NOTE}"
   ps_ok
 done < "${LIST}"
 

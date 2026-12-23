@@ -193,19 +193,10 @@ write_gps() {
     return 0
   fi
 
-  if ! exiftool -overwrite_original -n \
-    "-GPSLatitude=${abs_lat}" \
-    "-GPSLongitude=${abs_lng}" \
-    "-GPSLatitudeRef=${lat_ref}" \
-    "-GPSLongitudeRef=${lng_ref}" \
-    "${file}" >/dev/null 2>&1; then
-    # Fallback for multi-segment EXIF: write GPS via XMP. XMP coordinates
-    # carry their own hemisphere, so write the signed values.
-    exiftool -m -overwrite_original -n \
-      "-XMP:GPSLatitude=${lat}" \
-      "-XMP:GPSLongitude=${lng}" \
-      "${file}" >/dev/null 2>&1 || return 1
-  fi
+  # EXIF, or XMP where EXIF can't be written (multi-segment EXIF): common.sh
+  local rc=0
+  ps_write_gps "${file}" "${lat}" "${lng}" || rc=$?
+  [[ "${rc}" -ne 1 ]]
 }
 
 # ---------------------------------------------------------------------------

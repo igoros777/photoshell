@@ -1,6 +1,6 @@
 # edit_metadata.sh
 
-Set a photo's headline, caption, keywords and star rating in place. The web UI's viewer runs it as its hidden **Edit metadata** step, so every edit is a recorded run that can be undone.
+Set a photo's headline, caption, keywords, star rating and GPS position in place. The web UI's viewer runs it as its hidden **Edit metadata** step, so every edit is a recorded run that can be undone.
 
 ## Fields
 
@@ -12,6 +12,10 @@ Each field is written to its IPTC and XMP twins, so Lightroom, Bridge and PhotoS
 | `--caption TEXT` | `IPTC:Caption-Abstract`, `XMP-dc:Description` (never `EXIF:ImageDescription`, which holds the technical summary) |
 | `--keywords "a, b"` | `IPTC:Keywords`, `XMP-dc:Subject` (the list is replaced) |
 | `--rating N` | `XMP-xmp:Rating`: 1–5 stars, 0 none, −1 rejected (as Lightroom does) |
+| `--gps LAT,LON` | EXIF `GPSLatitude`/`GPSLongitude` with their N/S/E/W references (any XMP copy is removed), in signed decimal degrees (south and west negative) rounded to 6 decimals. Where a file's EXIF can't be written (multi-segment EXIF) the position goes to `XMP:GPSLatitude`/`XMP:GPSLongitude`, which carry their own sign, and the log says so |
+| `--clear-gps` | removes the position (EXIF and XMP) |
+
+The position is read back as a signed number and must match within 0.000001°. Set GPS Location writes positions the same way (`ps_write_gps` in `scripts/lib/common.sh`).
 
 ## Options
 
@@ -28,10 +32,11 @@ RAW files are written in place, like PhotoShell's other steps. Lightroom and Bri
 scripts/edit_metadata.sh --rating 4 IMG_0001.jpg IMG_0002.jpg
 scripts/edit_metadata.sh --headline "Sunrise" --keywords "beach, sunrise" DSCF1397.jpg
 scripts/edit_metadata.sh --caption "" IMG_0003.jpg        # remove the caption
+scripts/edit_metadata.sh --gps -38.7745,-75.1393 IMG_0004.jpg
 ```
 
 Exit status: 0 all edited, 1 usage error, 3 some files failed.
 
 ## From the web UI
 
-The viewer's fields and the star and flag keys (`0`–`5`, `X`, `U`; and `P`, which is a catalog change, not this script) run this script as the hidden **Edit metadata** step through the normal run path: the folder's lock, a before/after record and an entry in the Runs tab, so each edit can be undone. Edits are sent one at a time, in order; an edit made while a run holds the folder waits for it. The page never adds this step to the visible pipeline.
+The viewer's fields and the star and flag keys (`0`–`5`, `X`, `U`; and `P`, which is a catalog change, not this script) run this script as the hidden **Edit metadata** step through the normal run path: the folder's lock, a before/after record and an entry in the Runs tab, so each edit can be undone. Edits are sent one at a time, in order; an edit made while a run holds the folder waits for it. The page never adds this step to the visible pipeline. The map's placements use it too (`edit_fields.gps`: `[latitude, longitude]`, or `null` to remove the position).

@@ -338,6 +338,41 @@ ps_plan_note() {
     "$(_ps_json_str "$(ps_abspath "$1")")" "$(_ps_json_str "$2")"
 }
 
+# ps_gps_args LAT LON: prints, one per line, the exiftool arguments that put
+# signed decimal degrees LAT,LON into EXIF (unsigned values plus N/S/E/W
+# references) and drop any XMP copy, so there's one location to read.
+ps_gps_args() {
+  local lat="$1" lon="$2" lat_ref=N lon_ref=E
+  [[ "${lat}" == -* ]] && lat_ref=S
+  [[ "${lon}" == -* ]] && lon_ref=W
+  printf '%s\n' "-GPSLatitude=${lat#-}" "-GPSLatitudeRef=${lat_ref}" \
+    "-GPSLongitude=${lon#-}" "-GPSLongitudeRef=${lon_ref}" "-XMP:GPSLatitude=" "-XMP:GPSLongitude="
+}
+
+# ps_write_gps FILE LAT LON: write signed decimal degrees to FILE's EXIF GPS;
+# where EXIF can't be written (multi-segment EXIF), to XMP instead, whose
+# coordinates carry their own sign. Returns 0 (EXIF), 2 (XMP) or 1 (failed).
+ps_write_gps() {
+  local file="$1" lat="$2" lon="$3"
+  local -a args=()
+  mapfile -t args < <(ps_gps_args "${lat}" "${lon}")
+  if exiftool -q -q -overwrite_original -n "${args[@]}" "${file}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if exiftool -q -q -m -overwrite_original -n "-XMP:GPSLatitude=${lat}" "-XMP:GPSLongitude=${lon}" \
+    "${file}" >/dev/null 2>&1; then
+    return 2
+  fi
+  return 1
+}
+
+# ps_clear_gps FILE: remove FILE's GPS coordinates (EXIF and XMP).
+ps_clear_gps() {
+  exiftool -q -q -overwrite_original -GPS:GPSLatitude= -GPS:GPSLatitudeRef= -GPS:GPSLongitude= \
+    -GPS:GPSLongitudeRef= -XMP:GPSLatitude= -XMP:GPSLongitude= "$1" >/dev/null 2>&1 \
+    || exiftool -q -q -m -overwrite_original -XMP:GPSLatitude= -XMP:GPSLongitude= "$1" >/dev/null 2>&1
+}
+
 # ps_plan_args FILE ARGS...: one plan line per exiftool "-TAG=VALUE" argument
 # (an empty VALUE plans a deletion). Other arguments (options, "-TAG<SRC"
 # copies, "+=" or "-=" edits, -codedcharacterset) are ignored.

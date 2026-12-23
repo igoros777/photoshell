@@ -7,6 +7,7 @@ import io
 import hashlib
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -836,8 +837,8 @@ def _edit_request_error(data):
         return "An edit names its photos (files)"
     fields = data.get("edit_fields")
     if not isinstance(fields, dict) or not fields:
-        return "edit_fields must name at least one of headline, caption, keywords, rating"
-    unknown = set(fields) - {"headline", "caption", "keywords", "rating"}
+        return "edit_fields must name at least one of headline, caption, keywords, rating, gps"
+    unknown = set(fields) - {"headline", "caption", "keywords", "rating", "gps"}
     if unknown:
         return "Unknown edit field: %s" % ", ".join(sorted(unknown))
     for name in ("headline", "caption"):
@@ -851,7 +852,19 @@ def _edit_request_error(data):
         rating = fields["rating"]
         if isinstance(rating, bool) or not isinstance(rating, int) or not -1 <= rating <= 5:
             return "rating must be a whole number from -1 to 5"
+    if "gps" in fields and fields["gps"] is not None and _gps_pair(fields["gps"]) is None:
+        return "gps must be [latitude, longitude] in decimal degrees (latitude -90 to 90, longitude -180 to 180), or null to remove it"
     return None
+
+
+def _gps_pair(value):
+    """(lat, lon) for a valid [latitude, longitude] in decimal degrees, else None."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value):
+        return None
+    lat, lon = value
+    return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
 def _build_step(key, data):
@@ -1123,6 +1136,12 @@ def _build_step(key, data):
             cmd += ["--keywords", ", ".join(fields["keywords"])]
         if "rating" in fields:
             cmd += ["--rating", str(fields["rating"])]
+        if "gps" in fields:
+            if fields["gps"] is None:
+                cmd.append("--clear-gps")
+            else:
+                lat, lon = fields["gps"]
+                cmd += ["--gps", "%.6f,%.6f" % (lat, lon)]
         return {"label": "Edit metadata", "cmd": cmd}
 
     if key == "enable_scrub" and data.get(key):
