@@ -46,6 +46,14 @@ export function approvable(item) {
   return FIELDS.filter((f) => item.fields[f] && !item.fields[f].changed_since);
 }
 
+// The fields of a photo that became "changed since" between two loads of the
+// inbox (the photo was edited meanwhile): they're unticked again.
+export function newlyChanged(before, after) {
+  if (!before || !after) return [];
+  return FIELDS.filter((f) => after.fields[f] && after.fields[f].changed_since &&
+                              !(before.fields[f] && before.fields[f].changed_since));
+}
+
 // One edit for the approvals [{path, fields}]: each photo its own values.
 export function approvalEdit(approvals, { root, library }) {
   return {
@@ -104,7 +112,20 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
       summary.textContent = data.error;
       return;
     }
+    const previous = new Map(items.map((it) => [it.path, it]));
     items = data.items || [];
+    // a field edited since its suggestion: unticked, and its draft starts again from what the photo has now
+    for (const item of items) {
+      const stale = newlyChanged(previous.get(item.path), item);
+      if (!stale.length) continue;
+      const on = ticked.get(item.path);
+      const draft = drafts.get(item.path);
+      const fresh = defaultApproval(item);
+      for (const f of stale) {
+        if (on) on.delete(f);
+        if (draft) draft[f] = fresh[f];
+      }
+    }
     const paths = new Set(items.map((it) => it.path));
     for (const key of [...drafts.keys()]) if (!paths.has(key)) drafts.delete(key);
     render();

@@ -36,3 +36,11 @@ test("approvalEdit: one values edit for every photo, with copies", () => {
              { path: "/s/full/b.jpg", fields: { keywords: ["x"], headline: "B" } }],
   });
 });
+
+test("newlyChanged: fields that turned 'changed since' between two loads", async () => {
+  const { newlyChanged } = await import("../../ui/flask/static/js/modules/inbox.js");
+  const before = { fields: { caption: { changed_since: false }, headline: { changed_since: true }, keywords: { changed_since: false } } };
+  const after = { fields: { caption: { changed_since: true }, headline: { changed_since: true }, keywords: { changed_since: false } } };
+  assert.deepEqual(newlyChanged(before, after), ["caption"]);
+  assert.deepEqual(newlyChanged(null, after), []);              // first load: nothing to untick beyond the default
+});
