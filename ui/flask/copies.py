@@ -13,7 +13,7 @@ treats every file on its own.
 
 import os
 
-from functions.constants import PHOTO_EXTENSIONS
+from functions.constants import PHOTO_EXTENSIONS, skip_folder
 
 
 def shoot_root(path):
@@ -54,7 +54,9 @@ class Index:
         self.full = {}       # stem -> [full export paths]
         self.others = {}     # stem -> [other paths]
         for folder, dirs, files in os.walk(processed):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            # as listings do: no hidden folders (.photoshell), no Blur output (analyzed/, selected/, scenes/)
+            names = set(dirs)
+            dirs[:] = sorted(d for d in dirs if not skip_folder(d, names, folder))
             is_full = os.path.basename(folder) == "full"
             for name in sorted(files):
                 stem = _stem(name)

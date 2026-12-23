@@ -114,3 +114,16 @@ def test_edit_with_copies_is_one_run_at_the_shoot(client, tmp_path):
     assert r.status_code == 200 and r.get_json()["photo_dir"] == str(full)
     assert _wait(r.get_json()["job_id"])["status"] == "done"
     assert read_tag(insta, "XMP-xmp:Rating") == ""
+
+
+def test_blur_output_folders_are_not_copies(shoot):
+    # Blur's results (analyzed/, selected/ beside it, scenes/) hold same-named photos: never copies
+    for rel in ("processed/social/instagram/analyzed/3495_DSC_0001.jpg", "processed/social/instagram/selected/DSC_0001.jpg",
+                "processed/photos/exports/full/scenes/scene_0000000001/DSC_0001.jpg",
+                "processed/photos/exports/full/.photoshell/kept/DSC_0001.jpg"):
+        p = shoot / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+    assert copies.copies_of(str(shoot / FULL / "DSC_0001.jpg")) == [
+        str(shoot / "processed/social/instagram/DSC_0001.JPG"),
+        str(shoot / "processed/social/instagram/posted/DSC_0001.jpg")]
