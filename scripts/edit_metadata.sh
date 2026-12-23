@@ -285,20 +285,49 @@ else
   build_args
 fi
 
-# Read FILE's tags back; print the ones that don't hold what was written.
+# IPTC's byte limits: a longer value is cut there (XMP keeps it whole)
+iptc_cut() {
+  local tag="$1" value="$2" max word out=""
+  case "${tag}" in
+    IPTC:Headline) max=256 ;;
+    IPTC:Caption-Abstract) max=2000 ;;
+    IPTC:Keywords) max=64 ;;
+    *) printf '%s' "${value}"; return ;;
+  esac
+  if [[ "${tag}" == IPTC:Keywords ]]; then
+    local -a words=()
+    IFS="${US}" read -r -a words <<< "${value}"
+    for word in "${words[@]}"; do
+      out+="${out:+${US}}$(LC_ALL=C; printf '%s' "${word:0:max}")"
+    done
+    printf '%s' "${out}"
+  else
+    LC_ALL=C
+    printf '%s' "${value:0:max}"
+  fi
+}
+
+# Read FILE's tags back; print the ones that don't hold what was written
+# ("long TAG" for an IPTC value cut at IPTC's length limit).
+MISSING=$'\x1d'      # what exiftool prints for a tag the file doesn't have
 not_stored() {
   local file="$1" fmt="" i got
   for i in "${!TAGS[@]}"; do
     fmt+="\$${TAGS[i]}${RS}"
   done
   local line
-  line="$(exiftool -q -q -f -sep "${US}" -p "${fmt}" "${file}" 2>/dev/null || true)"
+  line="$(exiftool -q -q -f -api "MissingTagValue=${MISSING}" -sep "${US}" -p "${fmt}" "${file}" 2>/dev/null || true)"
   local -a values=()
   IFS="${RS}" read -r -d '' -a values < <(printf '%s' "${line}") || true
   for i in "${!TAGS[@]}"; do
     got="${values[i]:-}"
-    [[ "${got}" == "-" ]] && got=""
-    [[ "${got}" == "${EXPECT[i]}" ]] || printf '%s\n' "${TAGS[i]}"
+    [[ "${got}" == "${MISSING}" ]] && got=""
+    [[ "${got}" == "${EXPECT[i]}" ]] && continue
+    if [[ -n "${got}" && "${got}" == "$(iptc_cut "${TAGS[i]}" "${EXPECT[i]}")" ]]; then
+      printf 'long %s\n' "${TAGS[i]}"
+    else
+      printf '%s\n' "${TAGS[i]}"
+    fi
   done
 }
 
@@ -404,7 +433,12 @@ while IFS= read -r file; do
     continue
   fi
   missing=""
-  [[ "${#TAGS[@]}" -gt 0 ]] && missing="$(not_stored "${file}")"
+  long=""
+  if [[ "${#TAGS[@]}" -gt 0 ]]; then
+    report="$(not_stored "${file}")"
+    missing="$(grep -v '^long ' <<< "${report}" || true)"
+    long="$(grep '^long ' <<< "${report}" | sed 's/^long //' || true)"
+  fi
   if [[ "${SET_GPS}" -ne 0 ]] && ! gps_stored "${file}"; then
     missing="${missing:+${missing}$'\n'}GPS position"
   fi
@@ -413,7 +447,11 @@ while IFS= read -r file; do
     ps_fail
     continue
   fi
-  ps_log "  OK    ${file##*/}${GPS_NOTE}"
+  if [[ -n "${long}" ]]; then
+    ps_log "  OK    ${file##*/}${GPS_NOTE}; too long for IPTC (kept whole in XMP): ${long//$'\n'/, }"
+  else
+    ps_log "  OK    ${file##*/}${GPS_NOTE}"
+  fi
   ps_ok
 done < "${LIST}"
 

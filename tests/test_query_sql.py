@@ -208,3 +208,12 @@ def test_number_filters_reject_non_finite():
     for bad in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(Q.QueryError):
             _q(filters=[{"field": "iso", "op": ">=", "value": bad}])
+
+
+def test_rating_le_and_zero_include_unrated():
+    rows = [_row("/lib/a.jpg", rating=5), _row("/lib/b.jpg", rating=2), _row("/lib/c.jpg", rating=0),
+            _row("/lib/e.jpg")]
+    assert _match(rows, filters=[{"field": "rating", "op": "<=", "value": 2}]) == ["b.jpg", "c.jpg", "e.jpg"]
+    assert _match(rows, filters=[{"field": "rating", "op": "=", "value": 0}]) == ["c.jpg", "e.jpg"]
+    assert _match(rows, filters=[{"field": "rating", "op": "range", "min": 0, "max": 2}]) == ["b.jpg", "c.jpg", "e.jpg"]
+    assert _match(rows, filters=[{"field": "rating", "op": ">=", "value": 1}]) == ["a.jpg", "b.jpg"]

@@ -164,3 +164,40 @@ def test_pick_waits_for_a_catalog_job(client, library):
         app_module.job_manager.finish(busy, "done")
     assert _pick(client, lib, [a])["changed"] == 1
     assert not [j for j in app_module.job_manager.live_jobs() if j.get("kind") == "picks"]
+
+
+def test_build_replaces_a_damaged_catalog(tmp_path):
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "shoot" / "a.jpg")
+    db = lib / ".photoshell" / "catalog.db"
+    db.parent.mkdir(parents=True)
+    db.write_bytes(b"this is not a database" * 100)
+    proc = run_script("catalog_build.sh", ["-d", db, "-m", "build", lib], cwd=lib)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Traceback" not in proc.stdout + proc.stderr
+    assert "picks" in (proc.stdout + proc.stderr).lower()          # it says the old picks couldn't be kept
+    conn = sqlite3.connect(str(db))
+    try:
+        assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_pick_undo_waits_for_the_catalog_lock(client, library):
+    lib, a, b = library
+    run_id = _pick(client, lib, [a])["run_id"]
+    db = str(lib / ".photoshell" / "catalog.db")
+    busy = app_module.job_manager.create("catalog", ["Catalog build"], folder=db, lock="exclusive",
+                                         lock_scope="catalog")
+    try:
+        r = _post(client, "/api/runs/%s/undo" % run_id, {"dir": str(lib), "library": str(lib)})
+        assert r.status_code == 202, r.get_json()
+        job_id = r.get_json()["job_id"]
+        import time
+        time.sleep(1.5)
+        assert _picked(lib) == ["a.jpg"]                   # the undo waits for the catalog
+        assert app_module.job_manager.get(job_id)["status"] == "running"
+    finally:
+        app_module.job_manager.finish(busy, "done")
+    assert _wait(job_id)["status"] == "done"
+    assert _picked(lib) == []

@@ -153,3 +153,25 @@ def test_copy_files_survives_a_failed_cleanup(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module.os, "unlink", stuck)
     result = _copy(client, [a], dest)
     assert result["copied"] == 0 and result["skipped"][0]["reason"] == "No space left on device"
+
+
+def test_copy_job_crash_is_failed(client, tmp_path, monkeypatch):
+    files = [_jpeg(tmp_path / "shoot" / ("%d.jpg" % i), b"%d" % i) for i in range(3)]
+    dest = tmp_path / "picks"
+    dest.mkdir()
+    real = app_module._copy_one
+    calls = []
+
+    def crash_on_second(raw, d):
+        calls.append(raw)
+        if len(calls) == 2:
+            raise RuntimeError("disk vanished")
+        return real(raw, d)
+
+    monkeypatch.setattr(app_module, "_copy_one", crash_on_second)
+    r = client.post("/api/copy_files", data=json.dumps({"files": [str(f) for f in files], "dest": str(dest)}),
+                    content_type="application/json")
+    job = _wait(r.get_json()["job_id"])
+    assert job["status"] == "failed", job["status"]
+    result = client.get("/api/status/" + job["id"]).get_json()["result"]
+    assert result["copied"] == 1

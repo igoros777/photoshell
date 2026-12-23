@@ -212,6 +212,8 @@ def _filter_sql(f):
     op = f["op"]
     if f["field"] in NUMBER_FIELDS:
         col = cols[0]
+        if f["field"] == "rating":
+            col = "coalesce(rating, 0)"         # an unrated photo has 0 stars (rating:0, rating:<=2)
         if op == "range":
             return "%s BETWEEN ? AND ?" % col, [f["min"], f["max"]]
         if op == "=":

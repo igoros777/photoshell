@@ -112,3 +112,23 @@ def test_set_gps_dry_run_plans_xmp_fallback(tmp_path):
     rows = _dry_run(tmp_path / "plain")
     assert {"GPSLatitude", "GPSLongitude", "GPSLatitudeRef", "GPSLongitudeRef"} <= set(rows)
     assert rows["GPSLongitudeRef"] == "W"
+
+
+def test_set_gps_dry_run_writes_no_trial_copy(tmp_path):
+    # the preview tries the EXIF write to stdout (-o -), not to a copy of each photo in $TMPDIR
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    log = tmp_path / "exiftool.log"
+    logging_stub = 'printf "%s\\n" "$*" >> "$EXIFTOOL_LOG"\nexec "$REAL_EXIFTOOL" "$@"\n'
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg", {"Model": "X-T3"})
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "curl", CURL_STUB)
+    write_stub(bin_dir, "exiftool", logging_stub)
+    env = {"GEOCODIO_API_KEY": "k", "CURL_REPLY": REPLY, "PHOTOSHELL_PROGRESS": "1", "TMPDIR": str(tmpdir),
+           "REAL_EXIFTOOL": shutil.which("exiftool"), "EXIFTOOL_LOG": str(log)}
+    proc = run_script("gps_set_location.sh", ["-l", "Somewhere", "-n"], cwd=photos, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = log.read_text()
+    assert "ps-gps-trial" not in calls and " -o - " in calls
+    assert list(tmpdir.iterdir()) == []

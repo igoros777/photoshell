@@ -179,16 +179,22 @@ SQL
 
 # Copy the picks from catalog $2 (if it has any) into catalog $1.
 carry_picks() {
-  python3 - "$1" "$2" <<'PY'
+  # A damaged old catalog can't give its picks: say so and build anyway
+  python3 - "$1" "$2" <<'PY' || ps_warn "the old catalog couldn't be read, so its picks were not kept"
 import sqlite3, sys
 new, old = sys.argv[1:3]
 conn = sqlite3.connect(new)
-conn.execute("ATTACH DATABASE ? AS old", (old,))
-if conn.execute("SELECT 1 FROM old.sqlite_master WHERE type='table' AND name='picks'").fetchone():
-    conn.execute("INSERT OR REPLACE INTO picks (file_path, pick, updated_at) "
-                 "SELECT file_path, pick, updated_at FROM old.picks")
-conn.commit()
-conn.close()
+try:
+    conn.execute("ATTACH DATABASE ? AS old", (old,))
+    if conn.execute("SELECT 1 FROM old.sqlite_master WHERE type='table' AND name='picks'").fetchone():
+        conn.execute("INSERT OR REPLACE INTO picks (file_path, pick, updated_at) "
+                     "SELECT file_path, pick, updated_at FROM old.picks")
+    conn.commit()
+except sqlite3.DatabaseError as exc:
+    print("old catalog: %s" % exc, file=sys.stderr)
+    sys.exit(1)
+finally:
+    conn.close()
 PY
 }
 

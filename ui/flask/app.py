@@ -462,7 +462,12 @@ def _record_after(job_id, recorder, outcome):
         except OSError as exc:
             job_manager.append(job_id, "[WARN] the AI inbox couldn't follow the renames: %s\n" % exc)
         if library:
-            picks.rename(library, pairs)
+            lock = _hold_catalog(job_id, picks.db_path(library))
+            if lock is not None:
+                try:
+                    picks.rename(library, pairs)
+                finally:
+                    job_manager.finish(lock, "done")
     if library and (counts.get("changed") or counts.get("renamed")):
         target = _changed_folder(recorder.run)
         if _queue_catalog_update(library, target):
@@ -945,7 +950,7 @@ def _edit_fields_error(fields):
             return "%s must be text" % name
     if "keywords" in fields:
         words = fields["keywords"]
-        if not isinstance(words, list) or not all(isinstance(w, str) and "," not in w for w in words):
+        if not isinstance(words, list) or not all(isinstance(w, str) and "," not in w and "\0" not in w for w in words):
             return "keywords must be a list of words without commas"
     if "rating" in fields:
         rating = fields["rating"]
@@ -4335,6 +4340,10 @@ def api_preview():
     if not photo_dir or not os.path.isdir(photo_dir):
         return jsonify({"error": "photo_dir must be an existing folder"}), 400
     data["photo_dir"] = photo_dir
+    if data.get("enable_edit_metadata"):
+        problem = _edit_request_error(data)
+        if problem:
+            return jsonify({"error": problem}), 400
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
@@ -4859,6 +4868,7 @@ def _copy_files_job(job_id, files, dest):
     """The copy job: one photo at a time, with progress; the result goes in the job."""
     copied, skipped = [], []
     total = len(files)
+    crashed = True                  # until the loop ends normally
     try:
         for i, raw in enumerate(files, 1):
             if _cancel_requested(job_id):
@@ -4871,11 +4881,14 @@ def _copy_files_job(job_id, files, dest):
                                 "reason": reason})
             job_manager.update(job_id, progress={"step": 0, "i": i, "n": total,
                                                  "file": os.path.basename(str(raw))})
+        crashed = False
     finally:
         job_manager.append(job_id, "Copied %d, skipped %d\n" % (len(copied), len(skipped)))
         job_manager.update(job_id, result={"copied": len(copied), "files": copied, "skipped": skipped,
                                            "dest": dest})
-        if not _cancel_requested(job_id):
+        if crashed:
+            job_manager.update(job_id, status="failed")      # (the error itself goes to the log)
+        elif not _cancel_requested(job_id):
             job_manager.update(job_id, status="done")
 
 
@@ -5098,7 +5111,16 @@ def _undo_one(job_id, run, undo_run):
                 outcome = "cancelled"
                 job_manager.append(job_id, "Undo cancelled: what was restored so far is recorded (and can be undone)\n")
             elif run.get("picks"):
-                done, skipped = picks.revert(run["photo_dir"], run["picks"])
+                # under the catalog's lock, as a pick change is (a Build swaps the file)
+                lock = _hold_catalog(job_id, picks.db_path(run["photo_dir"]))
+                if lock is None:
+                    done, skipped = [], []
+                    outcome = "cancelled"
+                else:
+                    try:
+                        done, skipped = picks.revert(run["photo_dir"], run["picks"])
+                    finally:
+                        job_manager.finish(lock, "done")
                 undo_run["picks"] = done
                 for path in skipped:
                     result["skipped"].append({"path": path, "what": "pick", "reason": "changed since"})

@@ -236,3 +236,31 @@ def test_edit_values_rejects_bad_entries(client, tmp_path):
         assert r.status_code == 400, (body, r.get_json())
         assert reason in r.get_json()["error"], (reason, r.get_json())
     assert read_tag(a, "IPTC:Caption-Abstract") == ""
+
+
+def test_edit_reports_iptc_length_limits(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg")
+    long_headline, long_word = "H" * 300, "k" * 80
+    proc = _edit("--headline", long_headline, "--keywords", long_word + ", ok", a, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "too long for IPTC (kept whole in XMP)" in proc.stdout and "can't hold" not in proc.stdout
+    assert read_tag(a, "XMP-photoshop:Headline") == long_headline and read_tag(a, "XMP-dc:Subject") == long_word + ", ok"
+    assert len(read_tag(a, "IPTC:Headline")) == 256
+
+
+def test_edit_headline_dash(tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg")
+    proc = _edit("--headline", "-", a, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(a, "IPTC:Headline") == "-" and read_tag(a, "XMP-photoshop:Headline") == "-"
+
+
+def test_edit_requests_rejected_cleanly(client, tmp_path):
+    a = make_jpeg(tmp_path / "a.jpg")
+    base = {"enable_edit_metadata": True, "photo_dir": str(tmp_path), "files": {str(tmp_path): [str(a)]}}
+    for url in ("/api/run", "/api/preview"):
+        for fields in ("x", ["rating"], {"keywords": ["a\u0000b"]}, {"headline": "a\u0000"}, {"rating": 9}):
+            r = _post(client, url, dict(base, edit_fields=fields))
+            assert r.status_code == 400, (url, fields, r.status_code, r.get_json())
+        r = _post(client, url, dict(base, edit_values=[{"file": str(a), "fields": {"caption": "x\u0000"}}]))
+        assert r.status_code == 400, (url, r.get_json())
