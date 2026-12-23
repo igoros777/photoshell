@@ -184,15 +184,34 @@ ps_discover_files() {
   PS_FOUND="${PS_FOUND//[[:space:]]/}"
 }
 
+# Prints NUL-separated find arguments that leave a shoot's reference
+# originals below DIR out — folders named "originals" beside a folder named
+# "processed" (Create Project Folders' layout) — when the web UI asks for it
+# (PHOTOSHELL_SKIP_ORIGINALS=1). Splice them in right after DIR (and any
+# -maxdepth): "-path P -prune -o" per folder. Prints nothing otherwise, so the
+# command line behaves as before.
+ps_originals_prune_args() {
+  local dir="$1" found
+  [[ "${PHOTOSHELL_SKIP_ORIGINALS:-0}" == "1" ]] || return 0
+  [[ "${dir}" == -* ]] && dir="./${dir}"
+  while IFS= read -r -d '' found; do
+    [[ -d "${found%/*}/processed" ]] || continue
+    printf '%s\0' -path "${found}" -prune -o
+  done < <(find "${dir}" -mindepth 1 -name .photoshell -prune -o -type d -name originals -print0 2>/dev/null)
+}
+
 # Sets PS_FIND_ARGS: find arguments (add -print/-print0) for DIR's files of
 # TYPES_CSV (any if empty). .photoshell folders (run records, kept Sync
-# exports) are never searched.
+# exports) are never searched, nor (when the web UI asks) a shoot's
+# reference originals.
 _ps_find_args() {
   local dir="$1" types="$2" recursive="${3:-0}"
+  local -a prune=()
   [[ "${dir}" == -* ]] && dir="./${dir}"
   PS_FIND_ARGS=("${dir}")
   [[ "${recursive}" -eq 1 ]] || PS_FIND_ARGS+=(-maxdepth 1)
-  PS_FIND_ARGS+=(-name .photoshell -prune -o -type f)
+  [[ "${recursive}" -eq 1 ]] && mapfile -d '' -t prune < <(ps_originals_prune_args "${dir}")
+  PS_FIND_ARGS+=("${prune[@]}" -name .photoshell -prune -o -type f)
   if [[ -n "${types}" ]]; then
     local -a wanted=() clause=()
     local want

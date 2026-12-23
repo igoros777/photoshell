@@ -55,6 +55,31 @@ def is_reference_originals(name, siblings):
     return name == "originals" and "processed" in siblings
 
 
+def in_reference_originals(path, root):
+    """Whether ``path`` lies in a shoot's reference originals below ``root``."""
+    rel = os.path.relpath(path, root)
+    if rel == "." or rel.startswith(".."):
+        return False
+    parent = root
+    for part in rel.split(os.sep):
+        if part == "originals" and os.path.isdir(os.path.join(parent, "processed")):
+            return True
+        parent = os.path.join(parent, part)
+    return False
+
+
+def inside_reference_originals(path):
+    """Whether ``path`` is (in) a shoot's reference originals folder itself."""
+    path = os.path.normpath(path)
+    while True:
+        parent, name = os.path.split(path)
+        if name == "originals" and os.path.isdir(os.path.join(parent, "processed")):
+            return True
+        if not name or parent == path:
+            return False
+        path = parent
+
+
 def skip_folder(name, siblings, parent=None, include_originals=False):
     """True for a subfolder that never holds the user's photos: hidden
     folders (.photoshell and the like) and Blur's output (analyzed/ and

@@ -92,3 +92,59 @@ def test_folder_suggestions_leave_originals_out(client, shoot):
     assert "Z9" not in names and "photo_cameras" not in names and "instagram" in names
     names = _get(client, "/api/query/folders", library=str(lib), prefix="", originals=1)["folders"]
     assert "Z9" in names
+
+
+# ---- Task 2: runs never reach into originals/ unless asked ----
+
+import hashlib  # noqa: E402
+import time  # noqa: E402
+
+import app as app_module  # noqa: E402
+
+
+def _md5s(root, rels):
+    return {r: hashlib.md5((root / r).read_bytes()).hexdigest() for r in rels}
+
+
+def _run(client, body, status=200):
+    r = client.post("/api/run", data=json.dumps(body), content_type="application/json")
+    assert r.status_code == status, r.get_json()
+    if status != 200:
+        return r.get_json()
+    job_id = r.get_json()["job_id"]
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        job = app_module.job_manager.get(job_id)
+        if job["status"] != "running" and not job.get("active"):
+            assert job["status"] == "done", app_module.job_manager.log_text(job_id)
+            return job
+        time.sleep(0.1)
+    raise AssertionError("run still going")
+
+
+COPYRIGHT = {"enable_metadata_copyright": True, "mc_author": "Jane Doe"}
+
+
+def test_whole_shoot_run_never_writes_originals(client, shoot):
+    before = _md5s(shoot, ORIGINALS)
+    folders = [f["path"] for f in _get(client, "/api/photo_folders", path=str(shoot))["folders"]]
+    _run(client, dict(COPYRIGHT, photo_dir=str(shoot), project_folders=folders))
+    assert _md5s(shoot, ORIGINALS) == before
+    from script_helpers import read_tag
+    assert all(read_tag(shoot / rel, "EXIF:Artist") == "Jane Doe" for rel in PROCESSED)
+
+
+def test_recursive_step_at_the_shoot_skips_originals(client, shoot):
+    before = _md5s(shoot, ORIGINALS)
+    _run(client, dict(COPYRIGHT, photo_dir=str(shoot), mc_recursive=True))
+    assert _md5s(shoot, ORIGINALS) == before
+
+
+def test_run_refuses_originals_unless_included(client, shoot):
+    jpg = shoot / "originals" / "photo_cameras" / "Z9" / "photos" / "jpg"
+    body = dict(COPYRIGHT, photo_dir=str(shoot), project_folders=[str(jpg)])
+    assert "reference originals" in _run(client, body, status=400)["error"]
+    files = dict(COPYRIGHT, photo_dir=str(shoot), files={str(shoot): [str(shoot / ORIGINALS[0])]})
+    assert "reference originals" in _run(client, files, status=400)["error"]
+    _run(client, dict(files, include_originals=True))
+    _run(client, dict(COPYRIGHT, photo_dir=str(jpg)))                 # opened inside originals: as today

@@ -326,6 +326,10 @@ collect_images_from_directory() {
   find_args=("${SOURCE_DIR}")
   if [[ "${RECURSIVE}" -eq 0 ]]; then
     find_args+=(-maxdepth 1)
+  else
+    local -a prune=()
+    mapfile -d '' -t prune < <(ps_originals_prune_args "${SOURCE_DIR}")
+    find_args+=("${prune[@]}")
   fi
 
   # .photoshell holds run records and kept Sync exports: never photos to process

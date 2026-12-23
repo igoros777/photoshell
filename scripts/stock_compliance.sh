@@ -124,6 +124,10 @@ find_photos() {
 
   if [[ ${RECURSIVE} -ne 1 ]]; then
     find_args+=("-maxdepth" "1")
+  else
+    local -a prune=()
+    mapfile -d '' -t prune < <(ps_originals_prune_args "${INPUT_DIR}")
+    find_args+=("${prune[@]}")
   fi
   # .photoshell holds run records and kept Sync exports: never photos to check
   find_args+=("-name" ".photoshell" "-prune" "-o" "-type" "f" "(")

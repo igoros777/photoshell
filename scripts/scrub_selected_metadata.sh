@@ -179,6 +179,11 @@ build_find_args() {
     max_depth=$((RECURSION_LEVEL + 1))
     args+=( -maxdepth "${max_depth}" )
   fi
+  if [[ "${FULL_RECURSION}" -eq 1 || "${RECURSION_LEVEL}" -gt 0 ]]; then
+    local -a prune=()
+    mapfile -d '' -t prune < <(ps_originals_prune_args "${TARGET_DIR}")
+    args+=("${prune[@]}")
+  fi
 
   # .photoshell holds run records and kept Sync exports: never photos to process
   args+=(

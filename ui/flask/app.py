@@ -29,6 +29,8 @@ from flask import Flask, jsonify, render_template, request, send_file, send_from
 from functions.advisory_checks import run_advisory_checks, scan_folder_metadata, extract_gps_data
 from functions.constants import (
     DEFAULT_STEP_ORDER,
+    in_reference_originals,
+    inside_reference_originals,
     PHOTO_EXTENSIONS,
     STEP_PREFLIGHT_LABELS,
     VIDEO_EXTENSIONS,
@@ -468,7 +470,7 @@ def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_lis
     The outcome is "done", "failed" (a step exited non-zero, other than the
     partial-failure code 3) or "cancelled".
     """
-    env = recorder.env if recorder is not None else None
+    env = dict(recorder.env if recorder is not None else {}, **_originals_env(job_id))
     for i, step in enumerate(steps):
         if _cancel_requested(job_id):
             return "cancelled", None
@@ -801,6 +803,31 @@ def _finish_project_run(project_run, status, failed_folders):
 
 def _script(name):
     return os.path.join(SCRIPTS_DIR, name)
+
+
+def _originals_error(data, photo_dir):
+    """Why a run may not touch these photos: whole folders or files in a shoot's
+    reference originals, unless the page showed them (``include_originals``)
+    or the open folder is itself inside the originals. None when it's fine."""
+    if data.get("include_originals") is True or not photo_dir or inside_reference_originals(photo_dir):
+        return None
+    targets = [f for f in data.get("project_folders") or [] if isinstance(f, str)]
+    files = data.get("files")
+    if isinstance(files, dict):
+        for paths in files.values():
+            if isinstance(paths, list):
+                targets += [p for p in paths if isinstance(p, str)]
+    root = os.path.realpath(photo_dir)
+    for target in targets:
+        real = os.path.realpath(_normalize_browser_path(target))
+        if in_reference_originals(real, root):
+            return "%s is in a shoot's reference originals; show originals to include it" % os.path.relpath(real, root)
+    return None
+
+
+def _originals_env(job_id):
+    """The scripts' own recursion leaves reference originals out unless the run included them."""
+    return {"PHOTOSHELL_SKIP_ORIGINALS": "0" if job_manager.hook(job_id, "include_originals") else "1"}
 
 
 def _edit_request_error(data):
@@ -3757,6 +3784,9 @@ def api_run():
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
+    problem = _originals_error(data, photo_dir)
+    if problem:
+        return jsonify({"error": problem}), 400
     # A writing step that can't take a file list changes every photo in the
     # folder: with selected photos, the user confirms that first.
     whole = [s["label"] for s in steps if s.get("writes") and not s.get("takes_files")]
@@ -3807,7 +3837,8 @@ def api_run():
             job_id = job_manager.create(
                 "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
                 lock="exclusive" if photo_dir else None,
-                current_folder=0, folders=folder_info, library=library)
+                current_folder=0, folders=folder_info, library=library,
+                include_originals=data.get("include_originals") is True)
         except FolderBusy as busy:
             return _busy_response(busy)
         project_run = None
@@ -3854,7 +3885,8 @@ def api_run():
     try:
         job_id = job_manager.create(
             "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
-            lock="exclusive" if photo_dir else None, library=library)
+            lock="exclusive" if photo_dir else None, library=library,
+            include_originals=data.get("include_originals") is True)
     except FolderBusy as busy:
         return _busy_response(busy)
     recorder = None
@@ -4098,7 +4130,7 @@ def _preview_steps(job_id, folder, steps, sections, rows):
             job_manager.update(job_id, on_plan=lambda _i, plan: plans.append(plan),
                                on_rename=lambda frm, to: renames.append((frm, to)))
             cmd = step["cmd"][:2] + ["-n"] + step["cmd"][2:]
-            rc = _run_step(job_id, i, cmd, folder)
+            rc = _run_step(job_id, i, cmd, folder, _originals_env(job_id))
             step_rows = _preview_rows(folder, step["label"], plans, renames)
             section["rows_total"] = len(step_rows)
             if rc not in (0, PARTIAL_FAILURE_EXIT):
@@ -4147,6 +4179,9 @@ def api_preview():
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
+    problem = _originals_error(data, photo_dir)
+    if problem:
+        return jsonify({"error": problem}), 400
     folders = [photo_dir]
     project_folders = data.get("project_folders")
     if project_folders and isinstance(project_folders, list):
@@ -4168,7 +4203,8 @@ def api_preview():
         return jsonify({"error": "No photos are ticked"}), 400
     try:
         job_id = job_manager.create("preview", [s["label"] for s in steps], folder=photo_dir,
-                                    lock="exclusive", log="Preview (dry run): nothing is changed\n")
+                                    lock="exclusive", log="Preview (dry run): nothing is changed\n",
+                                    include_originals=data.get("include_originals") is True)
     except FolderBusy as busy:
         return _busy_response(busy)
     job_manager.start_thread(job_id, _run_preview, job_id, data, folders, files_by_folder,
