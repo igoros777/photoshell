@@ -17,7 +17,7 @@ from pathlib import Path
 
 import picks as picks_store
 from exiftool_service import ExifToolError, get_service
-from functions.constants import PHOTO_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, skip_folder
+from functions.constants import PHOTO_EXTENSIONS, RAW_EXTENSIONS, VIDEO_EXTENSIONS, is_reference_originals, skip_folder
 
 _BATCH = 400
 _DATE = re.compile(r"^(\d{4}):(\d{2}):(\d{2})")
@@ -47,8 +47,12 @@ def _scan(folder, exts):
     return files, dirs
 
 
-def _walk(root, recursive, exts):
-    """Yield (folder, relative, files) depth-first, top level first."""
+def _walk(root, recursive, exts, include_originals=False, hidden=None):
+    """Yield (folder, relative, files) depth-first, top level first.
+
+    A shoot's reference originals below ``root`` are left out unless
+    ``include_originals``; ``hidden``, if given, collects the folders left out
+    that way."""
     stack = [(root, "")]
     while stack:
         folder, rel = stack.pop()
@@ -57,15 +61,18 @@ def _walk(root, recursive, exts):
         if recursive:
             names = set(dirs)
             for d in reversed(dirs):
-                if not skip_folder(d, names, folder):
-                    stack.append((os.path.join(folder, d), rel + "/" + d if rel else d))
+                if skip_folder(d, names, folder, include_originals):
+                    if hidden is not None and not include_originals and is_reference_originals(d, names):
+                        hidden.append(os.path.join(folder, d))
+                    continue
+                stack.append((os.path.join(folder, d), rel + "/" + d if rel else d))
 
 
-def list_media(root, recursive=False, media="photos"):
+def list_media(root, recursive=False, media="photos", include_originals=False):
     """Every photo (and video with ``media="all"``) at, or with ``recursive`` below, ``root``."""
     exts = PHOTO_EXTENSIONS | (VIDEO_EXTENSIONS if media == "all" else set())
     out = []
-    for folder, rel, files in _walk(root, recursive, exts):
+    for folder, rel, files in _walk(root, recursive, exts, include_originals):
         for name, ext in files:
             item = {"name": name, "path": os.path.normpath(os.path.join(folder, name)),
                     "ext": ext, "folder": rel}
@@ -75,10 +82,20 @@ def list_media(root, recursive=False, media="photos"):
     return out
 
 
-def photo_folders(root):
+def photo_folders(root, include_originals=False):
     """Every folder at or below ``root`` that directly holds photos."""
     return [{"path": os.path.normpath(folder), "relative": rel, "photos": len(files)}
-            for folder, rel, files in _walk(root, True, PHOTO_EXTENSIONS) if files]
+            for folder, rel, files in _walk(root, True, PHOTO_EXTENSIONS, include_originals) if files]
+
+
+def originals_count(root):
+    """How many photos the reference originals below ``root`` hold (what
+    "Show originals" would add)."""
+    hidden = []
+    for _walked in _walk(root, True, PHOTO_EXTENSIONS, hidden=hidden):
+        pass
+    return sum(len(files) for folder in hidden
+               for _f, _r, files in _walk(folder, True, PHOTO_EXTENSIONS, include_originals=True))
 
 
 class ListingCache:

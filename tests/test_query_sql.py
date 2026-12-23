@@ -47,8 +47,8 @@ def _row(path, **cols):
 
 def test_scope_and_default_media_type():
     sql, params, notes = _where()
-    assert sql == "substr(file_path, 1, ?) = ? AND ps_visible(file_path, ?) AND ps_kind(file_name) = ?"
-    assert params == [5, "/lib/", "/lib", "photo"]
+    assert sql == "substr(file_path, 1, ?) = ? AND ps_visible(file_path, ?, ?) AND ps_kind(file_name) = ?"
+    assert params == [5, "/lib/", "/lib", 0, "photo"]
     assert notes == []
 
 

@@ -228,7 +228,7 @@ def _filter_sql(f):
     return "instr(%s, ?) > 0" % _concat(cols), [fold(f["value"])]
 
 
-def compile_query(q, in_root, scope_dir, this_level=False, tag_columns=None):
+def compile_query(q, in_root, scope_dir, this_level=False, tag_columns=None, include_originals=False):
     """(where, params, notes) for a normalized query.
 
     ``scope_dir``: only rows at (``this_level``) or below this folder.
@@ -244,8 +244,8 @@ def compile_query(q, in_root, scope_dir, this_level=False, tag_columns=None):
         prefix = scope_dir.rstrip("/") + "/"
         where.append("substr(file_path, 1, ?) = ?")
         params += [len(prefix), prefix]
-    where.append("ps_visible(file_path, ?)")
-    params.append(scope_dir)
+    where.append("ps_visible(file_path, ?, ?)")
+    params += [scope_dir, 1 if include_originals else 0]
     where.append("ps_kind(file_name) = ?")
     params.append(q["type"] or "photo")
 
@@ -343,7 +343,7 @@ def register_functions(conn):
     """Install the SQL functions the queries use on ``conn``."""
     seen = {}
 
-    def visible(path, root):
+    def visible(path, root, include_originals=0):
         rel = os.path.relpath(os.path.dirname(path), root)
         if rel == ".":
             return True
@@ -351,10 +351,9 @@ def register_functions(conn):
             return False
         parent = root
         for part in rel.split(os.sep):
-            key = (parent, part)
+            key = (parent, part, bool(include_originals))
             if key not in seen:
-                siblings = {"analyzed"} if part == "selected" and os.path.isdir(os.path.join(parent, "analyzed")) else set()
-                seen[key] = not skip_folder(part, siblings, parent)
+                seen[key] = not skip_folder(part, _siblings(parent, part), parent, bool(include_originals))
             if not seen[key]:
                 return False
             parent = os.path.join(parent, part)
@@ -367,7 +366,7 @@ def register_functions(conn):
     conn.create_function("ps_dirname", 1, lambda p: os.path.dirname(p or ""), deterministic=True)
     conn.create_function("ps_reldir", 2, _reldir, deterministic=True)
     conn.create_function("ps_kind", 1, _kind, deterministic=True)
-    conn.create_function("ps_visible", 2, visible)
+    conn.create_function("ps_visible", 3, visible)
 
 
 def create_table(conn, extra_columns=()):
@@ -378,7 +377,16 @@ def create_table(conn, extra_columns=()):
     conn.execute("CREATE TABLE picks (file_path TEXT PRIMARY KEY, pick INTEGER NOT NULL, updated_at TEXT)")
 
 
-def folder_names(dirs, root, prefix, limit=50):
+def _siblings(parent, part):
+    """The sibling names skip_folder's rules look at, as far as they matter for ``part``."""
+    if part == "selected" and os.path.isdir(os.path.join(parent, "analyzed")):
+        return {"analyzed"}
+    if part == "originals" and os.path.isdir(os.path.join(parent, "processed")):
+        return {"processed"}
+    return set()
+
+
+def folder_names(dirs, root, prefix, limit=50, include_originals=False):
     """Distinct folder names below ``root`` (from ``dirs``) containing ``prefix``, case-insensitively."""
     want = fold(prefix)
     names = set()
@@ -387,7 +395,8 @@ def folder_names(dirs, root, prefix, limit=50):
         if rel == "." or rel.startswith(".."):
             continue
         parts = rel.split(os.sep)
-        if any(skip_folder(p, set(), os.path.join(root, *parts[:i])) and p != "selected"
+        if any(skip_folder(p, _siblings(os.path.join(root, *parts[:i]), p) - {"analyzed"},
+                           os.path.join(root, *parts[:i]), include_originals) and p != "selected"
                for i, p in enumerate(parts)):
             continue
         names.update(p for p in parts if want in fold(p))

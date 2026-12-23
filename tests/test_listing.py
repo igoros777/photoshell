@@ -28,10 +28,13 @@ def test_photos_recursive_lists_subfolders_with_folder_label(client, tmp_path):
     _touch(shoot / "originals" / "raw" / "a.jpg")
     _touch(shoot / "processed" / "exports" / "b.jpg")
     _touch(shoot / "top.jpg")
-    data = _get(client, "/api/photos", path=str(shoot), recursive=1)
+    data = _get(client, "/api/photos", path=str(shoot), recursive=1, originals=1)
     assert [(f["folder"], f["name"]) for f in data["files"]] == [
         ("", "top.jpg"), ("originals/raw", "a.jpg"), ("processed/exports", "b.jpg")]
     assert data["files"][1]["path"] == str(shoot / "originals" / "raw" / "a.jpg")
+    # a shoot's reference originals (beside processed/) are left out unless shown (2.2)
+    data = _get(client, "/api/photos", path=str(shoot), recursive=1)
+    assert [(f["folder"], f["name"]) for f in data["files"]] == [("", "top.jpg"), ("processed/exports", "b.jpg")]
     # without recursive=1 only the top level, as before
     flat = _get(client, "/api/photos", path=str(shoot))
     assert [f["name"] for f in flat["files"]] == ["top.jpg"]

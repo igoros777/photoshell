@@ -47,7 +47,15 @@ def blur_output(path, name):
     return _blur_output_cached(path, name, mtime)
 
 
-def skip_folder(name, siblings, parent=None):
+def is_reference_originals(name, siblings):
+    """A shoot's reference originals: a folder named ``originals`` beside a
+    folder named ``processed`` (Create Project Folders' layout). The camera
+    files there are what Sync reads EXIF and names from; PhotoShell leaves
+    them out of listings and whole-folder runs unless the user shows them."""
+    return name == "originals" and "processed" in siblings
+
+
+def skip_folder(name, siblings, parent=None, include_originals=False):
     """True for a subfolder that never holds the user's photos: hidden
     folders (.photoshell and the like) and Blur's output (analyzed/ and
     scenes/ inside a folder, selected/ next to an analyzed/).
@@ -56,6 +64,8 @@ def skip_folder(name, siblings, parent=None):
     count as Blur's only when they look like it, so a user's own folder of
     that name is listed; without it the names alone decide."""
     if name.startswith("."):
+        return True
+    if not include_originals and is_reference_originals(name, siblings):
         return True
     if name in ("analyzed", "scenes"):
         return parent is None or blur_output(os.path.join(parent, name), name)

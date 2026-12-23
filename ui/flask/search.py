@@ -107,9 +107,10 @@ def _utf8(path):
         return False
 
 
-def _exif_table(folder, this_level, q, library=None):
+def _exif_table(folder, this_level, q, library=None, include_originals=False):
     """In-memory ``photos`` table for the files in ``folder``; (conn, tag_columns, notes)."""
-    files = [i["path"] for i in listing.list_media(folder, not this_level, media="all")]
+    files = [i["path"] for i in listing.list_media(folder, not this_level, media="all",
+                                                   include_originals=include_originals)]
     notes = []
     usable = [p for p in files if "\n" not in p and "\r" not in p and _utf8(p)]
     if len(usable) < len(files):
@@ -170,7 +171,8 @@ def _item(row, root, picked=None):
     }
 
 
-def run(q, scope, folder=None, library=None, this_level=False, page=1, per_page=120, paths_only=False):
+def run(q, scope, folder=None, library=None, this_level=False, page=1, per_page=120, paths_only=False,
+        include_originals=False):
     """Search; returns the response body (see POST /api/query)."""
     notes = []
     conn = None
@@ -189,13 +191,13 @@ def run(q, scope, folder=None, library=None, this_level=False, page=1, per_page=
         if conn is not None:
             engine, scope_dir, in_root, tag_columns = "catalog", folder, library, Q.TAG_COLUMNS
         else:
-            conn, tag_columns, notes = _exif_table(folder, this_level, q, library)
+            conn, tag_columns, notes = _exif_table(folder, this_level, q, library, include_originals)
             engine, scope_dir = "exiftool", folder
             in_root = library if library and listing_inside(folder, library) else folder
     try:
         where, params, more = Q.compile_query(q, in_root=in_root, scope_dir=scope_dir,
                                               this_level=this_level and scope != "library",
-                                              tag_columns=tag_columns)
+                                              tag_columns=tag_columns, include_originals=include_originals)
         notes += more
         total = conn.execute("SELECT count(*) FROM photos WHERE %s" % where, params).fetchone()[0]
         base = {"total": total, "engine": engine, "notes": notes}
@@ -224,7 +226,7 @@ def listing_inside(path, folder):
     return real == root or real.startswith(root + os.sep)
 
 
-def folder_suggestions(library, prefix, limit=50):
+def folder_suggestions(library, prefix, limit=50, include_originals=False):
     """Folder names below the library containing ``prefix`` (from the catalog, else the disk)."""
     conn = _catalog(library)
     if conn is not None:
@@ -237,22 +239,23 @@ def folder_suggestions(library, prefix, limit=50):
         finally:
             conn.close()
         if dirs is not None:
-            return Q.folder_names(dirs, library, prefix, limit), "catalog"
+            return Q.folder_names(dirs, library, prefix, limit, include_originals), "catalog"
     dirs = []
     for root, subdirs, _files in os.walk(library):
         names = set(subdirs)
-        subdirs[:] = [d for d in subdirs if not skip_folder(d, names, root)]
+        subdirs[:] = [d for d in subdirs if not skip_folder(d, names, root, include_originals)]
         dirs.append(root)
         if len(dirs) >= 5000:
             break
-    return Q.folder_names(dirs, library, prefix, limit), "scan"
+    return Q.folder_names(dirs, library, prefix, limit, include_originals), "scan"
 
 
 AI_TEXT_COLUMNS = ["image_description", "user_comment", "caption", "headline", "keywords",
                    "city", "state", "country"]
 
 
-def ai_search(keywords, scope, folder=None, library=None, in_terms=(), this_level=False, limit=200):
+def ai_search(keywords, scope, folder=None, library=None, in_terms=(), this_level=False, limit=200,
+              include_originals=False):
     """Catalog photos ranked by how many of ``keywords`` their text mentions,
     within the scope and folder limits (the same clauses as ``run``)."""
     empty = {"items": [], "total": 0, "keywords": keywords, "engine": "none",
@@ -267,7 +270,7 @@ def ai_search(keywords, scope, folder=None, library=None, in_terms=(), this_leve
         return empty
     q = Q.normalize({"in": list(in_terms)})
     where, params, notes = Q.compile_query(q, in_root=in_root, scope_dir=scope_dir,
-                                           this_level=this_level and scope != "library")
+                                           this_level=this_level and scope != "library", include_originals=include_originals)
     text = Q._concat(AI_TEXT_COLUMNS)
     score = " + ".join("(instr(%s, ?) > 0)" % text for _k in keywords) or "0"
     score_params = [Q.fold(k) for k in keywords]

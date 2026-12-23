@@ -2045,9 +2045,11 @@ def api_photos():
     recursive = _flag("recursive")
     media = "all" if request.args.get("media") == "all" else "photos"
 
-    key = (os.path.normpath(target), recursive, media)
+    include = _flag("originals")
+    key = (os.path.normpath(target), recursive, media, include)
     all_photos, error = _fs_op_with_timeout(
-        lambda: _listing_cache.get(key, page, lambda: listing.list_media(target, recursive, media)),
+        lambda: _listing_cache.get(key, page, lambda: listing.list_media(target, recursive, media,
+                                                                          include_originals=include)),
         timeout=LISTING_TIMEOUT_SECONDS if recursive else FS_TIMEOUT_SECONDS)
     if error:
         return _filesystem_error_response(error)
@@ -2083,12 +2085,15 @@ def api_folder_summary():
     if request.args.get("scope") == "library" and not (library and os.path.isfile(listing.catalog_path(library))):
         # reading a whole library file by file is too slow: ask for the catalog instead
         return jsonify({"needs_catalog": True, "path": target})
-    items, error = _fs_op_with_timeout(lambda: listing.list_media(target, recursive),
+    include = _flag("originals")
+    items, error = _fs_op_with_timeout(lambda: listing.list_media(target, recursive, include_originals=include),
                                        timeout=LISTING_TIMEOUT_SECONDS)
     if error:
         return _filesystem_error_response(error)
     try:
         summary = listing.summarize(items, library, os.path.normpath(target))
+        # what "Show originals" would add (a shoot's reference originals below)
+        summary["originals"] = 0 if include or not recursive else listing.originals_count(target)
     except ExifToolError as exc:
         return jsonify({"error": "Could not read the photos: %s" % exc}), 500
     summary["path"] = target
@@ -2101,7 +2106,8 @@ def api_photo_folders():
     target, failure = _listing_target()
     if failure:
         return failure
-    folders, error = _fs_op_with_timeout(lambda: listing.photo_folders(target),
+    include = _flag("originals")
+    folders, error = _fs_op_with_timeout(lambda: listing.photo_folders(target, include),
                                          timeout=LISTING_TIMEOUT_SECONDS)
     if error:
         return _filesystem_error_response(error)
@@ -3165,7 +3171,7 @@ def api_ai_search():
                 query, len(keywords), keywords[:20])
 
     return jsonify(search.ai_search(keywords, scope, folder=folder, library=library, in_terms=in_terms,
-                                    this_level=bool(body.get("this_level"))))
+                                    this_level=bool(body.get("this_level")), include_originals=body.get("include_originals") is True))
 
 
 @app.route("/api/stock_compliance_results")
@@ -4338,7 +4344,8 @@ def api_query():
         return jsonify({"error": "Choose a folder first"}), 400
     try:
         result = search.run(q, scope, folder=folder, library=library, this_level=bool(body.get("this_level")),
-                            page=page, per_page=per_page, paths_only=bool(body.get("paths_only")))
+                            page=page, per_page=per_page, paths_only=bool(body.get("paths_only")),
+                            include_originals=body.get("include_originals") is True)
     except ExifToolError as exc:
         return jsonify({"error": "Could not read the photos: %s" % exc}), 500
     return jsonify(result)
@@ -4350,7 +4357,8 @@ def api_query_folders():
     library, error = _folder_param(request.args.get("library"), "library")
     if error or not library:
         return jsonify({"error": error or "library is required"}), 400
-    names, source = search.folder_suggestions(library, request.args.get("prefix", ""))
+    names, source = search.folder_suggestions(library, request.args.get("prefix", ""),
+                                              include_originals=_flag("originals"))
     return jsonify({"folders": names, "source": source})
 
 
