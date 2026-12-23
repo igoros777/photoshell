@@ -61,15 +61,24 @@ function runRequest({ form, folder, library, scope, selected, photoFolders, recu
   return { ...body, photo_dir: folder };
 }
 
-// The /api/run body for an edit (headline, caption, keywords, stars) of
+// The /api/run body for an edit (headline, caption, keywords, stars, GPS) of
 // ``paths``: a run on ``root`` (the open folder, or the library in Library
 // scope) with the hidden Edit metadata step. Every path must sit under root.
-export function buildEditRequest({ root, library, paths, fields, includeOriginals = false }) {
+// ``values`` ([{path, fields}]) gives each photo its own fields instead;
+// ``withCopies`` has each full export's copies written the same way (the
+// server may then root the run at the shoot).
+export function buildEditRequest({ root, library, paths = [], fields, values = null, withCopies = false,
+                                   includeOriginals = false }) {
   if (!root) throw new Error("Open a folder first");
   const base = root.replace(/\/+$/, "") + "/";
-  const outside = paths.find((p) => !p.startsWith(base));
+  const named = values ? values.map((v) => v.path) : paths;
+  const outside = named.find((p) => !p.startsWith(base));
   if (outside) throw new Error(`${outside} isn't in ${root}`);
-  const body = { enable_edit_metadata: true, edit_fields: fields, photo_dir: root, files: { [root]: paths.slice() } };
+  const body = values
+    ? { enable_edit_metadata: true, photo_dir: root,
+        edit_values: values.map((v) => ({ file: v.path, fields: v.fields })) }
+    : { enable_edit_metadata: true, edit_fields: fields, photo_dir: root, files: { [root]: paths.slice() } };
+  if (withCopies) body.with_copies = true;
   if (library) body.library = library;
   if (includeOriginals) body.include_originals = true;
   return body;

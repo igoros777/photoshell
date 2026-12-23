@@ -863,6 +863,46 @@ def _edit_request_error(data):
     return _edit_fields_error(data.get("edit_fields"))
 
 
+def _add_copies(data):
+    """An edit's full exports take their copies along (``with_copies``): each
+    copy gets its full export's fields, in the same run. A copy outside the
+    run's folder roots the run at the shoot. Returns the run's folder."""
+    import copies
+    photo_dir = data["photo_dir"]
+    root = os.path.realpath(photo_dir)
+    values = data.get("edit_values")
+    if values is not None:
+        entries = [(e["file"], e["fields"]) for e in values]
+    else:
+        fields = data.get("edit_fields")
+        entries = [(p, fields) for paths in (data.get("files") or {}).values() if isinstance(paths, list)
+                   for p in paths if isinstance(p, str)]
+    given = {run_recorder.canonical(_normalize_browser_path(p)) for p, _ in entries}
+    found = copies.with_copies([_normalize_browser_path(p) for p, _ in entries])
+    added = []
+    for (path, fields), copy_list in zip(entries, found.values()):
+        for copy in copy_list:
+            canonical = run_recorder.canonical(copy)
+            if canonical not in given:          # a copy named on its own keeps its own values
+                given.add(canonical)
+                added.append((copy, fields))
+    if not added:
+        return photo_dir
+    everything = entries + added
+    if any(not run_recorder.canonical(p).startswith(root + os.sep) for p, _ in added):
+        shoot = copies.shoot_root(_normalize_browser_path(entries[0][0]))
+        if shoot and all(run_recorder.canonical(_normalize_browser_path(p)).startswith(os.path.realpath(shoot) + os.sep)
+                         for p, _ in everything):
+            photo_dir = shoot
+        else:
+            everything = entries + [(p, f) for p, f in added if run_recorder.canonical(p).startswith(root + os.sep)]
+    data["photo_dir"] = photo_dir
+    if values is not None:
+        data["edit_values"] = [{"file": p, "fields": f} for p, f in everything]
+    data["files"] = {photo_dir: [p for p, _ in everything]}
+    return photo_dir
+
+
 def _edit_fields_error(fields):
     """Why one photo's (or every photo's) edit fields are invalid, or None."""
     if not isinstance(fields, dict) or not fields:
@@ -3854,6 +3894,8 @@ def api_run():
         problem = _edit_request_error(data)
         if problem:
             return jsonify({"error": problem}), 400
+        if data.get("with_copies") is True:
+            photo_dir = _add_copies(data)
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
@@ -3977,6 +4019,10 @@ def api_run():
                     job_manager.finish(job_id, "failed")
                     return _needs_confirm_response([photo_dir])
             if run is not None:
+                if kind == "edit" and ticked:
+                    # which folders its photos are in: a shoot-level edit (copies) is listed there too
+                    run["file_dirs"] = sorted({os.path.dirname(f) for f in ticked})
+                    runs.save_run(run)
                 runs.prune_runs(photo_dir)
                 job_manager.update(job_id, log_sink=_run_log_sink(run))
                 job_manager.append(job_id, "Run %s\n" % run["id"])
@@ -3998,7 +4044,8 @@ def api_run():
     pipeline_cwd = photo_dir if photo_dir else os.path.expanduser("~")
     job_manager.start_thread(job_id, _run_pipeline, job_id, steps, pipeline_cwd, recorder, file_list)
 
-    return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps], "run_id": run["id"] if run else None})
+    return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps], "run_id": run["id"] if run else None,
+                    "photo_dir": photo_dir})
 
 
 @app.route("/api/status/<job_id>")
@@ -4732,11 +4779,24 @@ def api_runs():
         return jsonify({"error": str(exc)}), 400
     subfolders = [] if _count_photos_in_directory(folder) else _project_subfolders(folder)
     listed = runs.list_runs(folder, subfolders, is_live=lambda rid: _live_job_for_run(rid) is not None)
+    # an edit of a full export and its copies is recorded at the shoot: list it inside the shoot too
+    import copies
+    shoot = copies.shoot_root(folder)
+    if shoot and os.path.realpath(shoot) != os.path.realpath(folder):
+        listed += [r for r in runs.list_runs(shoot, is_live=lambda rid: _live_job_for_run(rid) is not None)
+                   if r.get("kind") == "edit" and _edit_touches(r, folder)]
+        listed.sort(key=lambda r: (r.get("created_at") or 0, r["id"]), reverse=True)
     for run in listed:
         if run.get("status") == "interrupted" and os.path.exists(
                 os.path.join(runs.run_dir(run), "before.json.gz")):
             _recover_in_background(run)
     return jsonify({"runs": [_public_run(r) for r in listed]})
+
+
+def _edit_touches(run, folder):
+    """Whether an edit run changed photos in ``folder`` or below (its ``file_dirs``)."""
+    real = os.path.realpath(folder)
+    return any(d == real or d.startswith(real + os.sep) for d in run.get("file_dirs") or ())
 
 
 def _load_run_or_404(run_id):

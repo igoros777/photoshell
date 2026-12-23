@@ -263,3 +263,30 @@ test("createEditHistory: collapsed presses (one run) undo once; a press that sav
   assert.deepEqual([x.path, x.runs[0].runId, y.path, y.runs[0].runId], ["b", "r2", "a", "r1"]);
   assert.equal(await h.takeLast(), null);
 });
+
+test("createSender: a run rooted elsewhere (a shoot, for copies) is undone there", async () => {
+  const runs = [];
+  const postRun = async (body) => { runs.push(body); return { status: 200, data: { job_id: "j1", run_id: "r1", photo_dir: "/s" } }; };
+  const send = createSender({ postRun, fetchFn: fakeServer(() => [200, { status: "done", log: "" }]).fetchFn,
+                              sleep: async () => {} });
+  const reply = await send({ kind: "values", root: "/s/full", library: "", withCopies: true,
+                             paths: ["/s/full/a.jpg"], values: [{ path: "/s/full/a.jpg", fields: { gps: [1, 2] } }] });
+  assert.deepEqual(reply, { ok: true, runId: "r1", dir: "/s" });
+  assert.deepEqual(runs[0].edit_values, [{ file: "/s/full/a.jpg", fields: { gps: [1, 2] } }]);
+  assert.equal(runs[0].with_copies, true);
+});
+
+test("createEditQueue: a values edit waiting behind a rename follows it", async () => {
+  const { createEditQueue } = await import("../../ui/flask/static/js/modules/editqueue.js");
+  const sent = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const q = createEditQueue({ send: async (e) => { sent.push(e); if (sent.length === 1) await gate; return { ok: true }; } });
+  q.push({ kind: "rating", paths: ["/s/x.jpg"], fields: { rating: 1 } });
+  const later = q.push({ kind: "values", paths: ["/s/a.jpg"], values: [{ path: "/s/a.jpg", fields: { caption: "A" } }] });
+  q.remap([["/s/a.jpg", "/s/b.jpg"]]);
+  release();
+  await later;
+  assert.deepEqual(sent[1].paths, ["/s/b.jpg"]);
+  assert.deepEqual(sent[1].values, [{ path: "/s/b.jpg", fields: { caption: "A" } }]);
+});

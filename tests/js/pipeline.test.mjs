@@ -214,3 +214,16 @@ test("buildEditRequest: an edit made while originals are shown says so", async (
                                    includeOriginals: true });
   assert.equal(shown.include_originals, true);
 });
+
+test("buildEditRequest: per-photo values and copies", async () => {
+  const { buildEditRequest } = await import("../../ui/flask/static/js/modules/pipeline.js");
+  assert.deepEqual(buildEditRequest({ root: "/s/full", library: "", withCopies: true,
+                                      values: [{ path: "/s/full/a.jpg", fields: { caption: "A" } },
+                                               { path: "/s/full/b.jpg", fields: { gps: [1, 2] } }] }),
+                   { enable_edit_metadata: true, photo_dir: "/s/full", with_copies: true,
+                     edit_values: [{ file: "/s/full/a.jpg", fields: { caption: "A" } },
+                                   { file: "/s/full/b.jpg", fields: { gps: [1, 2] } }] });
+  assert.throws(() => buildEditRequest({ root: "/s/full", values: [{ path: "/t/a.jpg", fields: { caption: "A" } }] }),
+                /isn't in/);
+  assert.equal(buildEditRequest({ root: "/s", paths: ["/s/a.jpg"], fields: { rating: 1 } }).with_copies, undefined);
+});

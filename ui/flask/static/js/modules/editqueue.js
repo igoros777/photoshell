@@ -5,8 +5,9 @@
 // last one. Each edit carries its own photos, so a retry never lands on
 // another photo.
 //
-// An edit: {kind: "fields"|"rating"|"pick"|"undo", paths, fields, pick,
-// root, library, runId, dir}. ``send`` resolves {ok, runId, dir, warning},
+// An edit: {kind: "fields"|"rating"|"pick"|"undo"|"values", paths, fields,
+// values ([{path, fields}]: each photo its own), withCopies, pick, root,
+// library, runId, dir}. ``send`` resolves {ok, runId, dir, warning},
 // {busy: true} or {error}.
 //
 // createEditQueue() and editsForKey() are pure and unit-tested;
@@ -75,7 +76,14 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
   // A run renamed photos: edits not yet saved follow them to their new names
   function remap(pairs) {
     if (!pairs || !pairs.length) return;
-    for (const entry of queue) entry.edit = { ...entry.edit, paths: mapThroughRenames(entry.edit.paths, pairs) };
+    for (const entry of queue) {
+      const edit = { ...entry.edit, paths: mapThroughRenames(entry.edit.paths, pairs) };
+      if (edit.values) {
+        const moved = mapThroughRenames(edit.values.map((v) => v.path), pairs);
+        edit.values = edit.values.map((v, i) => ({ ...v, path: moved[i] }));
+      }
+      entry.edit = edit;
+    }
   }
 
   return { push, pending: () => queue.length, remap };
@@ -143,18 +151,21 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
       return job.status === "done" ? { ok: true, runId: data.run_id, dir: edit.dir } : { error: "The undo failed (see the Log)" };
     }
     const body = buildEditRequest({ root: edit.root, library: edit.library, paths: edit.paths, fields: edit.fields,
+                                    values: edit.values || null, withCopies: !!edit.withCopies,
                                     includeOriginals: !!edit.includeOriginals });
     const { status, data } = await postRun(body);
     if (status >= 400) return refused(status, data, "save");
     const job = await finished(data.job_id);
     if (job.status !== "done") return { error: "The edit failed (see the Log)" };
     const log = Array.isArray(job.log) ? job.log.join("\n") : String(job.log || "");
-    const done = { ok: true, runId: data.run_id, dir: body.photo_dir };
+    // the run's folder: the server roots an edit with copies at the shoot
+    const dir = data.photo_dir || body.photo_dir;
+    const done = { ok: true, runId: data.run_id, dir };
     if (!job.warnings) return done;
     // the script failed some photos (exit 3): the run record says how many it changed
     let changed = null;
     if (data.run_id) {
-      const res = await fetchFn("/api/runs/" + encodeURIComponent(data.run_id) + "?dir=" + encodeURIComponent(body.photo_dir));
+      const res = await fetchFn("/api/runs/" + encodeURIComponent(data.run_id) + "?dir=" + encodeURIComponent(dir));
       const run = await readJson(res);
       if (res.ok && run.counts) changed = run.counts.changed || 0;
     }
