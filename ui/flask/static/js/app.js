@@ -54,13 +54,6 @@ document.addEventListener("DOMContentLoaded", function() {
     var logLineCount = 0;
     var logAutoScroll = true;
 
-    // Map view state
-    var mapInstance = null;
-    var mapMarkers = null;
-    var mapInitialized = false;
-    var currentMapPath = "";
-    var cameraColorMap = {};
-    var cameraColorIndex = 0;
 
     // Content view state
     var activeContentView = "thumbs";
@@ -978,7 +971,6 @@ document.addEventListener("DOMContentLoaded", function() {
                     // Only reload data if the resolved path actually changed
                     if (isNewPath) {
                         showPhotoGrid(resolvedPath);
-                        resetMapState();
                         checkBlurResultsAvailable(resolvedPath);
                         refreshRuns();
                     }
@@ -2283,13 +2275,8 @@ document.addEventListener("DOMContentLoaded", function() {
         document.getElementById("map-view").style.display = (view === "map") ? "block" : "none";
         document.getElementById("blur-view").style.display = (view === "blur") ? "block" : "none";
 
-        if (view === "map" && !mapInitialized && currentThumbPath) {
-            initMap();
-            loadMapData(currentThumbPath);
-        }
-        if (view === "map" && mapInstance) {
-            mapInstance.invalidateSize();
-        }
+        // the map (modules/map.js) loads what the grid shows when it's opened
+        psEmit("ps:view", {view: view});
         if (view === "blur" && currentThumbPath) {
             loadBlurResults(currentThumbPath);
         }
@@ -2313,110 +2300,6 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     initContentViewTabs();
-
-    // ---- GPS Map View ----
-
-    var CAMERA_COLORS = [
-        "#d4845e", "#e09570", "#c9a227", "#6b9b6b", "#7ba3c9",
-        "#b07bc9", "#c97b8e", "#8bc97b", "#c9b07b", "#7bc9c2"
-    ];
-
-    function getCameraColor(camera) {
-        if (!camera) camera = "Unknown";
-        if (!cameraColorMap[camera]) {
-            cameraColorMap[camera] = CAMERA_COLORS[cameraColorIndex % CAMERA_COLORS.length];
-            cameraColorIndex++;
-        }
-        return cameraColorMap[camera];
-    }
-
-    function createColoredIcon(color) {
-        return L.divIcon({
-            className: "ps-map-marker",
-            html: '<div style="background:' + color + ';width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,0.4)"></div>',
-            iconSize: [12, 12],
-            iconAnchor: [6, 6]
-        });
-    }
-
-    function resetMapState() {
-        mapInitialized = false;
-        currentMapPath = "";
-        cameraColorMap = {};
-        cameraColorIndex = 0;
-        if (mapMarkers) mapMarkers.clearLayers();
-        if (mapInstance) { mapInstance.remove(); mapInstance = null; mapMarkers = null; }
-    }
-
-    function initMap() {
-        var container = document.getElementById("map-container");
-        container.classList.toggle("ps-darken-tiles", !!window.PS_CONFIG.darkenTiles);
-        mapInstance = L.map(container).setView([20, 0], 2);
-        // Tile source comes from the server (PHOTOSHELL_TILE_URL); CARTO's
-        // free dark tiles now require an API key.
-        L.tileLayer(window.PS_CONFIG.tileUrl, {
-            attribution: window.PS_CONFIG.tileAttribution,
-            maxZoom: 19
-        }).addTo(mapInstance);
-        mapMarkers = L.markerClusterGroup();
-        mapInstance.addLayer(mapMarkers);
-        mapInitialized = true;
-    }
-
-    function loadMapData(resolvedPath) {
-        if (currentMapPath === resolvedPath && mapMarkers && mapMarkers.getLayers().length > 0) return;
-        currentMapPath = resolvedPath;
-
-        var banner = document.getElementById("map-coverage-banner");
-        banner.textContent = "Loading GPS data\u2026";
-
-        fetch("/api/gps_data?path=" + encodeURIComponent(resolvedPath))
-            .then(function(res) { return res.json(); })
-            .then(function(data) {
-                if (data.error) {
-                    banner.textContent = data.error;
-                    return;
-                }
-                banner.textContent = data.gps_photos + " of " + data.total_photos + " photos have GPS coordinates";
-
-                var badge = document.getElementById("map-count-badge");
-                badge.textContent = data.gps_photos;
-                badge.style.display = data.gps_photos > 0 ? "inline" : "none";
-
-                renderMapMarkers(data.markers);
-            })
-            .catch(function() {
-                banner.textContent = "Failed to load GPS data";
-            });
-    }
-
-    function renderMapMarkers(markers) {
-        mapMarkers.clearLayers();
-        if (markers.length === 0) return;
-
-        var bounds = [];
-        markers.forEach(function(m) {
-            var color = getCameraColor(m.camera);
-            var icon = createColoredIcon(color);
-            var marker = L.marker([m.lat, m.lng], { icon: icon });
-
-            var tooltipHtml = '<div class="ps-map-tooltip">'
-                + '<img src="/api/thumbnail?path=' + encodeURIComponent(m.path) + '&size=120" '
-                + 'style="width:120px;border-radius:3px;margin-bottom:4px;display:block">'
-                + '<div style="font-weight:600;font-size:11px">' + escapeHtml(m.filename) + '</div>'
-                + (m.date ? '<div style="font-size:10px;color:#888">' + escapeHtml(formatExifDate(m.date)) + '</div>' : '')
-                + (m.camera ? '<div style="font-size:10px;color:#888">' + escapeHtml(m.camera) + '</div>' : '')
-                + '</div>';
-
-            marker.bindPopup(tooltipHtml, { maxWidth: 160, className: "ps-map-popup" });
-            mapMarkers.addLayer(marker);
-            bounds.push([m.lat, m.lng]);
-        });
-
-        if (bounds.length > 0) {
-            mapInstance.fitBounds(bounds, { padding: [30, 30] });
-        }
-    }
 
     function checkBlurResultsAvailable(resolvedPath) {
         fetch("/api/blur_results?path=" + encodeURIComponent(resolvedPath))

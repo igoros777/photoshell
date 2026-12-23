@@ -327,6 +327,7 @@ export function initGrid({ store, legacy, doc = document }) {
       if ("pick" in next) item.badges.pick = next.pick;
       if ("keywords" in next && Array.isArray(next.keywords)) item.badges.keywords = next.keywords.length;
       if ("caption" in next) item.badges.caption = !!next.caption;
+      if ("gps" in next) item.badges.gps = next.gps !== null;
       const tile = $("ps-tile-" + index);
       if (!tile) continue;
       tile.querySelector(".ps-tile-badges").innerHTML = badgesHtml(item);

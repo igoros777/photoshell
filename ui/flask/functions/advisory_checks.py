@@ -580,56 +580,6 @@ def scan_folder_metadata(photo_dir, limit=_SAMPLE_LIMIT):
     }
 
 
-def extract_gps_data(photo_dir, limit=500):
-    """Extract per-file GPS coordinates and metadata for map display.
-
-    Returns a dict with total_photos, gps_photos, and a markers list.
-    Each marker has lat, lng, filename, path, camera, and date.
-    """
-    total = _count_photo_files(photo_dir)
-    if total == 0:
-        return {"total_photos": 0, "gps_photos": 0, "markers": []}
-
-    cap = total if limit <= 0 else min(limit, total)
-    files = _list_photo_files(photo_dir, limit=cap)
-    if not files:
-        return {"total_photos": total, "gps_photos": 0, "markers": []}
-
-    data = _run_exiftool_json(
-        files,
-        ["-GPSLatitude", "-GPSLongitude", "-Model", "-DateTimeOriginal",
-         "-FileName"],
-    )
-    if not data:
-        return {"total_photos": total, "gps_photos": 0, "markers": []}
-
-    markers = []
-    for rec in data:
-        lat = rec.get("GPSLatitude")
-        lng = rec.get("GPSLongitude")
-        if lat is None or lng is None:
-            continue
-        # Skip zero/zero coordinates (often invalid)
-        if lat == 0 and lng == 0:
-            continue
-        fname = rec.get("FileName", "")
-        markers.append({
-            "lat": lat,
-            "lng": lng,
-            "filename": fname,
-            "path": os.path.join(photo_dir, fname),
-            "camera": (rec.get("Model") or "").strip() or None,
-            "date": (rec.get("DateTimeOriginal") or "").strip() or None,
-        })
-
-    return {
-        "total_photos": total,
-        "gps_photos": len(markers),
-        "markers": markers,
-    }
-
-
-# RAW file extensions that vision models typically cannot process correctly.
 _RAW_EXTENSIONS = {
     ".dng", ".nef", ".cr2", ".cr3", ".arw", ".orf", ".rw2",
     ".srw", ".raf", ".pef", ".x3f", ".iiq", ".3fr", ".rwl",

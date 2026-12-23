@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 
 from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
 
-from functions.advisory_checks import run_advisory_checks, scan_folder_metadata, extract_gps_data
+from functions.advisory_checks import run_advisory_checks, scan_folder_metadata
 from functions.constants import (
     DEFAULT_STEP_ORDER,
     in_reference_originals,
@@ -2433,36 +2433,6 @@ def api_presets_delete(name):
 # ---------------------------------------------------------------------------
 
 
-@app.route("/api/gps_data")
-def api_gps_data():
-    """Return per-file GPS coordinates and metadata for map display."""
-    path = request.args.get("path", "").strip()
-    if not path:
-        return jsonify({"error": "No path specified"}), 400
-
-    try:
-        path = _sanitize_dir_path(path)
-    except ValueError:
-        return jsonify({"error": "Invalid path"}), 400
-
-    try:
-        limit = int(request.args.get("limit", 500))
-    except (ValueError, TypeError):
-        limit = 500
-
-    target, error = _resolve_directory(path)
-    if error:
-        return jsonify({"error": "Directory not accessible: %s" % path}), 400
-
-    try:
-        result = extract_gps_data(target, limit=limit)
-    except Exception as exc:
-        logger.error("GPS data extraction failed: %s", exc, exc_info=True)
-        return jsonify({"error": "An error occurred while processing your request"}), 500
-
-    return jsonify(result)
-
-
 @app.route("/api/blur_results")
 def api_blur_results():
     """Return structured blur detection results from the analyzed/scenes/selected dirs."""
@@ -4556,9 +4526,18 @@ def api_map_points():
             return jsonify({"error": "Could not read the photos: %s" % exc}), 500
         root = qlib if scope == "library" else folder
         paths = [p for p in found.get("paths") or [] if os.path.exists(p)]
+    elif source.get("kind") == "paths":
+        # a fixed list the grid shows (AI search results)
+        raw = source.get("paths")
+        if (not isinstance(raw, list) or len(raw) > search.MAX_PATHS
+                or not all(isinstance(p, str) and "\0" not in p
+                           and (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)) for p in raw)):
+            return jsonify({"error": "source.paths must be a list of full paths"}), 400
+        paths = [p for p in (os.path.normpath(_normalize_browser_path(p)) for p in raw) if os.path.isfile(p)]
+        root = os.path.commonpath([os.path.dirname(p) for p in paths]) if paths else ""
     else:
-        return jsonify({"error": "source.kind must be folder or query"}), 400
-    library = library or _library_for(root)
+        return jsonify({"error": "source.kind must be folder, query or paths"}), 400
+    library = library or (_library_for(root) if root else None)
     try:
         facts = listing.map_facts(paths, library)
     except ExifToolError as exc:

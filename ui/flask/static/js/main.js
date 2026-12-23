@@ -12,6 +12,7 @@ import { initFilterbar } from "./modules/filterbar.js";
 import { initSettings } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
 import { initBuilder, restoreOrder } from "./modules/builder.js";
+import { initMap } from "./modules/map.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
 import { busyFolder, foldEdits } from "./modules/runlist.js";
 
@@ -112,7 +113,7 @@ legacy().then((bridge) => {
   // One queue for every edit on the page (the viewer and the grid)
   const edits = createEditQueue({
     send: createSender({ postRun: bridge.postRun }),
-    onState: ({ state }) => document.dispatchEvent(new CustomEvent("ps:edit-state", { detail: { state } })),
+    onState: ({ state, edit }) => document.dispatchEvent(new CustomEvent("ps:edit-state", { detail: { state, edit } })),
   });
   const viewer = initViewer({ store, legacy: bridge, grid, edits });
   // a finished run renamed photos: edits still waiting go to the new names
@@ -137,6 +138,7 @@ legacy().then((bridge) => {
     filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
+    map: initMap({ store, legacy: bridge, grid, edits }),
     inspector: initInspector({ store, legacy: bridge, viewer }),
     drawer: initDrawer({ store, legacy: bridge }),
     header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder

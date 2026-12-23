@@ -1337,8 +1337,19 @@
 
             <!-- GPS Map View -->
             <div id="map-view" class="map-view-container" style="display:none">
-                <div class="map-coverage-banner" id="map-coverage-banner"></div>
-                <div id="map-container" style="height:500px;border-radius:var(--ps-radius-md)"></div>
+                <div class="ps-map-toolbar">
+                    <div class="map-coverage-banner" id="map-coverage-banner"></div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary ps-map-place" id="ps-map-place" disabled><i class="bi bi-geo"></i> Place selected photos…</button>
+                </div>
+                <div class="ps-map-pick-hint" id="ps-map-pick-hint" role="status" aria-live="polite" hidden></div>
+                <div class="ps-map-layout">
+                    <div id="map-container" class="ps-map-canvas" tabindex="0" aria-label="Map of the photos' positions"></div>
+                    <aside class="ps-map-tray" id="ps-map-tray" aria-labelledby="ps-map-tray-heading" hidden>
+                        <h3 class="ps-map-tray-heading" id="ps-map-tray-heading">No GPS (0)</h3>
+                        <p class="ps-map-tray-help">Drag a photo onto the map to place it. Select several (Ctrl/Cmd+click) and drag one of them to place them all.</p>
+                        <ul class="ps-map-tray-list" id="ps-map-tray-list"></ul>
+                    </aside>
+                </div>
             </div>
 
             <!-- Blur Before/After View -->

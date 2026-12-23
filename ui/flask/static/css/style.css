@@ -1964,6 +1964,65 @@ body {
     background: #0f0f0f;
 }
 
+/* the banner and "Place selected photos…" on one row; the tray beside the map */
+.ps-map-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--ps-space-sm);
+    border-bottom: 1px solid var(--ps-border);
+    padding-right: 8px;
+}
+.ps-map-toolbar .map-coverage-banner { flex: 1; border-bottom: 0; }
+.ps-map-place { font-size: 12px; white-space: nowrap; }
+.ps-map-pick-hint {
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--ps-text);
+    background: var(--ps-accent-muted);
+    border-bottom: 1px solid var(--ps-border);
+}
+.ps-map-pick-hint[hidden] { display: none; }
+.ps-map-layout { display: flex; height: 520px; }
+.ps-map-canvas { flex: 1; min-width: 0; height: 100%; }
+.ps-map-canvas:focus-visible { outline: 2px solid var(--ps-accent); outline-offset: -2px; }
+.ps-map-canvas.ps-map-drop { box-shadow: inset 0 0 0 2px var(--ps-accent); }
+/* pick mode: a crosshair at the centre (Enter places there) */
+.ps-map-canvas.ps-map-picking { cursor: crosshair; }
+.ps-map-canvas.ps-map-picking::after {
+    content: ""; position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px;
+    border: 2px solid var(--ps-accent); border-radius: 50%; pointer-events: none; z-index: 1000;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+}
+.ps-map-tray {
+    width: 200px;
+    flex: none;
+    border-left: 1px solid var(--ps-border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.ps-map-tray[hidden] { display: none; }
+.ps-map-tray-heading { font-size: 12px; font-weight: 600; margin: 0; padding: 8px 10px 2px; color: var(--ps-text); }
+.ps-map-tray-help { font-size: 11px; color: var(--ps-text-muted); margin: 0; padding: 0 10px 6px; line-height: 1.35; }
+.ps-map-tray-list { list-style: none; margin: 0; padding: 0 6px 8px; overflow-y: auto; flex: 1; }
+.ps-map-tray-item {
+    display: flex; align-items: center; gap: 8px; padding: 4px; border-radius: var(--ps-radius-sm, 4px);
+    cursor: grab; font-size: 11px; color: var(--ps-text-muted); border: 1px solid transparent;
+}
+.ps-map-tray-item:hover { background: rgba(255, 255, 255, 0.04); color: var(--ps-text); }
+.ps-map-tray-item.ps-selected { border-color: var(--ps-accent); color: var(--ps-text); background: var(--ps-accent-muted); }
+.ps-map-tray-item img { width: 48px; height: 36px; object-fit: cover; border-radius: 3px; flex: none; background: #222; }
+.ps-map-tray-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-map-tray-empty { font-size: 11px; color: var(--ps-text-muted); padding: 4px; }
+.ps-map-drag-label {
+    position: fixed; top: -100px; left: 0; padding: 4px 8px; font-size: 12px; border-radius: 4px;
+    background: var(--ps-accent); color: #fff; font-family: 'Inter', system-ui, sans-serif;
+}
+.ps-map-dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
+.ps-map-tooltip img { width: 120px; border-radius: 3px; margin-bottom: 4px; display: block; }
+.ps-map-tooltip-name { font-weight: 600; font-size: 11px; }
+.ps-map-tooltip-meta { font-size: 10px; color: #888; }
+
 /* OpenStreetMap tiles are light: invert them to fit the dark theme
    (markers and popups live in other panes and keep their colours). */
 #map-container.ps-darken-tiles .leaflet-tile-pane {

@@ -48,9 +48,9 @@ def test_asset_version_stable(client):
 def test_map_uses_configured_tiles(client):
     html = _index(client)
     assert "window.PS_CONFIG" in html and "tile.openstreetmap.org" in html
-    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
-    assert "cartocdn" not in app_js
-    assert "PS_CONFIG.tileUrl" in app_js
+    map_js = (REPO / "ui" / "flask" / "static" / "js" / "modules" / "map.js").read_text()   # the map lives here since 2.2
+    assert "cartocdn" not in map_js
+    assert "PS_CONFIG.tileUrl" in map_js
 
 
 def test_runs_panel_replaces_old_undo(client):
@@ -406,3 +406,16 @@ def test_show_originals_switch_has_an_accessible_name(client):
     assert 'id="ps-show-originals-count"' in html
     m = re.search(r'id="ps-show-originals-label"[^>]*>(.*?)</label>', html, re.S)
     assert "Show originals" in m.group(1)
+
+
+def test_map_tray_and_place_button_have_accessible_names(client):
+    html = client.get("/").get_data(as_text=True)
+    assert re.search(r'<aside[^>]*id="ps-map-tray"[^>]*aria-labelledby="ps-map-tray-heading"', html)
+    assert re.search(r'id="ps-map-tray-heading"[^>]*>No GPS', html)
+    assert re.search(r'<button[^>]*id="ps-map-place"[^>]*>[^<]*(<i[^>]*></i>\s*)?Place selected photos\u2026', html)
+
+
+def test_app_js_no_longer_reads_gps_data():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    assert "/api/gps_data" not in src and "function initMap" not in src

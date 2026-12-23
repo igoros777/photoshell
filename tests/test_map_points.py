@@ -84,3 +84,12 @@ def test_map_points_truncates(client, shoot, monkeypatch):
     monkeypatch.setattr(app_module, "MAP_POINTS_MAX", 1)
     data = _points(client, source={"kind": "folder", "path": str(shoot), "recursive": True}, include_originals=True)
     assert len(data["points"]) == 1 and data["truncated"] is True and data["total"] == 6
+
+
+def test_map_points_for_a_list_of_photos(client, shoot):
+    paths = [str(shoot / FULL / "DSC_0001.jpg"), str(shoot / FULL / "DSC_0002.jpg"), str(shoot / "gone.jpg")]
+    data = _points(client, source={"kind": "paths", "paths": paths})
+    assert [p["name"] for p in data["points"]] == ["DSC_0001.jpg"]
+    assert [p["name"] for p in data["no_gps"]] == ["DSC_0002.jpg"] and data["total"] == 2
+    _points(client, 400, source={"kind": "paths", "paths": "x"})
+    _points(client, 400, source={"kind": "paths", "paths": ["relative.jpg"]})

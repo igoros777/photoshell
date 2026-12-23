@@ -178,14 +178,9 @@ class TestBlurResults:
 
 
 class TestGpsData:
-    def test_gps_data_endpoint(self, client, photo_dir):
-        r = client.get("/api/gps_data?path=" + photo_dir)
-        # May fail if exiftool isn't installed, but endpoint should respond
-        assert r.status_code in (200, 500)
-
-    def test_no_path(self, client):
-        r = client.get("/api/gps_data")
-        assert r.status_code == 400
+    def test_old_gps_data_endpoint_is_gone(self, client, photo_dir):
+        # the map reads POST /api/map_points (what the grid shows) since 2.2
+        assert client.get("/api/gps_data?path=" + photo_dir).status_code == 404
 
 
 class TestRunEndpoint:
