@@ -832,10 +832,39 @@ def _originals_env(job_id):
 
 
 def _edit_request_error(data):
-    """Why an Edit metadata request is invalid, or None."""
+    """Why an Edit metadata request is invalid, or None.
+
+    ``edit_fields`` gives the photos in ``files`` the same values;
+    ``edit_values`` ([{file, fields}]) gives each photo its own, and the
+    run's files are then the entries' files (set here)."""
+    values = data.get("edit_values")
+    if values is not None:
+        if data.get("edit_fields") is not None:
+            return "An edit has edit_fields or edit_values, not both"
+        if not isinstance(values, list) or not values:
+            return "edit_values must list each photo with its fields"
+        seen = set()
+        for entry in values:
+            if (not isinstance(entry, dict) or not isinstance(entry.get("file"), str) or not entry["file"]
+                    or "\0" in entry["file"] or not isinstance(entry.get("fields"), dict)):
+                return "edit_values entries are {file, fields}"
+            name = os.path.basename(entry["file"])
+            problem = _edit_fields_error(entry["fields"])
+            if problem:
+                return "%s: %s" % (name, problem)
+            canonical = run_recorder.canonical(_normalize_browser_path(entry["file"]))
+            if canonical in seen:
+                return "edit_values lists %s twice" % name
+            seen.add(canonical)
+        data["files"] = {data.get("photo_dir") or "": [e["file"] for e in values]}
+        return None
     if data.get("files") is None:
         return "An edit names its photos (files)"
-    fields = data.get("edit_fields")
+    return _edit_fields_error(data.get("edit_fields"))
+
+
+def _edit_fields_error(fields):
+    """Why one photo's (or every photo's) edit fields are invalid, or None."""
     if not isinstance(fields, dict) or not fields:
         return "edit_fields must name at least one of headline, caption, keywords, rating, gps"
     unknown = set(fields) - {"headline", "caption", "keywords", "rating", "gps"}
@@ -1127,6 +1156,9 @@ def _build_step(key, data):
         return {"label": "Stock Compliance", "cmd": cmd}
 
     if key == "enable_edit_metadata" and data.get(key):
+        if data.get("edit_values") is not None:
+            # each photo's own values: --values-from, added once the run's folder exists
+            return {"label": "Edit metadata", "cmd": ["bash", _script("edit_metadata.sh")], "takes_values": True}
         fields = data.get("edit_fields") or {}
         cmd = ["bash", _script("edit_metadata.sh")]
         for name in ("headline", "caption"):
@@ -3777,6 +3809,26 @@ def _with_file_list(steps, list_path):
             for s in steps]
 
 
+def _write_values_file(values, run=None):
+    """Write an edit's per-photo values as --values-from JSON lines (into the
+    run's folder when there is a record, so it stays with the run)."""
+    if run is not None:
+        path = os.path.join(runs.run_dir(run), "values.jsonl")
+    else:
+        fd, path = tempfile.mkstemp(prefix="photoshell-values-", suffix=".jsonl")
+        os.close(fd)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        for entry in values:
+            line = dict(entry["fields"], file=run_recorder.canonical(_normalize_browser_path(entry["file"])))
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    return path
+
+
+def _with_values_file(steps, path):
+    """The Edit metadata step of an ``edit_values`` request gets ``--values-from path``."""
+    return [dict(s, cmd=s["cmd"] + ["--values-from", path]) if s.get("takes_values") else s for s in steps]
+
+
 @app.route("/api/run", methods=["POST"])
 def api_run():
     logger.info("POST /api/run")
@@ -3932,6 +3984,8 @@ def api_run():
             file_list = _FileList(_write_file_list(ticked, run), ticked)
             steps = _with_file_list(steps, file_list.path)
             job_manager.append(job_id, "Only the %d ticked photo(s)\n" % len(ticked))
+        if any(s.get("takes_values") for s in steps):
+            steps = _with_values_file(steps, _write_values_file(data["edit_values"], run))
         if run is not None:
             recorder = _new_recorder(job_id, run, photo_dir, steps, ticked, file_list)
         elif file_list is not None:

@@ -42,6 +42,12 @@ Field options:
                       negative), rounded to 6 decimals: EXIF GPS, or XMP
                       where the file's EXIF can't be written
   --clear-gps         Remove the GPS position (EXIF and XMP)
+  --values-from FILE  Different values for each photo, instead of the field
+                      options: one JSON object per line, {"file": PATH,
+                      "headline"?, "caption"?, "keywords"? (a list),
+                      "rating"?, "gps"? ([lat, lon] or null to remove)}.
+                      The photos are the ones listed (FILE... or
+                      --files-from), or else the entries' files.
 
 Options:
   -n, --dry-run       Show what would change; write nothing
@@ -65,6 +71,7 @@ SET_CAPTION=0; CAPTION=""
 SET_KEYWORDS=0; KEYWORDS=""
 SET_RATING=0; RATING=""
 SET_GPS=0; GPS_LAT=""; GPS_LON=""   # SET_GPS: 1 set, 2 clear
+VALUES_FROM=""
 FILES=()
 
 while [[ $# -gt 0 ]]; do
@@ -90,6 +97,11 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --clear-gps) SET_GPS=2; shift ;;
+    --values-from)
+      [[ $# -ge 2 ]] || ps_die "--values-from requires a file"
+      VALUES_FROM="$2"
+      shift 2
+      ;;
     -h|--help) usage; exit 0 ;;
     --) shift; FILES+=("$@"); break ;;
     -*) ps_die "unknown option: $1 (see --help)" ;;
@@ -97,33 +109,42 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING + SET_GPS)) -eq 0 ]]; then
-  ps_die "nothing to edit: give --headline, --caption, --keywords, --rating or --gps"
-fi
-if [[ "${SET_GPS}" -eq 1 ]]; then
-  _num='^[[:space:]]*-?[0-9]+(\.[0-9]+)?[[:space:]]*$'
-  [[ "${GPS_LAT}" =~ ${_num} && "${GPS_LON}" =~ ${_num} ]] \
-    && awk -v a="${GPS_LAT}" -v o="${GPS_LON}" 'BEGIN { exit !(a >= -90 && a <= 90 && o >= -180 && o <= 180) }' \
-    || ps_die "--gps must be LAT,LON in decimal degrees: latitude -90 to 90, longitude -180 to 180"
-  GPS_LAT="$(awk -v v="${GPS_LAT}" 'BEGIN { printf "%.6f", v }')"
-  GPS_LON="$(awk -v v="${GPS_LON}" 'BEGIN { printf "%.6f", v }')"
-fi
-if [[ "${SET_RATING}" -eq 1 ]]; then
-  [[ "${RATING}" =~ ^-?[0-9]+$ ]] && (( RATING >= -1 && RATING <= 5 )) \
-    || ps_die "--rating must be a whole number from -1 to 5"
-fi
-if [[ -z "${PS_FILES_FROM}" && "${#FILES[@]}" -eq 0 ]]; then
-  ps_die "name the photos to edit (FILE... or --files-from LIST)"
-fi
-command -v exiftool >/dev/null 2>&1 || ps_die "exiftool is not installed"
+# Checks the field values set (SET_* and theirs) and normalizes GPS; WHERE
+# (e.g. "line 3") says which entry of --values-from a problem is in.
+check_fields() {
+  local where="${1:+$1: }"
+  if [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING + SET_GPS)) -eq 0 ]]; then
+    ps_die "${where}nothing to edit: give --headline, --caption, --keywords, --rating or --gps"
+  fi
+  if [[ "${SET_GPS}" -eq 1 ]]; then
+    local num='^[[:space:]]*-?[0-9]+(\.[0-9]+)?[[:space:]]*$'
+    [[ "${GPS_LAT}" =~ ${num} && "${GPS_LON}" =~ ${num} ]] \
+      && awk -v a="${GPS_LAT}" -v o="${GPS_LON}" 'BEGIN { exit !(a >= -90 && a <= 90 && o >= -180 && o <= 180) }' \
+      || ps_die "${where}--gps must be LAT,LON in decimal degrees: latitude -90 to 90, longitude -180 to 180"
+    GPS_LAT="$(awk -v v="${GPS_LAT}" 'BEGIN { printf "%.6f", v }')"
+    GPS_LON="$(awk -v v="${GPS_LON}" 'BEGIN { printf "%.6f", v }')"
+  fi
+  if [[ "${SET_RATING}" -eq 1 ]]; then
+    [[ "${RATING}" =~ ^-?[0-9]+$ ]] && (( RATING >= -1 && RATING <= 5 )) \
+      || ps_die "${where}--rating must be a whole number from -1 to 5"
+  fi
+  return 0
+}
 
-# The tags to write, in pairs; EXPECT holds what each must read back as
-# (keywords joined with the unit separator), "" when the field is removed.
+no_fields() {
+  SET_HEADLINE=0; HEADLINE=""; SET_CAPTION=0; CAPTION=""; SET_KEYWORDS=0; KEYWORDS=""
+  SET_RATING=0; RATING=""; SET_GPS=0; GPS_LAT=""; GPS_LON=""
+}
+
 US=$'\x1f'
 RS=$'\x1e'
 ARGS=()
 TAGS=()
 EXPECT=()
+USES_IPTC=0
+
+# The tags to write, in pairs; EXPECT holds what each must read back as
+# (keywords joined with the unit separator), "" when the field is removed.
 add_pair() {
   local value="$1" tag
   shift
@@ -133,32 +154,136 @@ add_pair() {
     EXPECT+=("${value}")
   done
 }
-[[ "${SET_HEADLINE}" -eq 1 ]] && add_pair "${HEADLINE}" IPTC:Headline XMP-photoshop:Headline
-[[ "${SET_CAPTION}" -eq 1 ]] && add_pair "${CAPTION}" IPTC:Caption-Abstract XMP-dc:Description
-if [[ "${SET_KEYWORDS}" -eq 1 ]]; then
-  WORDS=()
-  IFS=',' read -r -a _raw <<< "${KEYWORDS}"
-  for word in "${_raw[@]}"; do
-    word="${word#"${word%%[![:space:]]*}"}"
-    word="${word%"${word##*[![:space:]]}"}"
-    [[ -n "${word}" ]] && WORDS+=("${word}")
-  done
-  joined=""
-  for tag in IPTC:Keywords XMP-dc:Subject; do
-    if [[ "${#WORDS[@]}" -eq 0 ]]; then
-      ARGS+=("-${tag}=")
-    else
-      for word in "${WORDS[@]}"; do ARGS+=("-${tag}=${word}"); done
-    fi
-    joined="$(IFS="${US}"; printf '%s' "${WORDS[*]:-}")"
-    TAGS+=("${tag}")
-    EXPECT+=("${joined}")
-  done
-fi
-[[ "${SET_RATING}" -eq 1 ]] && add_pair "${RATING}" XMP-xmp:Rating
+build_args() {
+  ARGS=(); TAGS=(); EXPECT=()
+  [[ "${SET_HEADLINE}" -eq 1 ]] && add_pair "${HEADLINE}" IPTC:Headline XMP-photoshop:Headline
+  [[ "${SET_CAPTION}" -eq 1 ]] && add_pair "${CAPTION}" IPTC:Caption-Abstract XMP-dc:Description
+  if [[ "${SET_KEYWORDS}" -eq 1 ]]; then
+    WORDS=()
+    IFS=',' read -r -a _raw <<< "${KEYWORDS}"
+    for word in "${_raw[@]}"; do
+      word="${word#"${word%%[![:space:]]*}"}"
+      word="${word%"${word##*[![:space:]]}"}"
+      [[ -n "${word}" ]] && WORDS+=("${word}")
+    done
+    joined=""
+    for tag in IPTC:Keywords XMP-dc:Subject; do
+      if [[ "${#WORDS[@]}" -eq 0 ]]; then
+        ARGS+=("-${tag}=")
+      else
+        for word in "${WORDS[@]}"; do ARGS+=("-${tag}=${word}"); done
+      fi
+      joined="$(IFS="${US}"; printf '%s' "${WORDS[*]:-}")"
+      TAGS+=("${tag}")
+      EXPECT+=("${joined}")
+    done
+  fi
+  [[ "${SET_RATING}" -eq 1 ]] && add_pair "${RATING}" XMP-xmp:Rating
+  USES_IPTC=0
+  local t
+  for t in "${TAGS[@]+"${TAGS[@]}"}"; do [[ "${t}" == IPTC:* ]] && USES_IPTC=1; done
+  return 0
+}
 
-USES_IPTC=0
-for tag in "${TAGS[@]+"${TAGS[@]}"}"; do [[ "${tag}" == IPTC:* ]] && USES_IPTC=1; done
+# --values-from: each file's fields, keyed by its absolute path; the value
+# of an unset field is not stored (V_SET lists the fields an entry sets)
+declare -A V_SET=() V_HEADLINE=() V_CAPTION=() V_KEYWORDS=() V_RATING=() V_GPS=()
+VALUE_FILES=()
+load_values() {
+  local file key value n=0 path
+  [[ -f "${VALUES_FROM}" ]] || ps_die "--values-from: no such file: ${VALUES_FROM}"
+  command -v python3 >/dev/null 2>&1 || ps_die "--values-from needs python3"
+  local parsed
+  parsed="$(mktemp)"
+  # file NUL (key NUL value NUL)... NUL per entry; python checks the JSON
+  if ! python3 - "${VALUES_FROM}" > "${parsed}" <<'PY'
+import json, math, sys
+out = sys.stdout.buffer
+for n, line in enumerate(open(sys.argv[1], encoding="utf-8", errors="surrogateescape"), 1):
+    if not line.strip():
+        continue
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        sys.exit("--values-from line %d: not JSON" % n)
+    if not isinstance(entry, dict) or not isinstance(entry.get("file"), str) or not entry["file"] or "\0" in entry["file"]:
+        sys.exit("--values-from line %d: needs a \"file\"" % n)
+    fields = []
+    for key, value in entry.items():
+        if key == "file":
+            continue
+        if key in ("headline", "caption") and isinstance(value, str) and "\0" not in value:
+            fields.append((key, value))
+        elif key == "keywords" and isinstance(value, list) and all(isinstance(w, str) and "," not in w and "\0" not in w for w in value):
+            fields.append((key, ", ".join(value)))
+        elif key == "rating" and isinstance(value, int) and not isinstance(value, bool):
+            fields.append((key, str(value)))
+        elif key == "gps" and value is None:
+            fields.append(("gps", ""))
+        elif (key == "gps" and isinstance(value, list) and len(value) == 2
+              and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value)):
+            fields.append(("gps", "%.6f,%.6f" % tuple(value)))
+        else:
+            sys.exit("--values-from line %d: bad value for %s" % (n, key))
+    out.write(entry["file"].encode("utf-8", "surrogateescape") + b"\0")
+    for key, value in fields:
+        out.write(key.encode() + b"\0" + value.encode("utf-8", "surrogateescape") + b"\0")
+    out.write(b"\0")
+PY
+  then
+    rm -f -- "${parsed}"
+    ps_die "--values-from: can't use ${VALUES_FROM}"
+  fi
+  while IFS= read -r -d '' file; do
+    n=$((n + 1))
+    no_fields
+    while IFS= read -r -d '' key && [[ -n "${key}" ]]; do
+      IFS= read -r -d '' value || true
+      case "${key}" in
+        headline) SET_HEADLINE=1; HEADLINE="${value}" ;;
+        caption) SET_CAPTION=1; CAPTION="${value}" ;;
+        keywords) SET_KEYWORDS=1; KEYWORDS="${value}" ;;
+        rating) SET_RATING=1; RATING="${value}" ;;
+        gps) if [[ -z "${value}" ]]; then SET_GPS=2; else SET_GPS=1; GPS_LAT="${value%%,*}"; GPS_LON="${value#*,}"; fi ;;
+      esac
+    done
+    check_fields "${VALUES_FROM##*/} entry ${n} (${file##*/})"
+    path="$(ps_abspath "${file}")"
+    [[ -z "${V_SET[${path}]+_}" ]] || ps_die "--values-from lists ${file##*/} twice"
+    VALUE_FILES+=("${path}")
+    V_SET["${path}"]="${SET_HEADLINE}${SET_CAPTION}${SET_KEYWORDS}${SET_RATING}${SET_GPS}"
+    V_HEADLINE["${path}"]="${HEADLINE}"; V_CAPTION["${path}"]="${CAPTION}"; V_KEYWORDS["${path}"]="${KEYWORDS}"
+    V_RATING["${path}"]="${RATING}"; V_GPS["${path}"]="${GPS_LAT},${GPS_LON}"
+  done < "${parsed}"
+  rm -f -- "${parsed}"
+  [[ "${n}" -gt 0 ]] || ps_die "--values-from: ${VALUES_FROM} has no entries"
+}
+
+# Sets the fields from FILE's --values-from entry; 1 if it has none
+use_values() {
+  local path="$1" set
+  [[ -n "${V_SET[${path}]+_}" ]] || return 1
+  set="${V_SET[${path}]}"
+  SET_HEADLINE="${set:0:1}"; SET_CAPTION="${set:1:1}"; SET_KEYWORDS="${set:2:1}"
+  SET_RATING="${set:3:1}"; SET_GPS="${set:4:1}"
+  HEADLINE="${V_HEADLINE[${path}]}"; CAPTION="${V_CAPTION[${path}]}"; KEYWORDS="${V_KEYWORDS[${path}]}"
+  RATING="${V_RATING[${path}]}"; GPS_LAT="${V_GPS[${path}]%%,*}"; GPS_LON="${V_GPS[${path}]#*,}"
+  build_args
+}
+
+if [[ -n "${VALUES_FROM}" ]]; then
+  [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING + SET_GPS)) -eq 0 ]] \
+    || ps_die "--values-from gives each photo its values: don't add field options"
+  command -v exiftool >/dev/null 2>&1 || ps_die "exiftool is not installed"
+  load_values
+else
+  check_fields ""
+  if [[ -z "${PS_FILES_FROM}" && "${#FILES[@]}" -eq 0 ]]; then
+    ps_die "name the photos to edit (FILE... or --files-from LIST)"
+  fi
+  command -v exiftool >/dev/null 2>&1 || ps_die "exiftool is not installed"
+  build_args
+fi
 
 # Read FILE's tags back; print the ones that don't hold what was written.
 not_stored() {
@@ -222,6 +347,16 @@ LIST="$(mktemp)"
 trap 'rm -f -- "${LIST}"' EXIT
 if [[ -n "${PS_FILES_FROM}" ]]; then
   ps_discover_files "${LIST}" "." "" 0 "${PS_FILES_FROM}"
+elif [[ -n "${VALUES_FROM}" && "${#FILES[@]}" -eq 0 ]]; then
+  : > "${LIST}"
+  for file in "${VALUE_FILES[@]}"; do
+    if [[ -f "${file}" ]]; then
+      printf '%s\n' "${file}" >> "${LIST}"
+    else
+      ps_warn "file not found: ${file}"
+      ps_fail
+    fi
+  done
 else
   : > "${LIST}"
   for file in "${FILES[@]}"; do
@@ -241,6 +376,11 @@ N=0
 while IFS= read -r file; do
   N=$((N + 1))
   ps_progress "${N}" "${TOTAL}" "${file}"
+  if [[ -n "${VALUES_FROM}" ]] && ! use_values "$(ps_abspath "${file}")"; then
+    ps_log "  SKIP  ${file##*/} (no values given for it)"
+    ps_skip
+    continue
+  fi
   if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
     [[ "${#ARGS[@]}" -gt 0 ]] && ps_plan_args "${file}" "${ARGS[@]}"
     if [[ "${SET_GPS}" -eq 1 ]]; then
