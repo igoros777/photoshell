@@ -149,7 +149,8 @@ def catalog_rows(library, paths=None, prefix=None):
         return None
     if conn is None:
         return None
-    cols = "file_path, gps_latitude, caption, keywords, headline, date_time_original, model, rating, file_mtime"
+    cols = ("file_path, gps_latitude, gps_longitude, caption, keywords, headline, date_time_original, model, "
+            "rating, file_mtime")
     rows = {}
     try:
         conn.row_factory = sqlite3.Row
@@ -256,6 +257,30 @@ def add_badges(items, library=None):
                           "video": bool(item.get("video")), "rating": f.get("rating"),
                           "pick": None if picked is None else picked.get(item["path"], False)}
     return items
+
+
+def map_facts(paths, library=None):
+    """{path: {lat, lon, model, date}} for the map, ``lat``/``lon`` None
+    without GPS: from the catalog where it has the file (and the file hasn't
+    changed since), from the search's per-file cache otherwise (signed
+    decimal degrees either way). Raises ExifToolError when exiftool fails."""
+    out = {}
+    if library:
+        for path, row in (catalog_rows(library, paths=paths) or {}).items():
+            if _fresh(row, path):
+                out[path] = {"lat": row.get("gps_latitude"), "lon": row.get("gps_longitude"),
+                             "model": row.get("model"), "date": row.get("date_time_original")}
+    import search                         # (search imports this module)
+    rest = [p for p in paths if p not in out and "\n" not in p and "\r" not in p and search._utf8(p)]
+    for path, rec in search._read(rest, search._BASE_TAGS, cached=True).items():
+        out[path] = {"lat": rec.get("GPSLatitude"), "lon": rec.get("GPSLongitude"),
+                     "model": rec.get("Model"), "date": rec.get("DateTimeOriginal")}
+    for facts in out.values():
+        try:
+            facts["lat"], facts["lon"] = float(facts["lat"]), float(facts["lon"])
+        except (TypeError, ValueError):
+            facts["lat"] = facts["lon"] = None
+    return out
 
 
 def _day(value):

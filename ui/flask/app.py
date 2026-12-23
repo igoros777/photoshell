@@ -4509,6 +4509,81 @@ def api_query():
     return jsonify(result)
 
 
+MAP_POINTS_MAX = 5000
+
+
+@app.route("/api/map_points", methods=["POST"])
+def api_map_points():
+    """The map's markers and its "No GPS" tray, for what the grid shows: a
+    folder (and below) or a search. ``no_gps`` lists a full export once, not
+    its copies (they follow it)."""
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("source"), dict):
+        return jsonify({"error": "Send {source: {kind: folder|query, ...}}"}), 400
+    source = body["source"]
+    include = body.get("include_originals") is True
+    library, error = _folder_param(body.get("library"), "library")
+    if error:
+        return jsonify({"error": error}), 400
+    if source.get("kind") == "folder":
+        root, error = _folder_param(source.get("path"), "path")
+        if error or not root:
+            return jsonify({"error": error or "path is required"}), 400
+        items, error = _fs_op_with_timeout(
+            lambda: listing.list_media(root, bool(source.get("recursive")), include_originals=include),
+            timeout=LISTING_TIMEOUT_SECONDS)
+        if error:
+            return _filesystem_error_response(error)
+        paths = [i["path"] for i in items]
+    elif source.get("kind") == "query":
+        query = source.get("body")
+        if not isinstance(query, dict) or (query.get("scope") or "folder") not in ("folder", "library"):
+            return jsonify({"error": "source.body must be a search (scope folder or library)"}), 400
+        scope = query.get("scope") or "folder"
+        try:
+            q = normalize_query(query)
+        except QueryError as exc:
+            return jsonify({"error": str(exc)}), 400
+        qlib, error = _folder_param(query.get("library"), "library")
+        folder, error2 = _folder_param(query.get("folder"), "folder")
+        if error or error2 or (scope == "library" and not qlib) or (scope == "folder" and not folder):
+            return jsonify({"error": error or error2 or "the search names no folder"}), 400
+        library = library or qlib
+        try:
+            found = search.run(q, scope, folder=folder, library=qlib, this_level=bool(query.get("this_level")),
+                               paths_only=True, include_originals=include or query.get("include_originals") is True)
+        except ExifToolError as exc:
+            return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+        root = qlib if scope == "library" else folder
+        paths = [p for p in found.get("paths") or [] if os.path.exists(p)]
+    else:
+        return jsonify({"error": "source.kind must be folder or query"}), 400
+    library = library or _library_for(root)
+    try:
+        facts = listing.map_facts(paths, library)
+    except ExifToolError as exc:
+        return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+
+    def where(path):
+        rel = os.path.relpath(os.path.dirname(path), root)
+        return "" if rel == "." else rel
+
+    points, missing = [], []
+    for path in paths:
+        f = facts.get(path) or {}
+        if f.get("lat") is None:
+            missing.append(path)
+        else:
+            points.append({"path": path, "name": os.path.basename(path), "folder": where(path),
+                           "lat": f["lat"], "lon": f["lon"], "model": f.get("model"), "date": f.get("date")})
+    import copies
+    missing = copies.collapse(missing)
+    truncated = len(points) > MAP_POINTS_MAX or len(missing) > MAP_POINTS_MAX
+    return jsonify({"points": points[:MAP_POINTS_MAX], "total": len(paths), "truncated": truncated,
+                    "no_gps": [{"path": p, "name": os.path.basename(p), "folder": where(p)}
+                               for p in missing[:MAP_POINTS_MAX]]})
+
+
 @app.route("/api/query/folders")
 def api_query_folders():
     """Folder names in the library containing ``prefix`` (suggestions for in:)."""
