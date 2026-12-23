@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.2.0 — 2026-12-23
+
+Your exports are the work; the camera originals are reference. A shoot's `originals` folder stays out of the way unless you ask for it, the map follows what the grid shows and lets you drag photos onto it to geotag them, and the AI's captions, keywords and headlines wait in an inbox for you to approve.
+
+### Upgrading from 2.1.0
+- **A shoot's reference originals are hidden at the shoot level.** A folder named `originals` beside a folder named `processed` (Create Project Folders' layout) is left out of the grid, the counts, searches, the map, the inbox and whole-folder runs of the shoot — including steps' own "Include subfolders". Tick **Show originals (N)** above the grid to bring them back for the folder you have open (it isn't remembered). Opening `originals/` or a folder inside it works as before, Sync still reads the originals it copies EXIF and names from, and the catalog still indexes them. A run naming files in `originals/` while they're hidden is refused.
+- **Annotate sends its text to the inbox by default.** Each Annotate step has "Send to the inbox (don't write the photos)", ticked — presets saved before 2.2 get it ticked too. Untick it to write the photos directly as before. In the inbox mode a photo whose field is already filled is asked about too (nothing is written until you approve), and a shoot-level run asks once per full export, not again for its copies.
+- **Copies follow their full export.** Within a shoot, a photo in a folder named `full` under `processed/` is a full export; same-named photos elsewhere under `processed/` (Instagram versions, any extension) are its copies. Approving a suggestion or placing a photo on the map writes the same values to its copies, in the same run. Everything else (other steps, the viewer's edits, a copy you select on its own) acts on each file as before.
+- **The map follows the grid**: the open folder and below (not only its own level), a search, or AI search results. `GET /api/gps_data` is replaced by `POST /api/map_points`.
+- An edit whose copies lie outside the open folder is recorded at the shoot folder; the Runs tab of a folder inside the shoot lists it too.
+
+### Map geotagging
+- A **No GPS (N)** tray beside the map lists the photos without a position (a full export once, not its copies). Drag one onto the map to place it; select several (Ctrl/Cmd-click in the tray, or in the grid) and drag one of them to place them all.
+- **Drag a marker** to move a photo; **click a cluster** to select its photos in the grid.
+- **Place selected photos…** puts the map in pick mode: click the point, or press **Enter** for the centre crosshair; **Esc** cancels. Drag is never the only way.
+- Each placement is one edit (EXIF GPS with N/S/E/W references, or signed XMP where the EXIF can't be written, as with some Nikon Z exports), rounded to 6 decimals: it waits behind a run in the folder (the map says so), shows "Placed N photos · Undo" and folds into Runs.
+
+### AI inbox
+- An **Inbox** tab in the bottom panel (with a count): one card per photo with, per field, what the photo has now and the suggestion to edit — keywords start as the photo's keywords plus the new ones. **Approve** writes the ticked fields, **Discard** drops them, **Approve all (N)** asks first and is one run with one Undo; a field changed since it was suggested is marked and left out of Approve all. A filter shows one field.
+- The **viewer** shows a pending suggestion under its field: **Use** writes it (and to the copies), **Dismiss** drops it.
+- Suggestions live beside the photos (`.photoshell/inbox.json` in each photo's folder), so they're found however the shoot is opened, and follow renames. Undoing an approval puts the photo back but doesn't bring the suggestion back.
+- Scripts: `annotate_photos_with_ollama.sh --suggest` prints `@@suggest` lines instead of writing; `--exclude-from FILE` leaves listed photos out. `edit_metadata.sh` gains `--gps LAT,LON`, `--clear-gps` and `--values-from FILE` (each photo its own values, one run).
+
+### Fixes and smaller changes
+- A full catalog Build replaces a damaged catalog (it says the old picks couldn't be kept).
+- Edit metadata reports a value IPTC cuts at its length limit as "too long for IPTC (kept whole in XMP)"; a headline of "-" is stored.
+- Undoing a pick, and picks following renames, wait for a catalog Build or update.
+- Preview checks an edit request like Run (a clean error, not a server error); a keyword with a NUL byte is refused.
+- A copy job that crashes is reported as failed.
+- `rating:0`, `rating:<=N` and rating ranges count unrated photos as 0 stars.
+- Set GPS Location's preview no longer copies each photo to the temp folder.
+- The inspector's stars handle a rating above 5; the viewer keeps its photo when the grid reloads after a run (or closes if it's gone); a coverage chip adds its step at its recommended place.
+
 ## 2.1.0 — 2026-12-22
 
 Look at a photo full size and fix its headline, caption, keywords, stars, reject and pick in place — every change recorded and undoable — and build the pipeline as an explicit ordered list.

@@ -96,6 +96,18 @@ The **Annotate - Description**, **Annotate - Keywords**, **Annotate - Headline**
 - **Vision models** (those with image understanding) are shown first with a "recommended" label
 - The preflight check verifies that `ollama serve` is running before execution
 - **Prompts** can be browsed, previewed, edited temporarily, or saved to the prompts file
+- **Send to the inbox (don't write the photos)** — on by default for the three Annotate steps: the model's text goes to the **Inbox** tab for you to approve, edit or discard (see below), and photos whose field is already filled are asked about too. Untick it to write the photos directly (then **Overwrite** decides about filled fields).
+
+## AI inbox
+
+The **Inbox** tab in the bottom panel collects the suggestions for the photos the grid covers (the open folder and below, or the library in Library scope), with a count on the tab.
+
+- One card per photo: its thumbnail and name, and per field what the photo has **now** and the **suggestion**, which you can edit. Keywords start as the photo's keywords plus the new ones (comma-separated). Tick the fields to write.
+- **Approve** writes the ticked fields to the photo (IPTC and XMP) — and to its copies, the same-named versions under the shoot's `processed/` — as one edit you can undo in Runs. **Discard** drops the suggestions.
+- **Approve all (N)** asks first, then writes every card's suggestions in **one run with one Undo**. A field whose value changed after it was suggested is marked **changed since** and left out.
+- The viewer shows a photo's pending suggestion under its field: **Use** (writes it) or **Dismiss**.
+- A shoot-level Annotate run asks the model once per full export, not again for its copies; a selection is asked about exactly.
+- Suggestions are kept beside the photos (`.photoshell/inbox.json` in each photo's folder) and follow renames. Undoing an approval puts the photo back; the suggestion doesn't come back.
 
 ## Checks and advisories
 
@@ -105,6 +117,8 @@ The **Annotate - Description**, **Annotate - Keywords**, **Annotate - Headline**
 
 The grid shows every photo in the folder **and in its subfolders** (each with its subfolder under the name). **This level only** shows just the folder's own photos. Hidden folders (`.photoshell`) and Blur's output folders (`analyzed`, `scenes`, and `selected` beside `analyzed`) are never shown as photos.
 
+**Reference originals.** In a shoot laid out by Create Project Folders, the camera files in `originals/` (beside `processed/`) are reference material: Sync reads their EXIF and names, and your exports in `processed/` are what you work on. So the shoot's `originals` folder is left out of the grid, the coverage counts, searches, the map, the inbox and whole-folder runs (also a step's own "Include subfolders"). **Show originals (N)** above the grid — shown when there are some — brings them back for the folder you have open; it switches off again when you open another folder. Opening `originals/` (or a folder inside it) shows its photos as usual.
+
 Badges on each photo: picked, rejected (the photo is dimmed) or its stars, GPS, caption, keyword count, RAW, video, the Blur score (after Detect Blurry Photos) and stock-check results. Photos load as you scroll.
 
 - **Click** a photo to select it and show it in the inspector; **double-click** (or **Open** in the inspector) opens the viewer.
@@ -113,7 +127,16 @@ Badges on each photo: picked, rejected (the photo is dimmed) or its stars, GPS, 
 - Stars and flags, as in Lightroom: `0`–`5` set the stars of the selected photos, `X` rejects them, `P` picks them (photos in the library) and `U` clears the flags. Each press is one recorded run, so the Runs tab can undo it.
 - The selection bar: **All**, **None**, **Invert** and **Copy selected to…** (makes copies in another folder; a name already there becomes "a (2).jpg", so nothing is overwritten).
 
-Three views: **Grid**, **Map** (GPS locations, clustered, coloured by camera) and **Blur** (before/after slider, after Detect Blurry Photos).
+Three views: **Grid**, **Map** (see below) and **Blur** (before/after slider, after Detect Blurry Photos).
+
+## Map
+
+The map shows the photos the grid shows — the open folder and below, a search, or AI search results — at their GPS positions, clustered and coloured by camera; click a marker for its thumbnail, date and camera.
+
+- **No GPS (N)**, beside the map, lists the photos without a position (a full export once, not its copies). **Drag** one onto the map to place it there. Click to select a photo (Ctrl/Cmd-click adds one) and drag one of the selected to place them all.
+- **Drag a marker** to move that photo. **Click a cluster** to select its photos in the grid.
+- **Place selected photos…** (keyboard friendly): with photos selected, click it, then click the point on the map — or press **Enter** to use the centre crosshair; **Esc** cancels.
+- Each placement is one edit: GPS is written to EXIF (with N/S/E/W) — or to XMP where a file's EXIF can't be written — rounded to 6 decimals. A full export's copies get the same position in the same run. It waits behind a run in the folder ("Waiting for the run in this folder to finish…"), then says "Placed N photos · Undo"; the Runs tab lists it.
 
 ## Coverage chips
 
@@ -198,6 +221,7 @@ Presets are stored as JSON files in `.photoshell/presets/`.
 - **Every tag**, grouped as Camera, Exposure, GPS, IPTC, XMP, File and Other. Type in the filter box (e.g. `iso`) to show only the matching rows; Esc clears it.
 - **Edit in place:** headline, caption and keywords (type a keyword and press Enter or a comma; × removes one). Enter or leaving the field saves; Esc reverts. Stars, reject and pick have buttons too. The status line says "Saving…", "Saved · Undo", or "Waiting for the run in this folder…" while a run holds the folder (the edit is saved after it).
 - **Ctrl/Cmd+Z** undoes the last change made in the viewer, then the one before.
+- **AI suggestions** waiting in the inbox show under their field ("Suggested: … · Use · Dismiss").
 
 Each field is written in its IPTC and XMP forms, so Lightroom and Bridge see the same values: headline (`IPTC:Headline`, `XMP-photoshop:Headline`), caption (`IPTC:Caption-Abstract`, `XMP-dc:Description`), keywords (`IPTC:Keywords`, `XMP-dc:Subject`) and stars (`XMP-xmp:Rating`). A file type that can't hold a field (WebP and GIF take XMP but not IPTC) is reported. See <a href="#" class="docs-internal-link" data-doc="edit_metadata">edit_metadata.md</a>.
 
@@ -234,6 +258,7 @@ Create a timestamped `.tar.gz` archive of the photo directory before processing.
 | `Space` | Open the viewer (`Ctrl/Cmd+Space` selects or deselects the photo) |
 | `0`–`5`, `X`, `P`, `U` | Stars, reject, pick, clear the flags (the selected photos, or the photo in the viewer) |
 | `Ctrl/Cmd+Z` | In the viewer: undo the last change made there |
+| `Enter` / `Esc` | On the map, after **Place selected photos…**: place at the centre / cancel |
 
 Shortcuts are disabled while typing in a field.
 

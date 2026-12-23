@@ -158,10 +158,19 @@ Pulse (running)   1.5s        ease-in-out (infinite)           Pipeline running 
 
 ### Map View
 - OpenStreetMap tiles (street view only, no satellite toggle)
-- Marker clusters (Leaflet.markercluster)
-- Marker colors: by camera model (auto-assigned from a warm palette)
-- Click marker: tooltip with thumbnail (120px) + filename + date + camera
-- GPS coverage banner at top: "38 of 200 photos have GPS coordinates"
+- Marker clusters (Leaflet.markercluster); clicking a cluster selects its photos
+- Marker colors: by camera model (the same model always gets the same palette colour)
+- Click marker: tooltip with thumbnail (120px) + filename + date + camera; markers are draggable
+- Toolbar row: the coverage banner ("38 of 200 photos have GPS coordinates", or "Waiting for the run in this folder to finish…") and **Place selected photos…** (outline button)
+- **No GPS tray**: a 200px column right of the map, heading "No GPS (N)", a help line, then 48×36 thumbnails with names; a selected item has the accent border and `--ps-accent-muted` fill; items are draggable (cursor `grab`), and the drag label is an accent pill ("Place 8 photos")
+- Drop target: the map gets an inset 2px accent ring while a tray photo is over it
+- Pick mode: a status strip in `--ps-accent-muted` ("Click where the 3 photos were taken · Enter: the centre · Esc: cancel"), a crosshair cursor and a 28px accent ring at the centre
+
+### Inbox (bottom panel tab)
+- The tab shows a count pill (accent) when suggestions wait
+- Toolbar: summary ("3 photos with suggestions"), a "Show" field filter, **Approve all (N)** (primary)
+- One card per photo: 120×90 thumbnail; name (600) and folder (muted); per field a tick label (Caption / Headline / Keywords), a muted "Now: …" line, then the editable suggestion (textarea for the caption, inputs for headline and comma-separated keywords); a "changed since" tag in amber when the photo changed after the suggestion; **Approve** (primary) and **Discard** (outline)
+- Viewer: a pending suggestion sits under its field in a strip with a 2px accent left border: "Suggested: … · Use · Dismiss"
 
 ### Log Panel
 - Background: #0f0f0f (darker than app bg)
