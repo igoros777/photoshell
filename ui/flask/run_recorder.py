@@ -26,20 +26,25 @@ def canonical(path):
     return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
-def target_files(photo_dir, recursive=False, files=None):
+def target_files(photo_dir, recursive=False, files=None, skip_originals=False):
     """The files a run may touch: ``files`` if given, else every non-hidden file in the folder.
 
     Not just known photo types: steps take user-typed types (e.g. "jfif") and
     rename videos, and a file outside the snapshot can't be undone. Hidden
-    files and folders (``.photoshell`` with its run records) are skipped.
+    files and folders (``.photoshell`` with its run records) are skipped, and
+    with ``skip_originals`` a shoot's reference originals below the folder
+    (the scripts leave them out of such a run too).
     """
     if files is not None:
         return [canonical(f) for f in files]
+    from functions.constants import is_reference_originals
     root = os.path.realpath(photo_dir)
     found = []
     if recursive:
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            names = set(dirnames)
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and not (
+                skip_originals and is_reference_originals(d, names, dirpath)))
             found.extend(os.path.join(dirpath, f) for f in filenames)
     else:
         try:

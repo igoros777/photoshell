@@ -285,3 +285,15 @@ def test_edit_webp_undo_exact(client, tmp_path):
     assert _wait(u.get_json()["job_id"])["status"] == "done"
     assert _snapshot(shoot) == original
     assert read_tag(w, "XMP-xmp:Rating") == "" and before
+
+
+def test_iptc_cut_mid_character_is_too_long_not_missing(tmp_path):
+    # 255 ASCII + "é" is 257 bytes: IPTC's 256-byte cut lands inside the "é"
+    a = make_jpeg(tmp_path / "a.jpg")
+    headline = "a" * 255 + "é"
+    keyword = "k" * 63 + "é"
+    proc = _edit("--headline", headline, "--keywords", keyword + ",short", a, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "too long for IPTC (kept whole in XMP)" in proc.stdout, proc.stdout
+    assert "not stored" not in proc.stdout
+    assert read_tag(a, "XMP-photoshop:Headline") == headline

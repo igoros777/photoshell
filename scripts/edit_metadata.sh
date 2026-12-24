@@ -285,26 +285,44 @@ else
   build_args
 fi
 
-# IPTC's byte limits: a longer value is cut there (XMP keeps it whole)
-iptc_cut() {
-  local tag="$1" value="$2" max word out=""
+# IPTC has byte limits (Headline 256, Caption 2000, a keyword 64): a longer
+# value is cut there, XMP keeps it whole. _byte_cut VALUE MAX: the first MAX
+# bytes of VALUE, without a character cut in two.
+_byte_cut() {
+  local value="$1" max="$2" cut
+  cut="$(LC_ALL=C; printf '%s' "${value:0:max}")"
+  [[ "${cut}" == "${value}" ]] && { printf '%s' "${cut}"; return; }
+  # (iconv -c drops the cut character's first bytes, and exits 1 when it did)
+  command -v iconv >/dev/null 2>&1 && cut="$(printf '%s' "${cut}" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true)"
+  printf '%s' "${cut}"
+}
+
+# Whether GOT is VALUE as IPTC's MAX-byte cut left it: exactly the cut, or
+# (when the cut fell inside a character) the cut and one stand-in for it.
+_cut_matches() {
+  local got="$1" value="$2" max="$3" cut
+  cut="$(_byte_cut "${value}" "${max}")"
+  [[ "${got}" == "${cut}" ]] && return 0
+  [[ "${cut}" != "${value}" && "${#got}" -eq $((${#cut} + 1)) && "${got:0:${#cut}}" == "${cut}" ]]
+}
+
+# Whether TAG read back as GOT holds VALUE cut at IPTC's length limit
+iptc_was_cut() {
+  local tag="$1" got="$2" value="$3" i
+  [[ -n "${got}" ]] || return 1
   case "${tag}" in
-    IPTC:Headline) max=256 ;;
-    IPTC:Caption-Abstract) max=2000 ;;
-    IPTC:Keywords) max=64 ;;
-    *) printf '%s' "${value}"; return ;;
+    IPTC:Headline) _cut_matches "${got}" "${value}" 256 ;;
+    IPTC:Caption-Abstract) _cut_matches "${got}" "${value}" 2000 ;;
+    IPTC:Keywords)
+      local -a gw=() vw=()
+      IFS="${US}" read -r -a gw <<< "${got}"
+      IFS="${US}" read -r -a vw <<< "${value}"
+      [[ "${#gw[@]}" -eq "${#vw[@]}" ]] || return 1
+      for i in "${!vw[@]}"; do
+        _cut_matches "${gw[i]}" "${vw[i]}" 64 || return 1
+      done ;;
+    *) return 1 ;;
   esac
-  if [[ "${tag}" == IPTC:Keywords ]]; then
-    local -a words=()
-    IFS="${US}" read -r -a words <<< "${value}"
-    for word in "${words[@]}"; do
-      out+="${out:+${US}}$(LC_ALL=C; printf '%s' "${word:0:max}")"
-    done
-    printf '%s' "${out}"
-  else
-    LC_ALL=C
-    printf '%s' "${value:0:max}"
-  fi
 }
 
 # Read FILE's tags back; print the ones that don't hold what was written
@@ -323,7 +341,7 @@ not_stored() {
     got="${values[i]:-}"
     [[ "${got}" == "${MISSING}" ]] && got=""
     [[ "${got}" == "${EXPECT[i]}" ]] && continue
-    if [[ -n "${got}" && "${got}" == "$(iptc_cut "${TAGS[i]}" "${EXPECT[i]}")" ]]; then
+    if iptc_was_cut "${TAGS[i]}" "${got}" "${EXPECT[i]}"; then
       printf 'long %s\n' "${TAGS[i]}"
     else
       printf '%s\n' "${TAGS[i]}"
@@ -342,6 +360,7 @@ write_gps() {
   fi
   ps_write_gps "${file}" "${GPS_LAT}" "${GPS_LON}" || rc=$?
   [[ "${rc}" -eq 2 ]] && GPS_NOTE=" (GPS in XMP: this file's EXIF can't be written)"
+  [[ "${rc}" -eq 3 ]] && GPS_NOTE="GPS in XMP; the file's EXIF still holds an older position"
   [[ "${rc}" -ne 1 ]]
 }
 
@@ -429,6 +448,12 @@ while IFS= read -r file; do
   fi
   if [[ "${SET_GPS}" -ne 0 ]] && ! write_gps "${file}"; then
     ps_log "  FAIL  ${file##*/} (exiftool could not write its GPS position)"
+    ps_fail
+    continue
+  fi
+  if [[ "${GPS_NOTE}" == "GPS in XMP;"* ]]; then
+    # written (and undoable), but the file now holds two positions
+    ps_log "  FAIL  ${file##*/}: ${GPS_NOTE}"
     ps_fail
     continue
   fi

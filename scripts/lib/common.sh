@@ -200,11 +200,13 @@ ps_originals_prune_args() {
     *) return 0 ;;
   esac
   [[ "${dir}" == -* ]] && dir="./${dir}"
+  # A reference originals/ (a processed/ beside it) is printed and not walked
+  # into; any other folder of that name is searched like the rest.
+  local beside='[[ -n "$(find "${1%/*}" -mindepth 1 -maxdepth 1 -type d "$2" processed -print -quit 2>/dev/null)" ]]'
   while IFS= read -r -d '' found; do
-    [[ -n "$(find "${found%/*}" -mindepth 1 -maxdepth 1 -type d "${match}" processed -print -quit 2>/dev/null)" ]] \
-      || continue
     printf '%s\0' -path "$(_ps_glob_quote "${found}")" -prune -o
-  done < <(find "${dir}" -mindepth 1 -name .photoshell -prune -o -type d "${match}" originals -print0 2>/dev/null)
+  done < <(find "${dir}" -mindepth 1 -name .photoshell -prune -o -type d "${match}" originals \
+             -exec bash -c "${beside}" _ {} "${match}" \; -print0 -prune 2>/dev/null)
 }
 
 # PATH with find's -path pattern characters ([ ] * ? \) escaped, so it matches only itself.
@@ -380,7 +382,9 @@ ps_gps_args() {
 
 # ps_write_gps FILE LAT LON: write signed decimal degrees to FILE's EXIF GPS;
 # where EXIF can't be written (multi-segment EXIF), to XMP instead, whose
-# coordinates carry their own sign. Returns 0 (EXIF), 2 (XMP) or 1 (failed).
+# coordinates carry their own sign, and the EXIF copy of an older position is
+# removed so the two don't disagree. Returns 0 (EXIF), 2 (XMP), 3 (XMP, but
+# the EXIF still holds an older position that couldn't be removed) or 1 (failed).
 ps_write_gps() {
   local file="$1" lat="$2" lon="$3"
   local -a args=()
@@ -388,11 +392,15 @@ ps_write_gps() {
   if exiftool -q -q -overwrite_original -n "${args[@]}" "${file}" >/dev/null 2>&1; then
     return 0
   fi
-  if exiftool -q -q -m -overwrite_original -n "-XMP:GPSLatitude=${lat}" "-XMP:GPSLongitude=${lon}" \
+  if ! exiftool -q -q -m -overwrite_original -n "-XMP:GPSLatitude=${lat}" "-XMP:GPSLongitude=${lon}" \
     "${file}" >/dev/null 2>&1; then
-    return 2
+    return 1
   fi
-  return 1
+  [[ -z "$(exiftool -q -q -s3 -GPS:GPSLatitude "${file}" 2>/dev/null)" ]] && return 2
+  exiftool -q -q -m -overwrite_original -GPS:GPSLatitude= -GPS:GPSLatitudeRef= -GPS:GPSLongitude= \
+    -GPS:GPSLongitudeRef= "${file}" >/dev/null 2>&1 || true
+  [[ -z "$(exiftool -q -q -s3 -GPS:GPSLatitude "${file}" 2>/dev/null)" ]] && return 2
+  return 3
 }
 
 # ps_clear_gps FILE: remove FILE's GPS coordinates (EXIF and XMP).

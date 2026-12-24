@@ -192,7 +192,10 @@ write_gps() {
   # EXIF, or XMP where EXIF can't be written (multi-segment EXIF): common.sh
   local rc=0
   ps_write_gps "${file}" "${lat}" "${lng}" || rc=$?
-  [[ "${rc}" -ne 1 ]]
+  if [[ "${rc}" -eq 3 ]]; then
+    log "  NOTE  ${file##*/}: GPS in XMP; the file's EXIF still holds an older position"
+  fi
+  [[ "${rc}" -ne 1 && "${rc}" -ne 3 ]]
 }
 
 # ---------------------------------------------------------------------------

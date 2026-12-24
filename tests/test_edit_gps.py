@@ -118,3 +118,43 @@ def test_edit_gps_xmp_fallback_undo_exact(client, tmp_path, monkeypatch):
     assert u.status_code == 202, u.get_json()
     assert _wait(u.get_json()["job_id"])["status"] == "done"
     assert _snapshot(shoot) == original
+
+
+# Fails every EXIF GPS write (setting or clearing), passes XMP writes and reads through.
+EXIFTOOL_NO_EXIF_GPS_AT_ALL = r'''
+for a in "$@"; do
+  case "$a" in -GPS*=*|-GPS:*=*|-EXIF:GPS*=*) exit 1 ;; esac
+done
+exec "$REAL_EXIFTOOL" "$@"
+'''
+
+
+def test_gps_fallback_reports_the_old_exif_position(client, tmp_path, monkeypatch):
+    shoot = tmp_path / "shoot"
+    a = make_jpeg(shoot / "a.jpg", {"GPSLatitude": 41.39, "GPSLatitudeRef": "N", "GPSLongitude": 70.61,
+                                    "GPSLongitudeRef": "W"})
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "exiftool", EXIFTOOL_NO_EXIF_GPS_AT_ALL)
+    env = {"REAL_EXIFTOOL": shutil.which("exiftool")}
+    proc = _edit("--gps", "-38.7745,-75.1393", a, cwd=tmp_path, stub_dir=bin_dir, env=env)
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "GPS in XMP; the file's EXIF still holds an older position" in proc.stdout
+    assert abs(float(read_tag(a, "XMP:GPSLatitude", numeric=True)) + 38.7745) < 1e-6
+    # through the page: the run is recorded and undoable
+    b = make_jpeg(shoot / "b.jpg", {"GPSLatitude": 41.39, "GPSLatitudeRef": "N", "GPSLongitude": 70.61,
+                                    "GPSLongitudeRef": "W"})
+    monkeypatch.setenv("REAL_EXIFTOOL", shutil.which("exiftool"))
+    monkeypatch.setenv("PATH", str(bin_dir) + ":" + __import__("os").environ["PATH"])
+    original = _snapshot(shoot)
+    body = {"enable_edit_metadata": True, "photo_dir": str(shoot), "files": {str(shoot): [str(b)]},
+            "edit_fields": {"gps": [-38.7745, -75.1393]}}
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 200, r.get_json()
+    job = _wait(r.get_json()["job_id"])
+    assert job["status"] in ("done", "failed")
+    run = runs.list_runs(str(shoot))[0]
+    assert run.get("has_changes"), run
+    u = _post(client, "/api/runs/%s/undo" % run["id"], {"dir": str(shoot)})
+    assert u.status_code == 202, u.get_json()
+    assert _wait(u.get_json()["job_id"])["status"] == "done"
+    assert _snapshot(shoot) == original

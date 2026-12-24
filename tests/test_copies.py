@@ -127,3 +127,48 @@ def test_blur_output_folders_are_not_copies(shoot):
     assert copies.copies_of(str(shoot / FULL / "DSC_0001.jpg")) == [
         str(shoot / "processed/social/instagram/DSC_0001.JPG"),
         str(shoot / "processed/social/instagram/posted/DSC_0001.jpg")]
+
+
+def test_shoot_root_is_memoised(shoot, monkeypatch):
+    calls = []
+    real = os.path.isdir
+    monkeypatch.setattr(copies.os.path, "isdir", lambda p: calls.append(p) or real(p))
+    folder = shoot / "processed/social/instagram"
+    paths = [str(folder / ("IMG_%04d.jpg" % i)) for i in range(500)]
+    copies.collapse(paths)
+    copies.with_copies(paths)
+    ancestors = {}
+    for p in calls:
+        ancestors[p] = ancestors.get(p, 0) + 1
+    assert calls and max(ancestors.values()) <= 3, sorted(ancestors.items(), key=lambda kv: -kv[1])[:3]
+
+
+def test_map_points_collapses_after_the_cap(client, tmp_path, monkeypatch):
+    import listing
+    folder = tmp_path / "many"
+    folder.mkdir()
+    items = [{"path": str(folder / ("p%05d.jpg" % i))} for i in range(6000)]
+    monkeypatch.setattr(listing, "list_media", lambda *a, **kw: items)
+    monkeypatch.setattr(listing, "map_facts", lambda paths, library: {})
+    calls = []
+    real = copies.full_export_of
+    monkeypatch.setattr(copies, "full_export_of", lambda p, indexes=None: calls.append(p) or real(p, indexes))
+    r = client.post("/api/map_points", data=json.dumps({"source": {"kind": "folder", "path": str(folder)}}),
+                    content_type="application/json")
+    assert r.status_code == 200, r.get_json()
+    data = r.get_json()
+    assert len(data["no_gps"]) == app_module.MAP_POINTS_MAX and data["truncated"] is True
+    assert len(calls) <= app_module.MAP_POINTS_MAX
+
+
+def test_add_copies_handles_a_repeated_path(shoot):
+    a = str(shoot / FULL / "DSC_0001.jpg")
+    b = str(shoot / FULL / "DSC_0002.jpg")
+    (shoot / "processed/social/instagram/DSC_0002.jpg").write_bytes(b"x")
+    data = {"photo_dir": str(shoot / FULL), "files": {str(shoot / FULL): [a, a, b]},
+            "edit_fields": {"rating": 3}}
+    root = app_module._add_copies(data)
+    listed = data["files"][root]
+    copy_a = str(shoot / "processed/social/instagram/DSC_0001.JPG")
+    copy_b = str(shoot / "processed/social/instagram/DSC_0002.jpg")
+    assert listed.count(copy_a) == 1 and listed.count(copy_b) == 1, listed

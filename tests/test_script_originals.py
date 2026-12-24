@@ -109,3 +109,24 @@ def test_case_insensitive_mode_prunes_either_spelling(tmp_path):
                       env={"PHOTOSHELL_SKIP_ORIGINALS": "ci"})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _md5(original) == before and read_tag(export, "EXIF:Artist") == "Jane Doe"
+
+
+def test_prune_does_not_walk_into_originals(tmp_path, shoot):
+    # a find stub logs each call's arguments, then runs the real find
+    bin_dir = tmp_path / "bin"
+    log = tmp_path / "find.log"
+    from script_helpers import write_stub
+    import shutil
+    write_stub(bin_dir, "find", 'printf "%%s\\n" "$*" >> "%s"; exec %s "$@"' % (log, shutil.which("find")))
+    from test_common_lib import run_probe
+    for mode, match in (("1", "-name"), ("ci", "-iname")):
+        log.write_text("")
+        proc = run_probe(tmp_path, 'mapfile -d "" -t a < <(ps_originals_prune_args "$1"); printf "%s\\n" "${a[@]}"',
+                         env={"PHOTOSHELL_SKIP_ORIGINALS": mode, "PATH": "%s:%s" % (bin_dir, __import__("os").environ["PATH"])},
+                         args=[shoot])
+        assert proc.returncode == 0, proc.stderr
+        assert "-prune" in proc.stdout and "originals" in proc.stdout
+        scans = [line for line in log.read_text().splitlines() if "%s originals" % match in line]
+        assert scans, log.read_text()
+        tail = scans[0].split("%s originals" % match, 1)[1]
+        assert "-prune" in tail, scans[0]

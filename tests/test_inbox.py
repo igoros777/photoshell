@@ -189,3 +189,13 @@ def test_discard_keeps_suggestions_that_were_not_written(client, tmp_path):
     assert r.status_code == 200, r.get_json()
     assert r.get_json()["discarded"] == 2 and r.get_json()["kept"] == 2
     assert inbox.for_photo(str(a)) == {} and set(inbox.for_photo(str(b))) == {"caption", "keywords"}
+
+
+def test_suggest_exclude_list_is_removed(client, shoot, counting):
+    import glob
+    import tempfile
+    pattern = os.path.join(tempfile.gettempdir(), "photoshell-files-*.txt")
+    before = set(glob.glob(pattern))
+    _run(client, {"photo_dir": str(shoot), "enable_annotate_kw": True, "kw_inbox": True, "kw_recursive": True})
+    assert counting() == 3                                  # the copies were left out (the list was used)
+    assert set(glob.glob(pattern)) - before == set()

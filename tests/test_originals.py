@@ -165,3 +165,41 @@ def test_either_spelling_on_a_case_insensitive_volume(client, tmp_path, monkeypa
     before = _md5s(root, ["Originals/z9/DSC_1.JPG"])
     _run(client, dict(COPYRIGHT, photo_dir=str(root), mc_recursive=True))     # the script's own recursion too
     assert _md5s(root, ["Originals/z9/DSC_1.JPG"]) == before
+
+
+def test_run_refuses_originals_outside_photo_dir(client, shoot, tmp_path):
+    # the page can't send these, but a request naming them must still be refused
+    elsewhere = tmp_path / "elsewhere"
+    make_jpeg(elsewhere / "x.jpg")
+    original = str(shoot / ORIGINALS[0])
+    body = {"enable_edit_metadata": True, "edit_fields": {"rating": 3}, "photo_dir": str(elsewhere),
+            "files": {str(elsewhere): [original]}}
+    r = client.post("/api/run", data=json.dumps(body), content_type="application/json")
+    assert r.status_code == 400 and "reference originals" in r.get_json()["error"], r.get_json()
+    body = {"enable_metadata_copyright": True, "mc_author": "A", "photo_dir": str(elsewhere),
+            "project_folders": [str(shoot / "originals/photo_cameras/Z9/photos/jpg")]}
+    r = client.post("/api/run", data=json.dumps(body), content_type="application/json")
+    assert r.status_code == 400 and "reference originals" in r.get_json()["error"], r.get_json()
+
+
+def test_recursive_run_does_not_snapshot_skipped_originals(client, shoot, monkeypatch):
+    import app as app_module
+    import run_recorder
+    found = run_recorder.target_files(str(shoot), recursive=True, skip_originals=True)
+    assert found and not [f for f in found if "/originals/" in f]
+    assert [f for f in run_recorder.target_files(str(shoot), recursive=True) if "/originals/" in f]
+    seen = []
+    real = run_recorder.target_files
+    monkeypatch.setattr(app_module.run_recorder, "target_files",
+                        lambda *a, **kw: seen.append(kw) or real(*a, **kw))
+    body = {"enable_metadata_copyright": True, "mc_author": "A", "mc_recursive": True, "photo_dir": str(shoot)}
+    r = client.post("/api/run", data=json.dumps(body), content_type="application/json")
+    assert r.status_code == 200, r.get_json()
+    from test_edit_metadata import _wait
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    assert seen and seen[0].get("skip_originals") is True
+    body["include_originals"] = True
+    seen.clear()
+    r = client.post("/api/run", data=json.dumps(body), content_type="application/json")
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    assert seen and not seen[0].get("skip_originals")

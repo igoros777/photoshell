@@ -645,7 +645,10 @@ def _new_recorder(job_id, run, folder, steps, files=None, file_list=None):
     recursive = any(s.get("recursive") for s in steps if s.get("writes"))
     if files is not None and any(s.get("writes") and not s.get("takes_files") for s in steps):
         files = None        # e.g. Consistency: it works on the whole folder, so record all of it
-    recorder = run_recorder.RunRecorder(run, run_recorder.target_files(folder, recursive, files), writes=writes)
+    # the scripts leave reference originals out of a recursive run unless it includes them: so does the snapshot
+    skip = not job_manager.hook(job_id, "include_originals")
+    recorder = run_recorder.RunRecorder(run, run_recorder.target_files(folder, recursive, files, skip_originals=skip),
+                                        writes=writes)
     with job_manager.edit(job_id) as job:
         if run["id"] not in job.setdefault("run_ids", []):
             job["run_ids"].append(run["id"])
@@ -856,8 +859,13 @@ def _originals_error(data, photo_dir):
     root = os.path.realpath(photo_dir)
     for target in targets:
         real = os.path.realpath(_normalize_browser_path(target))
-        if in_reference_originals(real, root):
-            return "%s is in a shoot's reference originals; show originals to include it" % os.path.relpath(real, root)
+        rel = os.path.relpath(real, root)
+        if rel.startswith(".."):
+            # outside the open folder (the page never sends that): any reference originals count
+            if inside_reference_originals(real):
+                return "%s is in a shoot's reference originals; show originals to include it" % real
+        elif in_reference_originals(real, root):
+            return "%s is in a shoot's reference originals; show originals to include it" % rel
     return None
 
 
@@ -919,8 +927,8 @@ def _add_copies(data):
     given = {run_recorder.canonical(_normalize_browser_path(p)) for p, _ in entries}
     found = copies.with_copies([_normalize_browser_path(p) for p, _ in entries])
     added = []
-    for (path, fields), copy_list in zip(entries, found.values()):
-        for copy in copy_list:
+    for path, fields in entries:
+        for copy in found.get(_normalize_browser_path(path), []):
             canonical = run_recorder.canonical(copy)
             if canonical not in given:          # a copy named on its own keeps its own values
                 given.add(canonical)
@@ -3906,8 +3914,42 @@ def _with_values_file(steps, path):
     return [dict(s, cmd=s["cmd"] + ["--values-from", path]) if s.get("takes_values") else s for s in steps]
 
 
+class _TempFiles(list):
+    """Temporary files a request makes for its job: removed when the job ends,
+    or when the request ends without starting one."""
+
+    handed_off = False
+
+    def remove(self):
+        for path in self:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def then_remove(self, target):
+        """``target`` wrapped to remove these files once it returns (the job owns them now)."""
+        self.handed_off = True
+
+        def run(*args):
+            try:
+                return target(*args)
+            finally:
+                self.remove()
+        return run
+
+
 @app.route("/api/run", methods=["POST"])
 def api_run():
+    temp = _TempFiles()
+    try:
+        return _api_run(temp)
+    finally:
+        if not temp.handed_off:
+            temp.remove()
+
+
+def _api_run(temp):
     logger.info("POST /api/run")
     _cleanup_stale_jobs()
 
@@ -3947,6 +3989,7 @@ def api_run():
         skipped = _copies_to_skip(photo_dir, folders, data.get("include_originals") is True)
         if skipped:
             data["_suggest_exclude"] = _write_file_list(skipped)
+            temp.append(data["_suggest_exclude"])
             steps = build_pipeline(data)
     # A writing step that can't take a file list changes every photo in the
     # folder: with selected photos, the user confirms that first.
@@ -4022,8 +4065,8 @@ def api_run():
         job_manager.append(job_id, "Project mode: %d folders, %d steps each\n" % (len(valid_folders), len(steps)))
         logger.info("Project job %s: %d folders, %d steps", job_id, len(valid_folders), len(steps))
 
-        job_manager.start_thread(job_id, _run_project_pipeline, job_id, data, valid_folders, project_run,
-                                 files_by_folder)
+        job_manager.start_thread(job_id, temp.then_remove(_run_project_pipeline), job_id, data, valid_folders,
+                                 project_run, files_by_folder)
 
         return jsonify({
             "job_id": job_id,
@@ -4088,7 +4131,8 @@ def api_run():
     logger.info("Job %s created with %d steps for %s", job_id, len(steps), photo_dir)
 
     pipeline_cwd = photo_dir if photo_dir else os.path.expanduser("~")
-    job_manager.start_thread(job_id, _run_pipeline, job_id, steps, pipeline_cwd, recorder, file_list)
+    job_manager.start_thread(job_id, temp.then_remove(_run_pipeline), job_id, steps, pipeline_cwd, recorder,
+                             file_list)
 
     return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps], "run_id": run["id"] if run else None,
                     "photo_dir": photo_dir})
@@ -4760,8 +4804,8 @@ def api_map_points():
             points.append({"path": path, "name": os.path.basename(path), "folder": where(path),
                            "lat": f["lat"], "lon": f["lon"], "model": f.get("model"), "date": f.get("date"),
                            "export": full if full and full != os.path.normpath(path) else None})
-    missing = copies.collapse(missing)
     truncated = len(points) > MAP_POINTS_MAX or len(missing) > MAP_POINTS_MAX
+    missing = copies.collapse(missing[:MAP_POINTS_MAX])       # (only what is shown: slow on /mnt/c)
     return jsonify({"points": points[:MAP_POINTS_MAX], "total": len(paths), "truncated": truncated,
                     "no_gps": [{"path": p, "name": os.path.basename(p), "folder": where(p)}
                                for p in missing[:MAP_POINTS_MAX]]})

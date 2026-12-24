@@ -16,17 +16,33 @@ import os
 from functions.constants import PHOTO_EXTENSIONS, skip_folder
 
 
-def shoot_root(path):
+def shoot_root(path, memo=None):
     """The nearest folder at or above ``path``'s folder that holds both
-    ``originals/`` and ``processed/``, or None."""
+    ``originals/`` and ``processed/``, or None. ``memo`` (a dict kept for one
+    batch of lookups) remembers each folder's answer."""
     folder = os.path.dirname(os.path.normpath(path)) if not os.path.isdir(path) else os.path.normpath(path)
+    seen = []
+    found = None
     while True:
+        if memo is not None and folder in memo:
+            found = memo[folder]
+            break
+        seen.append(folder)
         if os.path.isdir(os.path.join(folder, "originals")) and os.path.isdir(os.path.join(folder, "processed")):
-            return folder
+            found = folder
+            break
         parent = os.path.dirname(folder)
         if parent == folder:
-            return None
+            break
         folder = parent
+    if memo is not None:
+        for f in seen:
+            memo[f] = found
+    return found
+
+
+# The key under which a batch's ``indexes`` keeps its shoot_root memo (never a path)
+_ROOTS = ("shoot roots",)
 
 
 def _stem(name):
@@ -34,9 +50,9 @@ def _stem(name):
     return base.casefold() if ext.lower() in PHOTO_EXTENSIONS else None
 
 
-def _processed_of(path):
+def _processed_of(path, indexes=None):
     """(shoot's processed/ folder, path's parts below it), or (None, None)."""
-    shoot = shoot_root(path)
+    shoot = shoot_root(path, None if indexes is None else indexes.setdefault(_ROOTS, {}))
     if shoot is None:
         return None, None
     processed = os.path.join(shoot, "processed")
@@ -66,7 +82,7 @@ class Index:
 
 
 def _index_for(path, indexes):
-    processed, parts = _processed_of(path)
+    processed, parts = _processed_of(path, indexes)
     if processed is None:
         return None
     if processed not in indexes:
@@ -74,16 +90,16 @@ def _index_for(path, indexes):
     return indexes[processed]
 
 
-def is_full_export(path):
+def is_full_export(path, indexes=None):
     """Whether ``path`` is a photo directly in a folder named ``full`` under its shoot's processed/."""
-    processed, parts = _processed_of(path)
+    processed, parts = _processed_of(path, indexes)
     return processed is not None and len(parts) >= 2 and parts[-2] == "full" and _stem(parts[-1]) is not None
 
 
 def full_export_of(path, indexes=None):
     """The full export ``path`` is (itself) or is a copy of; None if it has none."""
     indexes = {} if indexes is None else indexes
-    if is_full_export(path):
+    if is_full_export(path, indexes):
         return os.path.normpath(path)
     index = _index_for(path, indexes)
     if index is None:
@@ -95,7 +111,7 @@ def full_export_of(path, indexes=None):
 def copies_of(path, indexes=None):
     """A full export's copies (sorted); [] for any other photo."""
     indexes = {} if indexes is None else indexes
-    if not is_full_export(path):
+    if not is_full_export(path, indexes):
         return []
     index = _index_for(path, indexes)
     stem = _stem(os.path.basename(path))
