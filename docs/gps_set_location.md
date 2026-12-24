@@ -12,12 +12,13 @@ The randomized spread feature prevents all photos from landing on the exact same
 
 ## What The Script Does
 
-1. Calls the [Geocod.io](https://www.geocod.io/) forward geocoding API with the location name.
-2. Gets the center latitude and longitude.
+1. Looks up the location name: with [Geocod.io](https://www.geocod.io/) (forward geocoding), or with the **offline places** downloaded in the web UI's Settings › Places (GeoNames: every town of 1,000 people or more). A name ending in a country other than the US or Canada ("Zurich, Switzerland", "Paris, France") goes to the offline places first, because Geocod.io would answer with a US namesake (Zurich, KS). Otherwise Geocod.io answers first, and the offline places are used when there's no key, the request fails, or Geocod.io finds nothing. `PHOTOSHELL_PLACES=offline` uses only the offline places.
+2. Gets the center latitude and longitude, and logs the place it found and where from (`Set GPS: Zürich, Zürich, Switzerland (offline places)`), so a namesake shows. An ambiguous offline name picks the most populous place and says so ("the biggest of 3 places named Paris").
 3. For each matching photo file:
    - Skips files that already have GPS (unless `--force` is used).
    - If spread is enabled, generates a random offset within the radius using uniform circular distribution.
    - Writes GPS latitude, longitude, and reference tags to EXIF via `exiftool`.
+   - A RAW with an XMP sidecar gets the same position in its sidecar (the step never creates one).
 
 ## Spread Algorithm
 
@@ -31,7 +32,7 @@ Supported units: **miles**, **km**, **yards**, **meters**. Conversion to degrees
 - `exiftool`
 - `curl`
 - `python3` (for URL encoding, JSON parsing, and random offset calculation)
-- `GEOCODIO_API_KEY` environment variable — get a free key at [geocod.io](https://www.geocod.io/). The free tier allows 2,500 lookups per day. See [pricing](https://www.geocod.io/pricing/).
+- A place source: the `GEOCODIO_API_KEY` environment variable (a free key at [geocod.io](https://www.geocod.io/); the free tier allows 2,500 lookups per day, see [pricing](https://www.geocod.io/pricing/)), or the offline places in `$PHOTOSHELL_DATA_DIR/geonames` (default `~/.local/share/photoshell/geonames`, downloaded from the web UI's Settings › Places).
 
 ## Usage
 
@@ -85,7 +86,7 @@ Done: 126 tagged, 2 skipped, 0 failed
 
 ## Limitations
 
-- Geocod.io coverage is strongest in the US and Canada. International locations may have lower accuracy.
+- Geocod.io covers the US and Canada. Elsewhere the offline places answer at city level (the town's centre), never a street address.
 - The spread radius is approximate — it uses a flat-earth approximation for degree conversion, which is accurate within a few miles but less precise at extreme latitudes or very large radii.
 - The script does not validate that the geocoded location is correct — review the coordinates in the output before processing large batches.
 

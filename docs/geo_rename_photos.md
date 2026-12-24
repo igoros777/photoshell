@@ -62,7 +62,7 @@ If metadata is missing:
 - `curl`
 - `jq`
 - standard shell tools used by the script: `find`, `sed`, `grep`, `awk`
-- Internet access for reverse geocoding (optional but recommended)
+- Internet access for reverse geocoding with Geocod.io, or the offline places (optional but recommended)
 
 ## Configuration
 
@@ -72,7 +72,9 @@ Set your geocod.io API key with environment variable:
 export GEOCODIO_API_KEY="your_api_key_here"
 ```
 
-If no API key is set, the script still runs and uses `mystery_town` for location.
+Without a key the script uses the **offline places** when they're downloaded (web UI: Settings › Places; `$PHOTOSHELL_DATA_DIR/geonames`): the nearest town of 1,000 people or more within 25 km, as "City, State, Country" (`Lewes, DE, USA`). They're also used when Geocod.io fails or has no address (outside the US and Canada), and alone with `PHOTOSHELL_PLACES=offline`. Offline answers aren't cached, so a key added later gets Geocod.io's precise address. Without a key and without offline places, the location is `mystery_town`.
+
+A RAW's XMP sidecar (`DSC_0001.xmp`) is renamed with it, and the sidecar's GPS position is used when it has one. If the sidecar's new name is taken, neither file is renamed (the file is reported as failed).
 
 ## Usage
 

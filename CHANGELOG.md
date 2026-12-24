@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.3.0 — 2026-12-24
+
+From the card to Lightroom: a card goes into a shoot in one step, checked and without duplicates; stars and captions set on a NEF reach Lightroom through its XMP sidecar; and the geo steps work without a key, without a network and outside the US and Canada.
+
+### Upgrading from 2.2.0
+- **RAW edits go to XMP sidecars only for shoots PhotoShell ingested.** A proprietary RAW (NEF, CR3, ARW…; not DNG) that already has a sidecar (`DSC_0001.xmp`, from Lightroom, Bridge or PhotoShell) is now always edited in it, merged (Lightroom's develop settings are kept). A RAW that came in through **Ingest from card** gets a new sidecar. Every other RAW (your older shoots) is edited inside the file as in 2.2. **Settings › RAW edits** can send every new edit inside the file instead; an existing sidecar is used either way.
+- **A sidecar's values win** wherever PhotoShell shows or searches a RAW: badges, the viewer, both searches, the catalog, the map, the inbox. Run a catalog **Build** once after upgrading so RAWs that already have a sidecar are indexed with its values (an Update re-indexes a RAW only when it or its sidecar changes).
+- **Geo steps now work offline once the places are downloaded** (Settings › Places, about 10 MB from GeoNames). Without a key they're no longer off; Set GPS Location looks up "…, Switzerland"-style names offline first, and logs the place it found.
+- **Set GPS Location (the CLI too) drops a stale XMP GPS copy on an EXIF write**, so a file never holds two positions; where EXIF can't be written and an older EXIF position can't be removed, the file is reported as failed (exit 3) and the run stays undoable.
+- **The data folder** `~/.local/share/photoshell` (or `$PHOTOSHELL_DATA_DIR`) holds the new settings (`settings.json`) and the offline places (`geonames/`).
+
+### Ingest from card
+- **Ingest from card…** in the folder menu: the card (a drive letter is found through WSL's mount table; an unmounted one gets the mount command), a new shoot (date from the card, name, made with Create Project Folders) or an existing one, a **Preview** per camera (new, already there, left on the card, free space), then **Start** with progress, MB/s, ETA and Cancel, and **Open for culling**.
+- Files are routed by camera (EXIF Model matched to the config's equipment names; an unknown camera is asked about and remembered) and type (`photos/raw`, `photos/dng`, `photos/jpg`, `videos/original`). Every copy is checked against the card (SHA-256) before it gets its name; nothing in the shoot is overwritten and nothing on the card is written. Shots already there (by capture time, camera and size; also renamed or in `_rejects/`) are skipped; a taken name gets `name (2).ext`, the same for both files of a pair.
+- The ingest is recorded in the shoot's Runs with a manifest, and can't be undone. Command line: `scripts/ingest_card.sh` (`-n` previews).
+
+### XMP sidecars for RAW
+- Edits (viewer, grid keys, map, inbox) of a RAW with a sidecar, or ingested by PhotoShell, write the fields' XMP forms into the sidecar; undo removes a sidecar an edit made (if unchanged) or restores an existing one, and Runs › Changes shows a sidecar's fields under its RAW's name.
+- Geo Rename moves a RAW's sidecar with it (and uses its GPS); Copyright, Scrub, Replace, Set GPS Location, GPS Gap Fill and Annotate keep an existing sidecar in line for the fields they change, and never create one.
+- The viewer's full metadata has a **Sidecar** group. The web UI help has a "RAW files and sidecars" section on Lightroom's Read Metadata from Files.
+
+### Offline places
+- **Settings › Places:** download, update or remove the offline places; choose "Geocod.io, offline places as a fallback" or "Offline places only". Reverse lookups give the nearest town within 25 km; forward lookups the most populous match (accents and case don't matter; "of N places named …" when ambiguous).
+
+### Fixes and smaller changes
+- Undoing an older NEF edit after a newer one no longer reports the NEF's embedded-preview positions as "changed since" (they aren't recorded any more, and old records' are ignored).
+- The inbox rechecks "changed since" when you approve: a field edited elsewhere after the page loaded is kept (and stays in the inbox, with a toast). Inbox keywords are chips, like the viewer's.
+- The copies' badges (Instagram versions) update after a placement or an approval; a re-read tile gets its keyword, caption and GPS badges back.
+- A run naming files in reference originals outside the open folder is refused; the scripts no longer walk into a shoot's `originals/` to find out it's skipped; a recursive run doesn't snapshot the originals its scripts skip; the map and copies are faster on large shoots.
+- A suggest run's temporary exclude list is deleted when the run ends.
+- An IPTC value cut inside a multi-byte character is reported as "too long for IPTC (kept whole in XMP)", not as not stored.
+
 ## 2.2.0 — 2026-12-23
 
 Your exports are the work; the camera originals are reference. A shoot's `originals` folder stays out of the way unless you ask for it, the map follows what the grid shows and lets you drag photos onto it to geotag them, and the AI's captions, keywords and headlines wait in an inbox for you to approve.

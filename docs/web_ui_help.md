@@ -234,6 +234,27 @@ As in Lightroom: **`0`–`5`** set the stars, **`X`** rejects, **`P`** picks, **
 - Tiles show a flag for picked photos, a red mark (and dimmed photo) for rejected ones, and ★N for stars. The **Rated** chip shows the photos with stars; search with `rating:>=3`, `has:rating`, `!rating`, `is:reject`, `is:pick`.
 - Every change is a recorded run: the Runs tab folds consecutive edits into one **Edits · N photos** row, which opens to each edit with its own Undo.
 
+## Ingest from card
+
+**Ingest from card…** (in the folder menu) copies a camera card into a shoot:
+
+1. **Card:** a drive letter (`D:\`) or a folder; the last one is remembered. Under WSL a drive letter is found wherever it's mounted (`/mnt/cdrom`, `/mnt/d`); if it isn't mounted, the dialog shows the command (`sudo mkdir -p /mnt/d && sudo mount -t drvfs D: /mnt/d`). PhotoShell only reads the card: nothing on it is ever changed (format it in the camera).
+2. **Shoot:** a new shoot (date, by default the card's earliest capture date, and a name; it's made in the library folder as `YYYY-MM-DD Name` in Create Project Folders' layout) or an existing one (the library's shoots, newest first, or Browse).
+3. **Preview** reads the card's EXIF and lists per camera the RAW, JPG and video files to copy, what the shoot already has, what stays on the card (e.g. `NIKON001.DSC`) and the free space. A camera the Create Project Folders config doesn't list asks where its files go (`photo_cameras/<model>` by default); the answer is remembered.
+4. **Start** copies with progress, MB/s, the time left and **Cancel**. Each file goes to `originals/<category>/<camera>/photos/raw` (RAW), `photos/dng` (DNG, where the category has it), `photos/jpg` (JPG, HEIC, TIFF) or `videos/original`, is checked against the card (SHA-256) and only then gets its name. A shot the shoot already has (also when renamed or moved to `_rejects/` since) is skipped; a new shot whose name is taken gets `name (2).ext`, with the same number for both files of a NEF+JPG pair. Nothing is overwritten.
+5. **Open for culling** opens the photos folder that got the most stills; **Open the shoot** opens the shoot.
+
+The ingest is listed in the shoot's Runs ("N copied · can't be undone": the card may be formatted since, and undoing would delete the only copies). Its record keeps a manifest of what was copied. On the command line: [`ingest_card.sh`](ingest_card.md).
+
+## Places (Settings)
+
+**Settings › Places** downloads the **offline places** (GeoNames, about 10 MB, CC BY 4.0): every town of 1,000 people or more. Then Geo Rename, Set GPS Location, Photo Summary and GoPro rename work without a Geocod.io key, without a network and outside the US and Canada:
+
+- **Reverse** (Geo Rename, Photo Summary, GoPro): the nearest town within 25 km, as "City, State, Country" (`Lewes, DE, USA`). Used when there's no key, the request fails, or Geocod.io has no address.
+- **Forward** (Set GPS Location): a name like "Zurich, Switzerland" or "Paris, France" goes to the offline places first (Geocod.io would answer with Zurich, KS); otherwise Geocod.io answers first. The step's log names the place found and where from.
+- **Place names from:** "Geocod.io, offline places as a fallback" or "Offline places only". The geo steps say which source they'll use, and are off only when there's neither a key nor offline places.
+- **Update** downloads them again; **Remove** deletes them. Offline answers aren't cached, so a key added later gets Geocod.io's precise address.
+
 ## RAW files and sidecars
 
 Stars, rejects, captions, headlines, keywords and GPS set in PhotoShell on a camera RAW file (NEF, NRW, CR2, CR3, ARW, ORF, RAF, RW2, PEF, SRW, X3F) go where Lightroom will find them:

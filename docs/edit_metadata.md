@@ -15,7 +15,17 @@ Each field is written to its IPTC and XMP twins, so Lightroom, Bridge and PhotoS
 | `--gps LAT,LON` | EXIF `GPSLatitude`/`GPSLongitude` with their N/S/E/W references (any XMP copy is removed), in signed decimal degrees (south and west negative) rounded to 6 decimals. Where a file's EXIF can't be written (multi-segment EXIF) the position goes to `XMP:GPSLatitude`/`XMP:GPSLongitude`, which carry their own sign, and the log says so |
 | `--clear-gps` | removes the position (EXIF and XMP) |
 
-The position is read back as a signed number and must match within 0.000001°. Set GPS Location writes positions the same way (`ps_write_gps` in `scripts/lib/common.sh`).
+The position is read back as a signed number and must match within 0.000001°. Set GPS Location writes positions the same way (`ps_write_gps` in `scripts/lib/common.sh`). Where EXIF can't be written and the file already held an older EXIF position, that copy is removed so the two can't disagree; if it can't be removed either, the file is reported as failed ("GPS in XMP; the file's EXIF still holds an older position", exit 3), and the run can still be undone.
+
+## RAW files: XMP sidecars
+
+For a proprietary camera RAW (NEF, NRW, CR2, CR3, ARW, ORF, RAF, RW2, PEF, SRW, X3F; not DNG) the edit may go to its XMP sidecar, `<name>.xmp` beside it, which is where Lightroom and Bridge read a RAW's metadata (`ps_edit_target` in `scripts/lib/common.sh`):
+
+1. The RAW **has a sidecar**: the edit goes into it, merged (everything else there, Lightroom's develop settings included, is kept).
+2. The RAW **came in through `ingest_card.sh`** (its shoot's `.photoshell/ingested.jsonl` names the shot) and `PHOTOSHELL_RAW_EDITS` isn't `inside`: a new sidecar is made from the RAW's own XMP, then edited.
+3. Otherwise the RAW itself is written, as for any other file.
+
+A sidecar gets each field's XMP twin only (`XMP-photoshop:Headline`, `XMP-dc:Description`, `XMP-dc:Subject`, `XMP-xmp:Rating`) and the position as signed `XMP-exif:GPSLatitude`/`GPSLongitude`. The log names it: `OK    DSC_0001.NEF (in DSC_0001.xmp)`. A dry run names the sidecar it would use without making it.
 
 ## Options
 
@@ -41,4 +51,4 @@ Exit status: 0 all edited, 1 usage error, 3 some files failed.
 
 ## From the web UI
 
-The viewer's fields and the star and flag keys (`0`–`5`, `X`, `U`; and `P`, which is a catalog change, not this script) run this script as the hidden **Edit metadata** step through the normal run path: the folder's lock, a before/after record and an entry in the Runs tab, so each edit can be undone. Edits are sent one at a time, in order; an edit made while a run holds the folder waits for it. The page never adds this step to the visible pipeline. The map's placements use it too (`edit_fields.gps`: `[latitude, longitude]`, or `null` to remove the position). An `edit_values` request (`[{"file": …, "fields": {…}}]`, instead of `edit_fields` and `files`) gives each photo its own fields in one run; the values are kept with the run as `values.jsonl`.
+The viewer's fields and the star and flag keys (`0`–`5`, `X`, `U`; and `P`, which is a catalog change, not this script) run this script as the hidden **Edit metadata** step through the normal run path: the folder's lock, a before/after record and an entry in the Runs tab, so each edit can be undone. Edits are sent one at a time, in order; an edit made while a run holds the folder waits for it. The page never adds this step to the visible pipeline. The map's placements use it too (`edit_fields.gps`: `[latitude, longitude]`, or `null` to remove the position). An `edit_values` request (`[{"file": …, "fields": {…}}]`, instead of `edit_fields` and `files`) gives each photo its own fields in one run; the values are kept with the run as `values.jsonl`. An entry's `expect` (`{field: value}`, what the page showed) leaves out a field whose value changed since; the reply's `changed_since` names them, and a request left with nothing to write starts no run (`job_id: null`). The web UI's setting **Settings › RAW edits** sets `PHOTOSHELL_RAW_EDITS`; an edit run also records each RAW's sidecar, so undo removes a sidecar the edit made (if it's unchanged since) or puts an existing one's fields back.

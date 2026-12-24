@@ -83,7 +83,7 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 ## Key Design Decisions
 
-**Local-first, no cloud.** Everything runs on the user's machine. The only external service is the optional Geocod.io API for reverse geocoding. Ollama runs locally.
+**Local-first, no cloud.** Everything runs on the user's machine. The only external services are the optional Geocod.io API for geocoding and the GeoNames download of the offline places, which starts only when the user asks for it in Settings. Ollama runs locally.
 
 **Bash scripts as the processing engine.** Each script is standalone — it works from the command line without the web UI. The UI orchestrates scripts but never replaces them. This means the CLI and UI always have feature parity.
 
@@ -123,6 +123,14 @@ PhotoShell is a local-first photo workflow toolkit. It has two layers: a set of 
 
 **The map follows the grid.** `POST /api/map_points` takes the grid's source (a folder and below, a search body, or a list of paths) and returns signed GPS points (from the catalog when fresh, else the per-file cache) and the photos without GPS; `map.js` draws them with Leaflet and sends placements through the edit queue.
 
+**The data folder and user settings.** `user_settings.py` keeps `<data folder>/settings.json` (`$PHOTOSHELL_DATA_DIR`, else `~/.local/share/photoshell`): `raw_edits` (`sidecar` | `inside`), `places` (`auto` | `offline`) and `cameras` (camera model → `category/equipment` for ingest). Written atomically under a lock; a broken file reads as the defaults. Every step gets them as `PHOTOSHELL_RAW_EDITS`, `PHOTOSHELL_PLACES` and `PHOTOSHELL_DATA_DIR` (`_step_env`). Tests point the folder at their own temp folder.
+
+**Ingest from card.** `scripts/ingest_card.sh` (arguments, the Create Project Folders config) runs `scripts/lib/ingest.py`: one exiftool read of the card's `DCIM`, routing by camera (EXIF Model matched to the config's equipment names) and type, and the shot identity run records use (`snapshots.fingerprint`, copied there and checked against it in a test). Already there: the shoot's `.photoshell/ingested.jsonl` (one line per verified file: source, destination, SHA-256, id, kind), or the same or a `name (N)` name in the destination or under `_rejects/`. Each copy is written to `.<name>.ps-ingest`, compared with `sha256sum`, given the card file's mtime and hard-linked into place (never replacing a file). `POST /api/ingest` resolves a drive letter through the drvfs mount table (`mounts.py`), runs the script as a job (its `@@ingest`, `@@ingest-summary` and `@@ingested` lines fill the job's result), locks and records the shoot (run kind `ingest` with `manifest.jsonl`, never undoable) and queues a catalog update.
+
+**XMP sidecars for RAW.** Where an edit of a proprietary RAW goes is decided per file in `common.sh` (`ps_edit_target`): an existing `<name>.xmp`; else, for a RAW whose identity is in its shoot's ingest records and `PHOTOSHELL_RAW_EDITS` isn't `inside`, a new sidecar seeded from the RAW's own XMP; else the RAW. Reads overlay a sidecar's fields on the RAW's record (`scripts/lib/sidecar_fields.py`, used by the catalog's script and, through `sidecars.py`, by the per-file cache, the file metadata endpoint and the summary): the search's cache key includes the sidecar's stat, and catalog rows store the newer of the two times, so Update and freshness checks follow a sidecar edit. Run records list each listed RAW's sidecar path (there or not); a sidecar a run made is a `created` change (undo removes it if unchanged), one an undo removed is `deleted` (undoing the undo makes it again). Renames move a sidecar with its RAW (`ps_move_with_sidecar`, an `@@rename` each), and the in-place steps bring an existing sidecar in line for the fields they changed (`ps_sidecar_sync`).
+
+**Offline places.** `scripts/lib/geonames.py` downloads GeoNames' `cities1000`, `admin1CodesASCII` and `countryInfo` into `<data folder>/geonames/` and builds `places.tsv` sorted by 1-degree cell, with `index.json` (each cell's byte range, and the countries) and `info.json`; a download builds a fresh folder and swaps it in. Reverse reads only the cells within 25 km (across the antimeridian; every meridian near a pole); forward scans the table for the most populous name match, narrowed by state, province or country. `ps_geocode_reverse`/`ps_geocode_forward` use it as the fallback (no key, a failed request, no Geocod.io answer) or first (a foreign country in the query, or `PHOTOSHELL_PLACES=offline`); its answers aren't cached.
+
 **One exiftool for reads.** `exiftool_service.py` keeps a small pool of `exiftool -stay_open` processes (`PHOTOSHELL_EXIFTOOL_POOL`, default 2) for thumbnails, the metadata panel, snapshots and preview values; the scripts run their own exiftool.
 
 ## Directory Structure
@@ -132,6 +140,9 @@ photoshell/
 ├── scripts/                    # Standalone bash processing scripts
 │   ├── *.sh                    # One script per workflow step
 │   ├── lib/common.sh           # Shared helper sourced by the photo scripts
+│   ├── lib/ingest.py           # ingest_card.sh's engine (plan, copy, identity)
+│   ├── lib/geonames.py         # Offline places (download, reverse, forward)
+│   ├── lib/sidecar_fields.py   # A RAW's sidecar fields and how they read
 │   ├── *.config.sh             # Folder scaffold configuration
 │   └── *.prompts.txt           # Ollama prompt templates
 ├── ui/flask/                   # Web UI (optional)
@@ -144,6 +155,9 @@ photoshell/
 │   ├── thumbs.py               # Disk thumbnail cache
 │   ├── listing.py              # Recursive listing, badges, folder summaries
 │   ├── search.py               # Runs a search on the catalog or via exiftool
+│   ├── sidecars.py             # XMP sidecars of RAW files (paths, reads)
+│   ├── user_settings.py        # The user's settings in the data folder
+│   ├── mounts.py               # A card by drive letter (WSL drvfs mounts)
 │   ├── requirements.txt        # Python dependencies (flask>=3.0)
 │   ├── functions/
 │   │   ├── constants.py        # Shared constants (extensions, labels, skipped folders)
