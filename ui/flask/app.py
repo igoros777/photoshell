@@ -895,12 +895,13 @@ def _originals_error(data, photo_dir):
 
 
 def _originals_env(job_id, folder):
-    """The scripts' own recursion leaves reference originals out unless the run included them
-    ("ci": on a case-insensitive volume, any spelling of originals/processed counts)."""
+    """The scripts' own recursion leaves reference originals out unless the run included them,
+    and rejects folders out always ("ci": on a case-insensitive volume, any spelling counts)."""
     from functions.constants import case_insensitive
+    mode = "ci" if case_insensitive(folder) else "1"
     if job_manager.hook(job_id, "include_originals"):
-        return {"PHOTOSHELL_SKIP_ORIGINALS": "0"}
-    return {"PHOTOSHELL_SKIP_ORIGINALS": "ci" if case_insensitive(folder) else "1"}
+        return {"PHOTOSHELL_SKIP_ORIGINALS": "0", "PHOTOSHELL_SKIP_REJECTS": mode}
+    return {"PHOTOSHELL_SKIP_ORIGINALS": mode, "PHOTOSHELL_SKIP_REJECTS": mode}
 
 
 def _edit_request_error(data):

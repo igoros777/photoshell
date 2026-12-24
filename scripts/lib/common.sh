@@ -193,14 +193,26 @@ ps_discover_files() {
 # command line behaves as before.
 #   PHOTOSHELL_SKIP_ORIGINALS=ci: the volume folds letter case, so any
 #   spelling (Originals, PROCESSED…) counts.
+# PHOTOSHELL_SKIP_REJECTS=1|ci (the web UI sets it for every run) also leaves
+# the Cull's _rejects folders below DIR out.
 ps_originals_prune_args() {
-  local dir="$1" found match
+  local dir="$1" found match rmatch
+  [[ "${dir}" == -* ]] && dir="./${dir}"
+  case "${PHOTOSHELL_SKIP_REJECTS:-0}" in
+    1) rmatch=-name ;;
+    ci) rmatch=-iname ;;
+    *) rmatch="" ;;
+  esac
+  if [[ -n "${rmatch}" ]]; then
+    while IFS= read -r -d '' found; do
+      printf '%s\0' -path "$(_ps_glob_quote "${found}")" -prune -o
+    done < <(find "${dir}" -mindepth 1 -name .photoshell -prune -o -type d "${rmatch}" _rejects -print0 -prune 2>/dev/null)
+  fi
   case "${PHOTOSHELL_SKIP_ORIGINALS:-0}" in
     1) match=-name ;;
     ci) match=-iname ;;
     *) return 0 ;;
   esac
-  [[ "${dir}" == -* ]] && dir="./${dir}"
   # A reference originals/ (a processed/ beside it) is printed and not walked
   # into; any other folder of that name is searched like the rest.
   local beside='[[ -n "$(find "${1%/*}" -mindepth 1 -maxdepth 1 -type d "$2" processed -print -quit 2>/dev/null)" ]]'

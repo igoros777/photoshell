@@ -59,6 +59,17 @@ def case_insensitive(folder):
         return False
 
 
+REJECTS = "_rejects"
+
+
+def is_rejects(name, parent=None):
+    """Whether ``name`` is a rejects folder (where the Cull moves rejected shots):
+    exactly ``_rejects``, or any spelling when ``parent`` is on a case-insensitive volume."""
+    if name == REJECTS:
+        return True
+    return parent is not None and name.casefold() == REJECTS and case_insensitive(parent)
+
+
 def is_reference_originals(name, siblings, parent=None):
     """A shoot's reference originals: a folder named ``originals`` beside a
     folder named ``processed`` (Create Project Folders' layout). The camera
@@ -111,13 +122,13 @@ def inside_reference_originals(path):
 
 def skip_folder(name, siblings, parent=None, include_originals=False):
     """True for a subfolder that never holds the user's photos: hidden
-    folders (.photoshell and the like) and Blur's output (analyzed/ and
-    scenes/ inside a folder, selected/ next to an analyzed/).
+    folders (.photoshell and the like), the Cull's _rejects/ and Blur's output
+    (analyzed/ and scenes/ inside a folder, selected/ next to an analyzed/).
 
     With ``parent`` (the folder holding ``name``), analyzed/ and scenes/
     count as Blur's only when they look like it, so a user's own folder of
     that name is listed; without it the names alone decide."""
-    if name.startswith("."):
+    if name.startswith(".") or is_rejects(name, parent):
         return True
     if not include_originals and is_reference_originals(name, siblings, parent):
         return True

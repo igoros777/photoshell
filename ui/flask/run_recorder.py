@@ -33,17 +33,18 @@ def target_files(photo_dir, recursive=False, files=None, skip_originals=False):
     rename videos, and a file outside the snapshot can't be undone. Hidden
     files and folders (``.photoshell`` with its run records) are skipped, and
     with ``skip_originals`` a shoot's reference originals below the folder
-    (the scripts leave them out of such a run too).
+    (the scripts leave them out of such a run too). Rejects folders below it
+    are always skipped, as the scripts do when the page runs them.
     """
     if files is not None:
         return [canonical(f) for f in files]
-    from functions.constants import is_reference_originals
+    from functions.constants import is_reference_originals, is_rejects
     root = os.path.realpath(photo_dir)
     found = []
     if recursive:
         for dirpath, dirnames, filenames in os.walk(root):
             names = set(dirnames)
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and not (
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and not is_rejects(d, dirpath) and not (
                 skip_originals and is_reference_originals(d, names, dirpath)))
             found.extend(os.path.join(dirpath, f) for f in filenames)
     else:
