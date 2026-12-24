@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.4.0 — 2026-12-24
+
+The first pass after the card dump, before Lightroom: a Cull tab that puts a shoot's shots in scenes, marks the sharpest of each, rates and rejects from the keyboard on both files of a NEF+JPG pair, and moves the rejects out of the shoot in one step you can undo.
+
+### Upgrading from 2.3.0
+- **`_rejects` folders are hidden like Blur's output.** A folder named `_rejects` (any spelling on a Windows drive) is left out of the grid, the counts, both searches, the map, the inbox and whole-folder runs, with or without Show originals. Opening it works as for any folder. If you already keep photos in a folder of that name, rename it.
+- **Rejects go to `<shoot>/_rejects/<the same path>`**, outside `originals/`, so a Lightroom import of `originals/` with its subfolders doesn't pick them up. PhotoShell never deletes them.
+- **The Cull's sharpness isn't Blur's score.** It's measured differently (the variance of the Laplacian, 0–1) and is meant for comparing shots of one scene. The Blur step and its view are unchanged.
+- **The grid's keys (`0`–`5`, `X`, `P`, `U` on the selection) act in the Thumbnails view only**, not under the Map or the Cull.
+- Each culled folder gets `.photoshell/cull.json` (its scores).
+
+### Cull
+- A **Cull** tab beside Thumbnails and Map. A RAW and its JPG (or HEIC), in one folder or in `raw/` and `jpg/` side by side, are one shot; everything done to a shot applies to both files and the RAW's sidecar.
+- Opening it scores the folder's shots once ("Preparing the cull: 212 of 352 shots", with Cancel): sharpness, a similarity fingerprint, capture time and the focus point. About 2.5 s per 30 Z9 frames; a reopened folder is instant, and writing stars or captions keeps the scores. `scripts/lib/cull_index.py` does it from the command line too.
+- **Scenes**: consecutive shots at most **Gap** seconds apart (5) that look alike (**Similarity**, 10 bits of 64). **Group: by similarity** shows near-duplicate groups across the whole folder instead. Both regroup at once. The sharpest shot of each that isn't rejected is marked **★ best**.
+- **Keys**: ←/→ within a scene, ↑/↓ between scenes (to their best), Home/End; `0`–`5`, `X`, `P`, `U` on the shot; **Space** opens the viewer; **Z** shows a 100% crop at the camera's AF point (Nikon) or the most detailed part; **Shift+X** rejects the rest of the scene. Every key is an edit through the page's queue, shown at once and put back if it fails.
+- **Pick suggested best (N)** picks each scene's best in one run (5 stars when there's no library catalog). **Move N rejects…** moves every rejected shot, NEF, JPG and sidecar together, to `_rejects/` in one run, listed in the culled folder's Runs and undone there; a shot whose name is already taken in `_rejects/`, or one of whose files can't be moved, isn't moved at all. Command line: `scripts/move_rejects.sh`.
+- **≈ N elsewhere** in "by time" mode jumps to a shot's near-duplicates in other scenes; the viewer lists a photo's near-duplicates under **Similar** where its folder was prepared.
+- The ingest dialog's **Open for culling** opens the photos folder on the Cull tab.
+
+### Fixes and smaller changes
+- Geo Rename keeps a file for a retry when Geocod.io couldn't be reached and the offline places have nothing nearby (it no longer names it as if there were nothing to find).
+- The search results' metadata footer shows a RAW's sidecar values; **Copy selected to…** copies a RAW's sidecar with it, under the same `(N)` name.
+- Ingest removes the temporary copies a killed run left in the shoot, and a new shoot that got nothing (a failed or cancelled ingest) isn't left behind as an empty folder.
+- A failed Offline places update keeps the places you had.
+- The catalog update after a run covers both where its files were and where they went (a move between folders, and its undo, no longer leave stale rows).
+
 ## 2.3.0 — 2026-12-24
 
 From the card to Lightroom: a card goes into a shoot in one step, checked and without duplicates; stars and captions set on a NEF reach Lightroom through its XMP sidecar; and the geo steps work without a key, without a network and outside the US and Canada.

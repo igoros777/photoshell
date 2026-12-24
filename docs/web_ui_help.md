@@ -115,7 +115,7 @@ The **Inbox** tab in the bottom panel collects the suggestions for the photos th
 
 ## Photos
 
-The grid shows every photo in the folder **and in its subfolders** (each with its subfolder under the name). **This level only** shows just the folder's own photos. Hidden folders (`.photoshell`) and Blur's output folders (`analyzed`, `scenes`, and `selected` beside `analyzed`) are never shown as photos.
+The grid shows every photo in the folder **and in its subfolders** (each with its subfolder under the name). **This level only** shows just the folder's own photos. Hidden folders (`.photoshell`), Blur's output folders (`analyzed`, `scenes`, and `selected` beside `analyzed`) and the Cull's `_rejects` folders are never shown as photos (opening `_rejects` itself shows its photos).
 
 **Reference originals.** In a shoot laid out by Create Project Folders, the camera files in `originals/` (beside `processed/`) are reference material: Sync reads their EXIF and names, and your exports in `processed/` are what you work on. So the shoot's `originals` folder is left out of the grid, the coverage counts, searches, the map, the inbox and whole-folder runs (also a step's own "Include subfolders"). **Show originals (N)** above the grid — shown when there are some — brings them back for the folder you have open; it switches off again when you open another folder. Opening `originals/` (or a folder inside it) shows its photos as usual.
 
@@ -127,7 +127,7 @@ Badges on each photo: picked, rejected (the photo is dimmed) or its stars, GPS, 
 - Stars and flags, as in Lightroom: `0`–`5` set the stars of the selected photos, `X` rejects them, `P` picks them (photos in the library) and `U` clears the flags. Each press is one recorded run, so the Runs tab can undo it.
 - The selection bar: **All**, **None**, **Invert** and **Copy selected to…** (makes copies in another folder; a name already there becomes "a (2).jpg", so nothing is overwritten).
 
-Three views: **Grid**, **Map** (see below) and **Blur** (before/after slider, after Detect Blurry Photos).
+Four views: **Grid**, **Map** (see below), **Cull** (see below) and **Blur** (before/after slider, after Detect Blurry Photos). The grid's keys (`0`–`5`, `X`, `P`, `U` on the selection) work in the Grid view only.
 
 ## Map
 
@@ -137,6 +137,32 @@ The map shows the photos the grid shows — the open folder and below, a search,
 - **Drag a marker** to move that photo. **Click a cluster** to select its photos in the grid.
 - **Place selected photos…** (keyboard friendly): with photos selected, click it, then click the point on the map — or press **Enter** to use the centre crosshair; **Esc** cancels.
 - Each placement is one edit: GPS is written to EXIF (with N/S/E/W) — or to XMP where a file's EXIF can't be written — rounded to 6 decimals. A full export's copies get the same position in the same run. It waits behind a run in the folder ("Waiting for the run in this folder to finish…"), then says "Placed N photos · Undo"; the Runs tab lists it.
+
+## Cull
+
+The **Cull** tab is for the first pass right after a card dump, before Lightroom sees the shoot: go through the shots scene by scene, keep the sharp ones, reject the rest, then move the rejects out of the shoot. Open the folder to cull (the camera's `photos` folder, or the shoot with **Show originals** ticked) and click **Cull**; **Open for culling** in the ingest dialog opens it there.
+
+- **Shots.** A RAW and its JPG (or HEIC) with the same name, in the same folder or in `raw/` (or `dng/`) and `jpg/` side by side, are one shot, shown from the JPG. Everything you do to a shot applies to both files (and the RAW's sidecar). Lightroom's `-Edit.tif` and `-HDR.dng` files are shots of their own. Videos are left out.
+- **Preparing.** The first time a folder is culled, its shots are scored: "Preparing the cull: 212 of 352 shots", with **Cancel** (what's scored is kept; **Score them** goes on later). About 2.5 s per 30 Z9 frames. The scores live in the folder's `.photoshell/cull.json`, so a reopened folder is instant; a shot keeps its scores while it's the same photo (writing stars or a caption doesn't redo it) and is scored again when another photo takes its name. See <a href="#" class="docs-internal-link" data-doc="cull_index">cull_index.md</a>.
+- **Scenes.** Consecutive shots no more than **Gap** seconds apart (5 by default) that also look alike (**Similarity**: how many of the 64 bits of their fingerprints may differ, 10 by default) are one scene. **Group: by similarity** shows near-duplicate groups across the whole folder instead, whenever they were taken. The sliders regroup at once. A shot without a capture time is a scene of its own.
+- **Best.** The sharpest shot of each scene that isn't rejected carries **★ best**. It's a suggestion: nothing is written until you pick it. The sharpness (0–1) compares shots of one scene; it isn't the Blur step's score.
+- **The strip and the shot.** The scene's shots run across the top with their sharpness, the best mark, stars, a flag when picked and ✕ (dimmed) when rejected; the header says "Scene 12 of 61 · 14:02:31 · 6 shots · 1 picked · 2 rejected". Below, the focused shot large, with its sharpness, stars, pick and time. In "by time", **≈ N elsewhere** says a shot has near-duplicates in other scenes and jumps to the first.
+- **Keys** (when no field has the focus):
+
+  | Key | Action |
+  |-----|--------|
+  | `←` / `→` | Previous / next shot in the scene |
+  | `↑` / `↓` | Previous / next scene (to its best shot) |
+  | `Home` / `End` | First / last scene |
+  | `0`–`5`, `X`, `P`, `U` | Stars, reject, pick, clear the flags, on both files of the shot |
+  | `Shift+X` | Reject every shot of the scene except the picked ones (or the best one) |
+  | `Space` | Open the viewer on the shot |
+  | `Z` | A 100% crop at the focus point (the camera's AF point when the file records it, as Nikon's do; else the most detailed part); `Z` again closes it |
+
+  Each key is an edit through the same queue as the grid's: the strip shows it at once, it's saved as a run (waiting behind a run in the folder), and a failed save puts the shot back as it was. Picks need the library catalog.
+- **Pick suggested best (N)** picks every scene's best shot not yet picked, in one run. Without a library catalog it gives them 5 stars instead, and says so.
+- **Move N rejects…** asks first ("Move 5 rejected shots (10 files) to …/_rejects/? You can undo it in Runs."), then moves every rejected shot to `<shoot>/_rejects/<the same path>`: NEF, JPG and sidecar together, or, if any of them can't be moved (a name already taken in `_rejects/`, a read-only folder), none of them. It's one run, recorded at the shoot and listed in the culled folder's Runs; **Undo** there (or in the toast) moves everything back. `_rejects/` is outside `originals/`, so a Lightroom import of `originals/` doesn't pick the rejects up, and PhotoShell leaves it out of the grid, searches, the map, the inbox and whole-folder runs. PhotoShell never deletes it. See <a href="#" class="docs-internal-link" data-doc="move_rejects">move_rejects.md</a>.
+- **Similar.** Where a folder (or one above it) has been prepared for the cull, the viewer lists a photo's near-duplicates under **Similar (N)**; click one to open it.
 
 ## Coverage chips
 
@@ -242,7 +268,7 @@ As in Lightroom: **`0`–`5`** set the stars, **`X`** rejects, **`P`** picks, **
 2. **Shoot:** a new shoot (date, by default the card's earliest capture date, and a name; it's made in the library folder as `YYYY-MM-DD Name` in Create Project Folders' layout) or an existing one (the library's shoots, newest first, or Browse).
 3. **Preview** reads the card's EXIF and lists per camera the RAW, JPG and video files to copy, what the shoot already has, what stays on the card (e.g. `NIKON001.DSC`) and the free space. A camera the Create Project Folders config doesn't list asks where its files go (`photo_cameras/<model>` by default); the answer is remembered.
 4. **Start** copies with progress, MB/s, the time left and **Cancel**. Each file goes to `originals/<category>/<camera>/photos/raw` (RAW), `photos/dng` (DNG, where the category has it), `photos/jpg` (JPG, HEIC, TIFF) or `videos/original`, is checked against the card (SHA-256) and only then gets its name. A shot the shoot already has (also when renamed or moved to `_rejects/` since) is skipped; a new shot whose name is taken gets `name (2).ext`, with the same number for both files of a NEF+JPG pair. Nothing is overwritten.
-5. **Open for culling** opens the photos folder that got the most stills; **Open the shoot** opens the shoot.
+5. **Open for culling** opens the photos folder that got the most stills on the [Cull](#cull) tab; **Open the shoot** opens the shoot.
 
 The ingest is listed in the shoot's Runs ("N copied · can't be undone": the card may be formatted since, and undoing would delete the only copies). Its record keeps a manifest of what was copied. On the command line: [`ingest_card.sh`](ingest_card.md).
 
@@ -294,7 +320,8 @@ Create a timestamped `.tar.gz` archive of the photo directory before processing.
 | `Alt+↑` / `Alt+↓` | On a pipeline step's name: move it up / down |
 | Arrows, `Enter` | In the grid: move, show in the inspector |
 | `Space` | Open the viewer (`Ctrl/Cmd+Space` selects or deselects the photo) |
-| `0`–`5`, `X`, `P`, `U` | Stars, reject, pick, clear the flags (the selected photos, or the photo in the viewer) |
+| `0`–`5`, `X`, `P`, `U` | Stars, reject, pick, clear the flags (the selected photos in the Grid view, the photo in the viewer, or the focused shot in the Cull) |
+| Arrows, `Home` / `End`, `Z`, `Shift+X` | In the Cull: move between shots and scenes, 100% crop, reject the rest of the scene (see [Cull](#cull)) |
 | `Ctrl/Cmd+Z` | In the viewer: undo the last change made there |
 | `Enter` / `Esc` | On the map, after **Place selected photos…**: place at the centre / cancel |
 
