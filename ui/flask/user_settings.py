@@ -33,7 +33,8 @@ def _path():
 
 
 def _camera_error(model, target):
-    if not isinstance(model, str) or not model.strip() or len(model) > 100 or any(ord(c) < 32 for c in model):
+    if (not isinstance(model, str) or not model.strip() or len(model) > 100 or "=" in model
+            or any(ord(c) < 32 for c in model)):
         return "a camera model must be a name"
     if target is None:
         return None

@@ -1250,6 +1250,13 @@ document.addEventListener("DOMContentLoaded", function() {
 
     function runSummary(run) {
         var c = run.counts || {};
+        if (run.kind === "ingest") {
+            var copied = [(c.copied || 0) + " copied"];
+            if (c.skipped) copied.push(c.skipped + " already there");
+            if (c.failed) copied.push(c.failed + " failed");
+            copied.push("can't be undone");
+            return copied.join(" \u00b7 ");
+        }
         var parts = [(c.changed || 0) + " changed"];
         if (c.renamed) parts.push(c.renamed + " renamed");
         if (c.skipped) parts.push(c.skipped + " skipped");
@@ -1258,6 +1265,7 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     function runCanUndo(run) {
+        if (run.undoable === false) return false;          // an ingest (the card may be formatted since)
         if (run.status === "running" || run.live_job_id || run.undone_by || run.recovering) return false;
         var c = run.counts || {};
         return run.kind === "project" ? !!(c.changed || c.renamed) : !!run.has_changes;

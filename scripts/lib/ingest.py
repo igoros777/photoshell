@@ -350,7 +350,9 @@ def plan(args):
         e.update(action="copy", camera=model, equipment="%s/%s" % (category, equip), unknown=unknown,
                  dest=os.path.join(shoot, "originals", category, equip, sub, os.path.basename(e["src"])))
     _already_there(entries, shoot)
-    summary = {"shoot": shoot, "date": date, "card": root, "new": not os.path.isdir(shoot), "cameras": {},
+    # (a new shoot's folder may exist already: the web UI makes it to lock it)
+    laid_out = os.path.isdir(os.path.join(shoot, "originals")) and os.path.isdir(os.path.join(shoot, "processed"))
+    summary = {"shoot": shoot, "date": date, "card": root, "new": not args.shoot and not laid_out, "cameras": {},
                "copy": 0, "skip": 0, "other": 0, "bytes": 0, "free": _free(shoot)}
     for e in entries:
         summary[e["action"] if e["action"] in ("skip", "other") else "copy"] += 1

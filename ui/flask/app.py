@@ -48,6 +48,7 @@ import listing
 import picks
 import runs
 import user_settings
+import mounts
 import search
 from functions.query import QueryError, normalize as normalize_query
 import thumbs
@@ -258,6 +259,13 @@ def _handle_machine_line(job_id, step_index, line):
     if suggest is not None:
         _keep_suggestion(job_id, suggest)
         return True
+    for kind in ("ingest", "ingest-summary", "ingested"):
+        item = _parse_at_line(line, kind)
+        if item is not None:
+            hook = job_manager.hook(job_id, "on_ingest")
+            if hook:
+                hook(kind, item)
+            return True
     return False
 
 
@@ -5039,6 +5047,172 @@ def _copy_files_job(job_id, files, dest):
             job_manager.update(job_id, status="done")
 
 
+# ---------------------------------------------------------------------------
+# Ingest from card
+# ---------------------------------------------------------------------------
+
+INGEST_NOT_UNDOABLE = ("An ingest can't be undone: the card may have been formatted since, and removing the "
+                       "copies would delete the only ones. Delete files by hand if you need to.")
+_INGEST_BAD_NAME = re.compile(r"[\\/:*?<>|\x00-\x1f]")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _ingest_hook(job_id, run):
+    """Collects an ingest's @@ingest / @@ingest-summary / @@ingested lines into the job's result
+    (and, for a real run, each verified file into the run's manifest.jsonl)."""
+    manifest = os.path.join(runs.run_dir(run), "manifest.jsonl") if run is not None else None
+
+    def hook(kind, item):
+        with job_manager.edit(job_id) as job:
+            if job is None:
+                return
+            result = job["result"]
+            if kind == "ingest":
+                job.setdefault("ingest_files", []).append(
+                    {k: item.get(k) for k in ("src", "dest", "action", "camera", "equipment", "kind", "size",
+                                              "camera_unknown")})
+            elif kind == "ingest-summary":
+                result["summary"] = item
+            elif kind == "ingested":
+                result["copied"] += 1
+                size = item.get("size")
+                result["bytes_copied"] += size if isinstance(size, int) and not isinstance(size, bool) else 0
+        if kind == "ingested" and manifest:
+            line = {k: item.get(k) for k in ("src", "dest", "size", "sha256", "id", "kind")}
+            try:
+                with open(manifest, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+            except OSError as exc:
+                job_manager.append(job_id, "[WARN] could not add %s to the run's manifest: %s\n"
+                                   % (os.path.basename(str(item.get("dest"))), exc))
+    return hook
+
+
+def _run_ingest(job_id, cmd, run, shoot, library, dry):
+    rc = _run_step(job_id, 0, cmd, tempfile.gettempdir())
+    with job_manager.edit(job_id) as job:
+        job["result"]["files"] = job.pop("ingest_files", [])
+        copied = job["result"]["copied"]
+        summary = job["result"].get("summary") or {}
+    cancelled = _cancel_requested(job_id)
+    if cancelled:
+        outcome = "cancelled"
+    elif rc in (0, PARTIAL_FAILURE_EXIT):
+        if rc == PARTIAL_FAILURE_EXIT:
+            _note_partial_failure(job_id, "Ingest", 0)
+        _finish_job(job_id, "Preview ready" if dry else "Ingest done")
+        outcome = "done"
+    else:
+        job_manager.update(job_id, status="failed")
+        job_manager.append(job_id, "\n*** The ingest stopped (see above) ***\n")
+        outcome = "failed"
+    if run is not None:
+        failed = max(0, (summary.get("copy") or 0) - copied) if outcome == "done" else 0
+        run.update(status=outcome, warnings=1 if rc == PARTIAL_FAILURE_EXIT else 0, finished_at=time.time(),
+                   has_changes=False, undoable=False,
+                   counts={"changed": 0, "renamed": 0, "skipped": summary.get("skip") or 0, "copied": copied,
+                           "failed": failed})
+        try:
+            runs.save_run(run)
+        except OSError as exc:
+            job_manager.append(job_id, "[WARN] could not save the run record: %s\n" % exc)
+    if not dry and copied and library:
+        _queue_catalog_update(library, shoot)
+
+
+@app.route("/api/ingest", methods=["POST"])
+def api_ingest():
+    """Preview (``dry_run``) or copy a camera card into a new or existing shoot (ingest_card.sh as a job).
+
+    ``{source, shoot | library + name + date, cameras: {model: "category/equipment"}, dry_run}``. A real
+    run into a new shoot needs the date (the preview found it); it locks the shoot and is recorded in
+    its Runs (kind "ingest", not undoable) with a manifest of what was copied.
+    """
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Send {source, shoot | library + name, ...}"}), 400
+    raw_source = str(body.get("source") or "").strip()
+    source, hint = mounts.resolve_source(raw_source)
+    if source is None:
+        if hint:
+            return jsonify({"error": "%s isn't mounted" % raw_source[:2].upper(), "hint": hint}), 400
+        return jsonify({"error": "No card folder at %s" % (raw_source or "(nothing)")}), 400
+    dry = body.get("dry_run") is True
+    cameras = body.get("cameras") or {}
+    if not isinstance(cameras, dict):
+        return jsonify({"error": "cameras maps a camera model to category/equipment"}), 400
+    for model, target in cameras.items():
+        problem = user_settings._camera_error(model, target)
+        if problem or not target:
+            return jsonify({"error": problem or "%s: say where its files go" % model}), 400
+    mappings = dict(user_settings.load()["cameras"], **cameras)
+    library = _library_arg(body.get("library"))
+    if body.get("shoot"):
+        shoot = _normalize_browser_path(str(body["shoot"]))
+        if not os.path.isdir(shoot):
+            return jsonify({"error": "No such shoot: %s" % body["shoot"]}), 400
+        args = ["--shoot", shoot]
+    else:
+        name, date = body.get("name"), body.get("date")
+        if not library:
+            return jsonify({"error": "library must be an existing folder"}), 400
+        if not isinstance(name, str) or not name.strip() or name.strip() in (".", "..") \
+                or _INGEST_BAD_NAME.search(name) or name != name.strip():
+            return jsonify({"error": "The shoot needs a name without / \\ : * ? < > |"}), 400
+        if date is not None and (not isinstance(date, str) or not _ISO_DATE.match(date)):
+            return jsonify({"error": "date is YYYY-MM-DD"}), 400
+        if not dry and not date:
+            return jsonify({"error": "A new shoot's date is required (the preview finds it)"}), 400
+        shoot = os.path.join(library, "%s %s" % (date, name)) if date else None
+        args = ["--library", library, "--name", name] + (["--date", date] if date else [])
+    for model, target in sorted(mappings.items()):
+        args += ["--camera", "%s=%s" % (model, target)]
+    cmd = ["bash", _script("ingest_card.sh"), source] + args + (["-n"] if dry else [])
+    run = None
+    try:
+        if dry:
+            job_id = job_manager.create("ingest", ["Preview ingest"])
+        else:
+            created = not os.path.exists(shoot)
+            try:
+                os.makedirs(shoot, exist_ok=True)
+            except OSError as exc:
+                return jsonify({"error": "Couldn't create %s: %s" % (shoot, exc.strerror or exc)}), 400
+            try:
+                job_id = job_manager.create("ingest", ["Ingest from card"], folder=shoot, lock="exclusive",
+                                            library=library)
+            except FolderBusy as busy:
+                if created:
+                    try:
+                        os.rmdir(shoot)
+                    except OSError:
+                        pass
+                return _busy_response(busy)
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    job_manager.update(job_id, result={"summary": None, "files": [], "copied": 0, "bytes_copied": 0})
+    if not dry:
+        try:
+            run = _create_run_registered(job_id, shoot, "ingest", ["Ingest from card"], [cmd])
+            run.update(undoable=False, source=raw_source)
+            runs.save_run(run)
+            job_manager.update(job_id, log_sink=_run_log_sink(run))
+            job_manager.append(job_id, "Run %s\n" % run["id"])
+        except runs.RunsNotWritable as exc:
+            job_manager.finish(job_id, "failed")
+            return jsonify({"error": "The shoot can't keep the ingest's record: %s" % exc}), 400
+        except Exception as exc:  # noqa: BLE001 - never leave the folder locked
+            return _setup_failed(job_id, exc)
+        if cameras:
+            try:
+                user_settings.save({"cameras": cameras})
+            except (OSError, ValueError) as exc:
+                job_manager.append(job_id, "[WARN] could not remember the camera folders: %s\n" % exc)
+    job_manager.update(job_id, on_ingest=_ingest_hook(job_id, run))
+    job_manager.start_thread(job_id, _run_ingest, job_id, cmd, run, shoot, library, dry)
+    return jsonify({"job_id": job_id, "run_id": run["id"] if run else None, "shoot": shoot, "source": source})
+
+
 def _display_path(raw):
     try:
         return _sanitize_path(raw, allow_line_breaks=True)
@@ -5142,6 +5316,8 @@ def _recover_job(job_id, folder):
 
 def _public_run(run):
     out = {k: v for k, v in run.items() if k not in ("argv", "unrecorded")}
+    if run.get("kind") == "ingest":
+        out["undoable"] = False
     out["live_job_id"] = _live_job_for_run(run["id"]) if run.get("status") == "running" else None
     live = job_manager.get(out["live_job_id"]) if out["live_job_id"] else None
     out["live_job_status"] = live["status"] if live else None
@@ -5364,6 +5540,8 @@ def api_run_undo(run_id):
         return jsonify({"error": "The run is still working"}), 409
     if run.get("undone_by"):
         return jsonify({"error": "This run was already undone"}), 409
+    if run.get("kind") == "ingest":
+        return jsonify({"error": INGEST_NOT_UNDOABLE}), 409
     recoverable = os.path.exists(os.path.join(runs.run_dir(run), "before.json.gz"))
     if run.get("kind") != "project" and not run.get("has_changes") and not recoverable:
         return jsonify({"error": "This run changed nothing that can be undone"}), 409

@@ -453,3 +453,11 @@ def test_coverage_chip_adds_its_step_in_canonical_order():
     assert "insertCanonical" in body and "setStepEnabled(" in body and "cb.click()" not in body
     main = (Path(__file__).resolve().parents[1] / "ui" / "flask" / "static" / "js" / "main.js").read_text()
     assert re.search(r"window\.PS_BUILDER = \{[^}]*insertCanonical", main)
+
+
+def test_runs_panel_offers_no_undo_for_an_ingest():
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    body = app_js[app_js.index("function runCanUndo(run)"):]
+    body = body[:body.index("\n    }\n")]
+    assert "run.undoable === false" in body
+    assert "can't be undone" in app_js[app_js.index("function runSummary(run)"):]
