@@ -160,12 +160,32 @@ def test_sidecar_edit_undo_deletes_a_created_sidecar(client, new_shoot):
 
 def test_sidecar_edit_undo_leaves_it_if_changed_since(client, new_shoot):
     nef = new_shoot / "DSC_0001.NEF"
-    run = _api_edit(client, new_shoot, [nef], {"rating": 3})
     side = new_shoot / "DSC_0001.xmp"
+    # a field added by hand since: the sidecar stays with it; what the run wrote is taken back
+    run = _api_edit(client, new_shoot, [nef], {"rating": 3})
     subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-xmp:Label=Green", str(side)], check=True)
     undo = _undo(client, new_shoot, run["id"])
     assert side.exists() and read_tag(side, "XMP-xmp:Label") == "Green"
-    assert [s["reason"] for s in undo["skipped_items"]] == ["changed since"]
+    assert read_tag(side, "XMP-xmp:Rating") == "" and undo["skipped_items"] == []
+    # a field the run wrote, changed by hand since: kept, and said so
+    os.unlink(side)
+    run = _api_edit(client, new_shoot, [new_shoot / "DSC_0002.NEF"], {"rating": 3})
+    side2 = new_shoot / "DSC_0002.xmp"
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-XMP-xmp:Rating=5", str(side2)], check=True)
+    undo = _undo(client, new_shoot, run["id"])
+    assert read_tag(side2, "XMP-xmp:Rating") == "5"
+    assert [(s["what"], s["reason"]) for s in undo["skipped_items"]] == [("XMP-xmp:Rating", "changed since")]
+
+
+def test_undoing_two_edits_newest_first_removes_the_created_sidecar(client, new_shoot):
+    nef = new_shoot / "DSC_0001.NEF"
+    original = _snapshot(new_shoot)
+    first = _api_edit(client, new_shoot, [nef], {"rating": 4})          # makes the sidecar
+    second = _api_edit(client, new_shoot, [nef], {"caption": "Fountain at dusk"})
+    assert _undo(client, new_shoot, second["id"])["skipped_items"] == []
+    undo = _undo(client, new_shoot, first["id"])
+    assert undo["skipped_items"] == [] and not (new_shoot / "DSC_0001.xmp").exists()
+    assert _snapshot(new_shoot) == original
 
 
 def test_existing_sidecar_edit_undo_restores_its_tags(client, old_shoot):

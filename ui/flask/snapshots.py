@@ -318,14 +318,33 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
                 skip(current, "file", "outside this folder")
                 continue
             if entry.get("created"):
-                # a sidecar the run made: removed if it's as the run left it
+                # a sidecar the run made: removed if it holds just what the run
+                # left (a later run's undo may have rewritten it, unchanged);
+                # else what the run wrote is taken back, tag by tag
                 if not os.path.lexists(current):
                     continue
-                if entry.get("state") and file_state(current) == entry["state"]:
+                now = snapshot([current])[0].get(current, {})
+                wrote = {t: a for t, (_b, a) in entry["tags"].items() if not is_layout(t)}
+                have = {t: v for t, v in now.items() if not t.startswith("~") and not is_layout(t)}
+                if have == wrote:
                     os.unlink(current)
                     result["restored_files"] += 1
-                else:
-                    skip(current, "sidecar", "changed since")
+                    continue
+                deletions = []
+                for tag, after in wrote.items():
+                    if tag == "XMP-x:XMPToolkit":
+                        continue            # (exiftool writes it on every change)
+                    if have.get(tag) != after:
+                        if tag in have:
+                            skip(current, tag, "changed since")
+                    else:
+                        deletions.append(tag)
+                if deletions:
+                    error = _write_tags(current, {}, deletions)
+                    if error:
+                        skip(current, "tags", "write failed: %s" % error)
+                    else:
+                        result["restored_tags"] += len(deletions)
                 continue
             if entry.get("deleted"):
                 # a sidecar an undo removed (undoing that undo): made again with its tags
