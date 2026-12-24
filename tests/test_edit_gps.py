@@ -95,3 +95,26 @@ def test_edit_gps_undo_exact(client, tmp_path):
     assert r.status_code == 200, r.get_json()
     assert _wait(r.get_json()["job_id"])["status"] == "done"
     assert read_tag(b, "GPSLatitude") == ""
+
+
+def test_edit_gps_xmp_fallback_undo_exact(client, tmp_path, monkeypatch):
+    # EXIF GPS can't be written (the stub), so the position goes to XMP; undo must still be exact
+    shoot = tmp_path / "shoot"
+    a = make_jpeg(shoot / "a.jpg", {"Model": "X-T3"})
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "exiftool", EXIFTOOL_NO_EXIF_GPS)
+    monkeypatch.setenv("REAL_EXIFTOOL", shutil.which("exiftool"))
+    monkeypatch.setenv("PATH", str(bin_dir) + ":" + __import__("os").environ["PATH"])
+    original = _snapshot(shoot)
+    body = {"enable_edit_metadata": True, "photo_dir": str(shoot), "files": {str(shoot): [str(a)]},
+            "edit_fields": {"gps": [-38.7745, -75.1393]}}
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 200, r.get_json()
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    assert abs(float(read_tag(a, "XMP:GPSLatitude", numeric=True)) + 38.7745) < 1e-6
+    assert read_tag(a, "EXIF:GPSLatitude") == ""
+    run_id = runs.list_runs(str(shoot))[0]["id"]
+    u = _post(client, "/api/runs/%s/undo" % run_id, {"dir": str(shoot)})
+    assert u.status_code == 202, u.get_json()
+    assert _wait(u.get_json()["job_id"])["status"] == "done"
+    assert _snapshot(shoot) == original

@@ -25,6 +25,15 @@ SNAPSHOT_ARGS = ["-n", "-G1", "-a", "-struct", "-fast2", "-EXIF:all", "-IPTC:all
                  "-File:ImageWidth", "-File:ImageHeight", "-x", "IPTC:CodedCharacterSet"]
 _EXCLUDED_GROUPS = {"MakerNotes", "Composite", "File", "System", "ExifTool"}
 _EXCLUDED_NAME = re.compile(r"(Offsets?|Length|ByteCounts|ThumbnailImage|PreviewImage)$")
+# Where a file keeps its image blocks (a NEF's embedded previews move when
+# exiftool rewrites it): positions, not metadata. Never recorded, and ignored
+# in records made before they were left out.
+LAYOUT_TAGS = frozenset(["JpgFromRawStart", "OtherImageStart", "PreviewImageStart", "MPImageStart",
+                         "ThumbnailOffset", "StripOffsets", "TileOffsets"])
+
+
+def is_layout(tag):
+    return tag.split(":", 1)[-1] in LAYOUT_TAGS
 
 
 # Not restorable, but its loss must be reported: an embedded thumbnail
@@ -38,7 +47,7 @@ def _keep(tag, value):
     if tag == "SourceFile" or ":" not in tag:
         return False
     group, name = tag.split(":", 1)
-    if group in _EXCLUDED_GROUPS or _EXCLUDED_NAME.search(name):
+    if group in _EXCLUDED_GROUPS or name in LAYOUT_TAGS or _EXCLUDED_NAME.search(name):
         return False
     return not (isinstance(value, str) and value.startswith("(Binary data"))
 
@@ -329,12 +338,13 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
             thumbnail_lost = "embedded thumbnail" in entry.get("lost", [])
             if thumbnail_lost:
                 skip(current, "embedded thumbnail", "can't be restored")
-            if not entry["tags"]:
+            tags = {t: v for t, v in entry["tags"].items() if not is_layout(t)}
+            if not tags:
                 continue
             if now is None:                 # (a rename back doesn't change the content read above)
                 now = snapshot([current])[0].get(current, {})
             values, deletions = {}, []
-            for tag, (before, after) in entry["tags"].items():
+            for tag, (before, after) in tags.items():
                 if thumbnail_lost and tag.startswith("IFD1:"):
                     continue        # IFD1 describes the thumbnail; without it, leave IFD1 out
                 if now.get(tag) != after:
