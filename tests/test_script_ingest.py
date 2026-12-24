@@ -158,3 +158,202 @@ def test_shot_id_matches_the_undo_identity(tmp_path, card):
         src = files[name]["src"]
         snap = snapshots.snapshot([src])[0][src]
         assert files[name]["id"] == snap[snapshots.IDENTITY], name
+
+
+# ---------------------------------------------------------------------------
+# Copying (Task 7)
+# ---------------------------------------------------------------------------
+
+import hashlib
+import shutil
+import signal
+import subprocess
+import time
+
+from script_helpers import SCRIPTS, write_stub
+
+ZERO = "0" * 64
+# Hashes like sha256sum, except the copy of DSC_0002.JPG, which never matches
+WRONG_SHA = r'''
+"$REAL_SHA" "$@" | sed -E '/\.DSC_0002\.JPG\.ps-ingest$/ s/^[0-9a-f]{64}/%s/'
+''' % ZERO
+SLOW_SHA = 'sleep 0.6; exec "$REAL_SHA" "$@"'
+
+
+def _sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def _manifest(shoot):
+    path = shoot / ".photoshell" / "ingested.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _shoot(tmp_path):
+    return tmp_path / "lib" / "2026-10-10 Winterthur"
+
+
+def _run(tmp_path, card, *extra, **kw):
+    return ingest(card, "--library", tmp_path / "lib", "--name", "Winterthur", *extra, **kw)
+
+
+def _media(shoot):
+    """The shoot's files (not its .photoshell records), relative to it."""
+    out = []
+    for folder, dirs, files in os.walk(shoot):
+        dirs[:] = [d for d in dirs if d != ".photoshell"]
+        out += [os.path.relpath(os.path.join(folder, f), shoot) for f in files]
+    return sorted(out)
+
+
+def _temps(*roots):
+    return [os.path.join(f, n) for r in roots for f, _, names in os.walk(r) for n in names if n.endswith(".ps-ingest")]
+
+
+Z9_DIR = "originals/photo_cameras/Z9"
+ALL = sorted([Z9_DIR + "/photos/raw/DSC_000%d.NEF" % n for n in (1, 2, 3)]
+             + [Z9_DIR + "/photos/jpg/DSC_000%d.JPG" % n for n in (1, 2, 3)]
+             + [Z9_DIR + "/videos/original/DSC_0004.MOV"])
+
+
+def test_ingest_copies_and_verifies(tmp_path, card):
+    proc = _run(tmp_path, card)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    shoot = _shoot(tmp_path)
+    assert (shoot / "processed" / "photos" / "exports" / "full").is_dir()      # Create Project Folders' layout
+    assert _media(shoot) == ALL
+    done = lines(proc, "ingested")
+    assert len(done) == 7
+    for e in done:
+        assert _sha(e["src"]) == _sha(e["dest"]) == e["sha256"]
+        assert os.stat(e["src"]).st_mtime_ns == os.stat(e["dest"]).st_mtime_ns
+        assert e["size"] == os.path.getsize(e["dest"])
+    assert _manifest(shoot) == done
+    assert {(e["kind"], bool(e["id"])) for e in done} == {("raw", True), ("jpg", True), ("video", True)}
+    assert _temps(shoot) == []
+
+
+def test_ingest_never_writes_the_card(tmp_path, card):
+    marker = tmp_path / "marker"
+    before = tree(card)
+    time.sleep(0.05)
+    marker.write_text("")
+    os.utime(marker)
+    proc = _run(tmp_path, card)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert tree(card) == before
+    newer = subprocess.run(["find", str(card), "-newer", str(marker)], capture_output=True, text=True).stdout.split()
+    assert newer == []
+
+
+def test_ingest_cancel_leaves_no_temp_files(tmp_path, card):
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "sha256sum", SLOW_SHA)
+    env = dict(os.environ, PHOTOSHELL_PROGRESS="1", REAL_SHA=shutil.which("sha256sum"),
+               PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+    proc = subprocess.Popen(["bash", str(SCRIPTS / "ingest_card.sh"), str(card), "--library", str(tmp_path / "lib"),
+                             "--name", "Winterthur"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            env=env, start_new_session=True)
+    seen = []
+    for line in proc.stdout:
+        seen.append(line)
+        if line.startswith("@@ingested "):
+            break
+    time.sleep(0.3)                                  # inside the next file's check
+    os.killpg(proc.pid, signal.SIGTERM)
+    proc.wait(timeout=20)
+    shoot = _shoot(tmp_path)
+    assert _temps(shoot, card) == [], "".join(seen)
+    recorded = _manifest(shoot)
+    assert 1 <= len(recorded) < 7
+    for e in recorded:
+        assert os.path.exists(e["dest"]) and _sha(e["dest"]) == e["sha256"]
+    again = _run(tmp_path, card)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _media(shoot) == ALL                      # nothing twice, no "(2)"
+    assert len(_manifest(shoot)) == 7
+
+
+def test_ingest_skips_what_is_there(tmp_path, card):
+    assert _run(tmp_path, card).returncode == 0
+    shoot = _shoot(tmp_path)
+    stamps = {p: os.stat(shoot / p).st_mtime_ns for p in ALL}
+    proc = _run(tmp_path, card)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert {e["action"] for e in lines(proc, "ingest") if e["kind"] != "other"} == {"skip"}
+    assert lines(proc, "ingested") == []
+    summary = lines(proc, "ingest-summary")[0]
+    assert (summary["copy"], summary["skip"], summary["bytes"]) == (0, 7, 0)
+    assert {p: os.stat(shoot / p).st_mtime_ns for p in ALL} == stamps
+    assert len(_manifest(shoot)) == 7
+
+
+def test_ingest_completes_a_half_copied_pair(tmp_path, card):
+    assert _run(tmp_path, card).returncode == 0
+    shoot = _shoot(tmp_path)
+    # an earlier ingest that copied DSC_0001.NEF but stopped before its JPG
+    (shoot / Z9_DIR / "photos/jpg/DSC_0001.JPG").unlink()
+    kept = [e for e in _manifest(shoot) if not e["dest"].endswith("DSC_0001.JPG")]
+    (shoot / ".photoshell" / "ingested.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept))
+    proc = _run(tmp_path, card)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [os.path.basename(e["dest"]) for e in lines(proc, "ingested")] == ["DSC_0001.JPG"]
+    assert _media(shoot) == ALL
+
+
+def test_ingest_suffixes_both_files_of_a_clashing_pair(tmp_path, card):
+    shoot = _shoot(tmp_path)
+    other = dict(Z9, DateTimeOriginal="2025:01:01 09:00:00", SubSecTimeOriginal="99")
+    make_nef(shoot / Z9_DIR / "photos/raw/DSC_0001.NEF", other)     # another shot, same name (the counter wrapped)
+    make_jpeg(shoot / Z9_DIR / "photos/jpg/DSC_0001.JPG", other)
+    theirs = {p: _sha(shoot / Z9_DIR / p) for p in ("photos/raw/DSC_0001.NEF", "photos/jpg/DSC_0001.JPG")}
+    proc = ingest(card, "--shoot", shoot)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    plan = by_name(proc)
+    assert plan["DSC_0001.NEF"]["action"] == "clash" and plan["DSC_0001.JPG"]["action"] == "clash"
+    assert plan["DSC_0001.NEF"]["dest"].endswith("/photos/raw/DSC_0001 (2).NEF")
+    assert plan["DSC_0001.JPG"]["dest"].endswith("/photos/jpg/DSC_0001 (2).JPG")
+    assert {p: _sha(shoot / Z9_DIR / p) for p in theirs} == theirs            # nothing overwritten
+    assert _sha(shoot / Z9_DIR / "photos/raw/DSC_0001 (2).NEF") == _sha(card / "DCIM/100NCZ_9/DSC_0001.NEF")
+    # one file of a pair clashing: the other is already there under the plain name
+    (shoot / Z9_DIR / "photos/jpg/DSC_0002.JPG").unlink()
+    make_jpeg(shoot / Z9_DIR / "photos/jpg/DSC_0002.JPG", other)
+    (shoot / Z9_DIR / "photos/raw/DSC_0001 (2).NEF").unlink()
+    (shoot / ".photoshell" / "ingested.jsonl").unlink()
+    proc = ingest(card, "--shoot", shoot)
+    plan = by_name(proc)
+    assert plan["DSC_0002.NEF"]["action"] == "skip"
+    assert plan["DSC_0002.JPG"]["action"] == "clash" and plan["DSC_0002.JPG"]["dest"].endswith("DSC_0002 (2).JPG")
+    # DSC_0001.JPG (2) is there (this card's): its NEF takes the same suffix
+    assert plan["DSC_0001.JPG"]["action"] == "skip" and plan["DSC_0001.JPG"]["dest"].endswith("DSC_0001 (2).JPG")
+    assert plan["DSC_0001.NEF"]["dest"].endswith("DSC_0001 (2).NEF") and plan["DSC_0001.NEF"]["action"] == "clash"
+
+
+def test_ingest_skips_shots_since_rejected_or_renamed(tmp_path, card):
+    assert _run(tmp_path, card).returncode == 0
+    shoot = _shoot(tmp_path)
+    for name, sub in (("DSC_0002.NEF", "photos/raw"), ("DSC_0002.JPG", "photos/jpg")):
+        target = shoot / "_rejects" / Z9_DIR / sub / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(shoot / Z9_DIR / sub / name, target)
+    os.rename(shoot / Z9_DIR / "photos/raw/DSC_0003.NEF", shoot / Z9_DIR / "photos/raw/Winterthur_0003.NEF")
+    os.rename(shoot / Z9_DIR / "photos/jpg/DSC_0003.JPG", shoot / Z9_DIR / "photos/jpg/Winterthur_0003.JPG")
+    proc = _run(tmp_path, card)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert lines(proc, "ingested") == []
+    # without the ingest records, a reject is still recognised in _rejects/
+    (shoot / ".photoshell" / "ingested.jsonl").unlink()
+    plan = by_name(_run(tmp_path, card, "-n"))
+    assert plan["DSC_0002.NEF"]["action"] == "skip" and plan["DSC_0002.JPG"]["action"] == "skip"
+
+
+def test_ingest_verify_failure_exit_3(tmp_path, card):
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "sha256sum", WRONG_SHA)
+    proc = _run(tmp_path, card, stub_dir=bin_dir, env={"REAL_SHA": shutil.which("sha256sum")})
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    shoot = _shoot(tmp_path)
+    assert Z9_DIR + "/photos/jpg/DSC_0002.JPG" not in _media(shoot)
+    assert len(_media(shoot)) == 6 and _temps(shoot) == []
+    assert not [e for e in _manifest(shoot) if e["dest"].endswith("DSC_0002.JPG")]
+    assert "FAIL" in proc.stdout and "DSC_0002.JPG" in proc.stdout

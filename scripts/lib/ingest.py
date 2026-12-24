@@ -14,17 +14,35 @@ Machine lines (PHOTOSHELL_PROGRESS=1):
 ``id`` is a shot's identity as run records keep it (capture time, sub-seconds,
 camera model and image size: snapshots.fingerprint); files without one (most
 videos) are known by name and size instead ("~NAME|SIZE").
+
+Already there (action "skip"): the shoot's ingest records
+(``.photoshell/ingested.jsonl``) name the shot (id and kind), so a shot since
+renamed or moved away isn't copied back; or a file of the same name (or one of
+our "name (N)" names) in its destination folder, or in ``_rejects/`` at the
+same place, is the same shot. A new shot whose name is taken by another one
+gets "name (N).ext" (action "clash"), and every file of its pair (same name
+in the same card folder) gets the same N.
+
+A real run copies each file to ``.<name>.ps-ingest`` beside its destination,
+compares sha256sum's hash of the copy and of the card's file (one retry),
+gives the copy the card file's modification time and only then its name,
+never replacing a file. Each verified file is printed
+(``@@ingested {"src","dest","sha256","id","kind","size"}``) and added to the
+ingest records. A cancelled run leaves no temporary file behind.
 """
 
 import argparse
 import datetime
+import errno
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 RAW = {"nef", "nrw", "cr2", "cr3", "arw", "orf", "raf", "rw2", "pef", "srw", "x3f"}
 DNG = {"dng"}
@@ -39,6 +57,17 @@ READ_ARGS = ["-j", "-n", "-G1", "-a", "-fast2", "-q", "-q", "-ExifIFD:DateTimeOr
 
 class UsageError(Exception):
     pass
+
+
+class CopyFailed(Exception):
+    pass
+
+
+class Cancelled(BaseException):
+    pass
+
+
+MANIFEST = os.path.join(".photoshell", "ingested.jsonl")
 
 
 def machine(kind, obj):
@@ -320,6 +349,7 @@ def plan(args):
             sub = "photos/dng" if "photos/dng" in cameras.subfolders(category) else "photos/raw"
         e.update(action="copy", camera=model, equipment="%s/%s" % (category, equip), unknown=unknown,
                  dest=os.path.join(shoot, "originals", category, equip, sub, os.path.basename(e["src"])))
+    _already_there(entries, shoot)
     summary = {"shoot": shoot, "date": date, "card": root, "new": not os.path.isdir(shoot), "cameras": {},
                "copy": 0, "skip": 0, "other": 0, "bytes": 0, "free": _free(shoot)}
     for e in entries:
@@ -335,6 +365,101 @@ def plan(args):
         cam["bytes"] += e["size"]
         summary["bytes"] += e["size"]
     return entries, summary
+
+
+def read_manifest(shoot):
+    """{(id, kind): dest} from the shoot's ingest records."""
+    known = {}
+    try:
+        with open(os.path.join(shoot, MANIFEST), encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    item = json.loads(line)
+                    known[(item["id"], item["kind"])] = item.get("dest")
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        pass
+    return known
+
+
+def _suffixed(path, n):
+    base, ext = os.path.splitext(path)
+    return "%s (%d)%s" % (base, n, ext)
+
+
+def _already_there(entries, shoot):
+    """Mark what the shoot already has as "skip" and pick "name (N)" for new
+    shots whose name is taken (the same N for every file of a pair)."""
+    known = read_manifest(shoot)
+    wanted = [e for e in entries if e["action"] == "copy"]
+    rejects = os.path.join(shoot, "_rejects")
+
+    def candidates(e):
+        """Existing files that may be this shot: its name and our (N) names, here and in _rejects/."""
+        rel = os.path.relpath(e["dest"], shoot)
+        out = []
+        for base in (e["dest"], os.path.join(rejects, rel)):
+            if os.path.lexists(base):
+                out.append((base, 1))
+            n = 2
+            while os.path.lexists(_suffixed(base, n)):
+                out.append((_suffixed(base, n), n))
+                n += 1
+        return out
+
+    found = {id(e): candidates(e) for e in wanted if (e["id"], e["kind"]) not in known}
+    records = read_exif(sorted({p for c in found.values() for p, _ in c}))
+    for e in wanted:
+        if (e["id"], e["kind"]) in known:
+            e.update(action="skip", dest=known[(e["id"], e["kind"])] or e["dest"], suffix=None)
+            continue
+        e["suffix"] = None
+        name = os.path.basename(e["src"])
+        for path, n in found[id(e)]:
+            size = os.path.getsize(path) if os.path.isfile(path) else -1
+            if shot_id(records.get(path, {}), name, size) == e["id"] and (size == e["size"] or e["id"][0] != "~"):
+                e.update(action="skip", dest=path, suffix=n)
+                break
+        else:
+            if os.path.lexists(e["dest"]):
+                e["action"] = "clash"
+    # Pairs: the files of one shot (same name, same card folder) share a suffix
+    planned = set()
+    groups = {}
+    for e in entries:
+        if e["action"] in ("copy", "clash", "skip") and e.get("dest"):
+            groups.setdefault(_stem(e["src"]), []).append(e)
+    for members in groups.values():
+        new = [m for m in members if m["action"] in ("copy", "clash")]
+        if not new:
+            continue
+        taken = [m.get("suffix") for m in members if m["action"] == "skip" and (m.get("suffix") or 1) > 1]
+        if not any(m["action"] == "clash" for m in new) and not taken:
+            for m in new:
+                planned.add(m["dest"].casefold())
+            continue
+        n = taken[0] if taken else 2
+        while any(os.path.lexists(_suffixed(m["dest"], n)) or _suffixed(m["dest"], n).casefold() in planned
+                  for m in new):
+            n += 1
+        for m in new:
+            m.update(action="clash", dest=_suffixed(m["dest"], n))
+            planned.add(m["dest"].casefold())
+    # Two card files for the same new name (e.g. two cameras' DSC_0001.JPG): the later one moves on
+    seen = set()
+    for e in entries:
+        if e["action"] not in ("copy", "clash"):
+            continue
+        key = e["dest"].casefold()
+        if key in seen:
+            plain = e["dest"]
+            n = 2
+            while os.path.lexists(_suffixed(plain, n)) or _suffixed(plain, n).casefold() in seen:
+                n += 1
+            e.update(action="clash", dest=_suffixed(plain, n))
+            key = e["dest"].casefold()
+        seen.add(key)
 
 
 def _free(path):
@@ -376,11 +501,133 @@ def report_plan(entries, summary):
         note = " (a camera the config doesn't list)" if cam["unknown"] else ""
         say("  %s -> %s%s: %s%s" % (model, cam["equipment"], note, counts or "nothing new",
                                     " (%d already there)" % cam["skip"] if cam["skip"] else ""))
+    for e in entries:
+        if e["action"] == "clash":
+            say("  NEW NAME  %s -> %s (the name is taken by another shot)" % (os.path.basename(e["src"]),
+                                                                             os.path.basename(e["dest"])))
     others = [os.path.basename(e["src"]) for e in entries if e["action"] == "other"]
     if others:
         say("  Not photos or videos (left on the card): %s" % ", ".join(others))
     say("To copy: %d file(s), %s; free at the destination: %s" % (summary["copy"], human_size(summary["bytes"]),
                                                                   human_size(summary["free"])))
+
+
+# ---------------------------------------------------------------------------
+# Copying
+# ---------------------------------------------------------------------------
+
+def sha256(*paths):
+    """sha256sum's hash of each path (None where it gave none)."""
+    proc = subprocess.run(["sha256sum", "--"] + list(paths), capture_output=True, text=True,
+                          errors="surrogateescape")
+    hashes = [line.lstrip("\\")[:64] for line in proc.stdout.splitlines()]
+    hashes = [h if re.fullmatch(r"[0-9a-f]{64}", h) else None for h in hashes]
+    return (hashes + [None] * len(paths))[:len(paths)] if proc.returncode == 0 else [None] * len(paths)
+
+
+def _place(tmp, dest):
+    """Give ``tmp`` the name ``dest``, never replacing a file that has it."""
+    try:
+        os.link(tmp, dest)
+    except FileExistsError:
+        raise CopyFailed("%s appeared while copying; left alone" % os.path.basename(dest))
+    except OSError:
+        # (no hard links on this volume)
+        if os.path.lexists(dest):
+            raise CopyFailed("%s appeared while copying; left alone" % os.path.basename(dest))
+        os.rename(tmp, dest)
+        return
+    os.unlink(tmp)
+
+
+def copy_one(e):
+    """Copy, check and name one file; returns its SHA-256. CopyFailed says why not."""
+    dest = e["dest"]
+    folder = os.path.dirname(dest)
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, "." + os.path.basename(dest) + ".ps-ingest")
+    st = os.stat(e["src"])
+    try:
+        digest = None
+        for _ in range(2):
+            with open(e["src"], "rb") as fi, open(tmp, "wb") as fo:
+                shutil.copyfileobj(fi, fo, 4 << 20)
+            src_hash, copy_hash = sha256(e["src"], tmp)
+            if src_hash and src_hash == copy_hash:
+                digest = src_hash
+                break
+        if digest is None:
+            raise CopyFailed("the copy didn't match the card (checked twice)")
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+        _place(tmp, dest)
+        return digest
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _record(shoot, item):
+    os.makedirs(os.path.join(shoot, ".photoshell"), exist_ok=True)
+    with open(os.path.join(shoot, MANIFEST), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+
+def _create_shoot(args, summary):
+    """A new shoot gets Create Project Folders' layout."""
+    proc = subprocess.run(["bash", args.photofolders, "--project", os.path.basename(summary["shoot"]),
+                           "--root", os.path.dirname(summary["shoot"]), "--config", args.config],
+                          capture_output=True, text=True)
+    if proc.returncode != 0 or not os.path.isdir(summary["shoot"]):
+        detail = (proc.stdout + proc.stderr).strip().splitlines()
+        raise UsageError("couldn't create the shoot %s: %s" % (summary["shoot"], detail[-1] if detail else "?"))
+    say("Created the shoot %s (Create Project Folders' layout)" % summary["shoot"])
+
+
+def _cancel(signum, frame):
+    raise Cancelled()
+
+
+def copy_all(entries, summary, args):
+    """Copy the plan's new files; returns the exit code."""
+    todo = [e for e in entries if e["action"] in ("copy", "clash")]
+    if not todo:
+        say("Nothing to copy: the shoot has every photo and video on the card")
+        return 0
+    if summary["bytes"] > summary["free"]:
+        raise UsageError("not enough space: %s to copy, %s free" % (human_size(summary["bytes"]),
+                                                                     human_size(summary["free"])))
+    copied = failed = done_bytes = 0
+    start = time.time()
+    try:
+        if summary["new"]:
+            _create_shoot(args, summary)
+        for i, e in enumerate(todo, 1):
+            machine("progress", {"i": i, "n": len(todo), "file": os.path.basename(e["src"])})
+            try:
+                digest = copy_one(e)
+            except (CopyFailed, OSError) as exc:
+                failed += 1
+                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+                say("  FAIL  %s: %s" % (os.path.basename(e["src"]), reason))
+                if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+                    failed += len(todo) - i
+                    say("Stopped: the destination is full (%d file(s) not copied)" % (len(todo) - i))
+                    break
+                continue
+            item = {"src": e["src"], "dest": e["dest"], "sha256": digest, "id": e["id"], "kind": e["kind"],
+                    "size": e["size"]}
+            _record(summary["shoot"], item)
+            machine("ingested", item)
+            copied += 1
+            done_bytes += e["size"]
+            say("  COPY  %s -> %s" % (os.path.basename(e["src"]), os.path.relpath(e["dest"], summary["shoot"])))
+    except Cancelled:
+        say("Cancelled: %d file(s) copied and checked so far (they stay; the rest weren't copied)" % copied)
+        return 143
+    seconds = max(time.time() - start, 0.001)
+    say("Copied and checked %d file(s), %s in %.1f s (%s/s); already there: %d; failed: %d" % (
+        copied, human_size(done_bytes), seconds, human_size(done_bytes / seconds), summary["skip"], failed))
+    return 3 if failed else 0
 
 
 def parse_args(argv):
@@ -401,18 +648,26 @@ def parse_args(argv):
 
 
 def main(argv):
+    # A cancel (SIGTERM, as the web UI sends) unwinds, so nothing temporary is left behind
+    signal.signal(signal.SIGTERM, _cancel)
     try:
         args = parse_args(argv)
         entries, summary = plan(args)
     except UsageError as exc:
         print("Error: %s" % exc, file=sys.stderr)
         return 1
+    except Cancelled:
+        say("Cancelled before anything was copied")
+        return 143
     report_plan(entries, summary)
     if args.dry_run:
         say("Dry run: nothing copied")
         return 0
-    print("Error: copying isn't available yet; use -n", file=sys.stderr)
-    return 1
+    try:
+        return copy_all(entries, summary, args)
+    except UsageError as exc:
+        print("Error: %s" % exc, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

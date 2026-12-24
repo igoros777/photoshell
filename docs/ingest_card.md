@@ -23,7 +23,15 @@ A card dump by hand means making the shoot's folders, sorting NEF from JPG from 
    | MOV, MP4, M4V, NEV, MTS, M2TS, AVI, INSV (and files named like a video) | `videos/original` |
    | anything else | left on the card, listed |
 
-5. **Names the shoot.** With `--library` and `--name`, the shoot is `<library>/<date> <name>`. The date is `--date`, or the earliest capture date on the card.
+5. **Names the shoot.** With `--library` and `--name`, the shoot is `<library>/<date> <name>`. The date is `--date`, or the earliest capture date on the card. A new shoot is created with Create Project Folders (`photofolders.sh`) and the same config.
+6. **Skips what the shoot already has.** A shot is the same when its capture time (with sub-seconds), camera model and image size match, and it's the same type (RAW, JPG, video). The script finds it:
+   - in the shoot's ingest records (`.photoshell/ingested.jsonl`), so a shot since renamed, edited or moved away isn't copied back;
+   - under the same name (or one of this script's `name (N)` names) in its destination folder, or at the same place under `<shoot>/_rejects/`.
+7. **Never overwrites.** A new shot whose name is taken by another one (the camera's counter wrapped, or a second camera) becomes `name (2).ext`. Both files of a NEF+JPG pair get the same number, so the pair stays matched. A partner that's already there keeps its name.
+8. **Checks every copy.** Each file is copied to `.<name>.ps-ingest` beside its destination. `sha256sum`'s hash of the copy must equal the card file's (one retry). The copy then gets the card file's modification time, and only then its name. A failed file is reported and the script exits 3; a cancelled run (Ctrl+C, or Cancel in the web UI) leaves no temporary file behind.
+9. **Records what it copied:** one line per verified file (source, destination, SHA-256, identity, type, size) in `<shoot>/.photoshell/ingested.jsonl`.
+
+Nothing on the card is changed: no markers, temporary files, renames or deletes. Format the card in the camera.
 
 ## Usage
 
@@ -58,7 +66,11 @@ With `PHOTOSHELL_PROGRESS=1` (the web UI sets it) the plan is printed as one JSO
 ```
 @@ingest {"src", "dest", "action": "copy"|"skip"|"clash"|"other", "camera", "equipment", "kind": "raw"|"jpg"|"dng"|"video"|"other", "size", "id"}
 @@ingest-summary {"shoot", "date", "cameras": {model: {equipment, unknown, raw, jpg, video, skip, bytes}}, "copy", "skip", "other", "bytes", "free"}
+@@progress {"i", "n", "file"}
+@@ingested {"src", "dest", "sha256", "id", "kind", "size"}
 ```
+
+`clash` is a new file that gets a `name (N)` name; `copy` counts include it.
 
 `id` is the shot's identity as PhotoShell's run records keep it: capture time with sub-seconds, camera model and image size. A file without one (most videos) is known by its name and size.
 
