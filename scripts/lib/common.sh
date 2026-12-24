@@ -465,10 +465,10 @@ ps_exiftool_write() {
 }
 
 # ---------------------------------------------------------------------------
-# Geocod.io lookups with a local cache
+# Geocod.io lookups with a local cache, and the offline places (below)
 #   ps_geocode_reverse LAT LON   prints the address
-#   ps_geocode_forward QUERY     prints "lat lng accuracy"
-#   Return: 0 found, 1 nothing there, 2 request failed, 3 no API key.
+#   ps_geocode_forward QUERY     prints "lat lng accuracy" (and the place found)
+#   Return: 0 found, 1 nothing there, 2 request failed, 3 no place source.
 #   Cache: $PHOTOSHELL_CACHE_DIR (default ~/.cache/photoshell), tab-separated;
 #   PHOTOSHELL_GEOCODE_CACHE=0 disables it. Failed requests are never cached.
 # ---------------------------------------------------------------------------
@@ -513,12 +513,50 @@ _ps_cache_put() {
   printf '%s\t%s\t%s\n' "${key}" "${value}" "${now}" >> "${file}" 2>/dev/null || true
 }
 
+# ---------------------------------------------------------------------------
+# Place names: Geocod.io, and the offline places (GeoNames, downloaded from
+# Settings › Places into $PHOTOSHELL_DATA_DIR/geonames). PHOTOSHELL_PLACES:
+# "auto" (default: Geocod.io, offline when it has no key, fails or finds
+# nothing) or "offline" (offline only). Offline answers are never cached, so
+# a key added later gets Geocod.io's precise address.
+# ---------------------------------------------------------------------------
+
+_PS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+_ps_places_dir() { printf '%s/geonames' "${PHOTOSHELL_DATA_DIR:-${HOME}/.local/share/photoshell}"; }
+_ps_offline_places() { [[ -f "$(_ps_places_dir)/index.json" ]] && command -v python3 >/dev/null 2>&1; }
+_ps_geonames() { python3 -I "${_PS_LIB_DIR}/geonames.py" "$@"; }
+_ps_offline_only() { [[ "${PHOTOSHELL_PLACES:-auto}" == "offline" ]]; }
+
+# ps_geocode_reverse LAT LON: prints the place at LAT LON ("Lewes, DE 19958",
+# or offline "Lewes, DE, USA"). Returns 0 found, 1 nothing there, 2 request
+# failed, 3 no place source (no key, no offline places).
 ps_geocode_reverse() {
-  local lat="$1" lon="$2" api_key key response address query
-  local cache="${PS_CACHE_DIR}/geocode-reverse.tsv"
+  local lat="$1" lon="$2" address rc=3 orc=0
   local number='^-?[0-9]+([.][0-9]+)?$'
   # Empty or non-numeric coordinates: nothing to look up (and nothing to cache)
   [[ "${lat}" =~ ${number} && "${lon}" =~ ${number} ]] || return 1
+  if ! _ps_offline_only; then
+    rc=0
+    address="$(_ps_geocodio_reverse "${lat}" "${lon}")" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      printf '%s\n' "${address}"
+      return 0
+    fi
+  fi
+  _ps_offline_places || return "${rc}"
+  address="$(_ps_geonames reverse "$(_ps_places_dir)" "${lat}" "${lon}" 2>/dev/null)" || orc=$?
+  if [[ "${orc}" -eq 0 && -n "${address}" ]]; then
+    printf '%s\n' "${address}"
+    return 0
+  fi
+  [[ "${orc}" -eq 1 ]] && return 1
+  return "${rc}"
+}
+
+_ps_geocodio_reverse() {
+  local lat="$1" lon="$2" api_key key response address query
+  local cache="${PS_CACHE_DIR}/geocode-reverse.tsv"
   api_key="$(_ps_geocodio_key)" || return 3
   # ~11 m precision: nearby photos share one lookup
   key="$(LC_ALL=C printf '%.4f,%.4f' "${lat}" "${lon}" 2>/dev/null)" || return 1
@@ -540,29 +578,90 @@ ps_geocode_reverse() {
   printf '%s\n' "${address}"
 }
 
+# ps_geocode_forward QUERY: prints "LAT LNG ACCURACY", then (when known) a
+# second line naming the place found and its source ("Zürich, Zürich,
+# Switzerland (offline places)"), so a namesake shows. A query naming a
+# country other than the US or Canada goes to the offline places first
+# (Geocod.io would answer with a US namesake). Returns as ps_geocode_reverse.
 ps_geocode_forward() {
+  local query="$1" result rc=3 orc=1 first=0
+  if _ps_offline_only; then
+    first=1
+  elif _ps_offline_places && _ps_geonames foreign "${query}" "$(_ps_places_dir)" >/dev/null 2>&1; then
+    first=1
+  fi
+  if [[ "${first}" -eq 1 ]] && _ps_offline_places; then
+    orc=0
+    result="$(_ps_offline_forward "${query}")" || orc=$?
+    if [[ "${orc}" -eq 0 ]]; then
+      printf '%s\n' "${result}"
+      return 0
+    fi
+  fi
+  if _ps_offline_only; then
+    [[ "${orc}" -eq 1 ]] && _ps_offline_places && return 1
+    return 3
+  fi
+  rc=0
+  result="$(_ps_geocodio_forward "${query}")" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
+    printf '%s\n' "${result}"
+    return 0
+  fi
+  if [[ "${first}" -eq 0 ]] && _ps_offline_places; then
+    orc=0
+    result="$(_ps_offline_forward "${query}")" || orc=$?
+    if [[ "${orc}" -eq 0 ]]; then
+      printf '%s\n' "${result}"
+      return 0
+    fi
+  fi
+  [[ "${orc}" -eq 1 ]] && _ps_offline_places && [[ "${rc}" -ne 2 ]] && return 1
+  return "${rc}"
+}
+
+_ps_offline_forward() {
+  local out line coords="" label="" note=""
+  out="$(_ps_geonames forward "$(_ps_places_dir)" "$1" 2>&1)" || return $?
+  while IFS= read -r line; do
+    if [[ "${line}" == *$'\t'* ]]; then
+      coords="${line%%$'\t'*}"
+      label="${line#*$'\t'}"
+    elif [[ "${line}" == *"places named"* ]]; then
+      note="; the biggest of ${line##*, of }"
+    fi
+  done <<< "${out}"
+  [[ -n "${coords}" ]] || return 1
+  printf '%s\n%s (offline places%s)\n' "${coords}" "${label}" "${note}"
+}
+
+_ps_geocodio_forward() {
   local query="$1" api_key key encoded response result
   local cache="${PS_CACHE_DIR}/geocode-forward.tsv"
   api_key="$(_ps_geocodio_key)" || return 3
   key="${query,,}"
   key="${key//[$'\t\r\n']/ }"
-  if _ps_cache_enabled && result="$(_ps_cache_get "${cache}" "${key}")"; then
-    [[ -n "${result}" ]] || return 1
-    printf '%s\n' "${result}"
-    return 0
-  fi
-  encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${query}")" \
-    || return 2
-  response="$(curl -sS --fail --max-time 20 \
-    "${PS_GEOCODIO_BASE}/geocode?q=${encoded}&api_key=${api_key}&limit=1")" || return 2
-  result="$(printf '%s' "${response}" | python3 -c '
+  if ! { _ps_cache_enabled && result="$(_ps_cache_get "${cache}" "${key}")"; }; then
+    encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "${query}")" \
+      || return 2
+    response="$(curl -sS --fail --max-time 20 \
+      "${PS_GEOCODIO_BASE}/geocode?q=${encoded}&api_key=${api_key}&limit=1")" || return 2
+    # "LAT LNG ACCURACY ADDRESS..." (cached as one line)
+    result="$(printf '%s' "${response}" | python3 -c '
 import json, sys
 results = json.load(sys.stdin).get("results") or []
 if results:
     r = results[0]
-    print("%s %s %s" % (r["location"]["lat"], r["location"]["lng"], r.get("accuracy_type", "unknown")))
+    address = " ".join(str(r.get("formatted_address") or "").split())
+    print(("%s %s %s %s" % (r["location"]["lat"], r["location"]["lng"], r.get("accuracy_type", "unknown"),
+                            address)).strip())
 ')" || return 2
-  _ps_cache_enabled && _ps_cache_put "${cache}" "${key}" "${result}"
+    _ps_cache_enabled && _ps_cache_put "${cache}" "${key}" "${result}"
+  fi
   [[ -n "${result}" ]] || return 1
-  printf '%s\n' "${result}"
+  local lat lng accuracy address
+  read -r lat lng accuracy address <<< "${result}"
+  printf '%s %s %s\n' "${lat}" "${lng}" "${accuracy}"
+  [[ -n "${address}" ]] && printf '%s (Geocod.io)\n' "${address}"
+  return 0
 }

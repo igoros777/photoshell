@@ -476,3 +476,14 @@ def test_ingest_menu_item_and_dialog_fields_have_names(client):
         assert element_id in tree.ids, element_id
     assert re.search(r'id="ps-ingest-status"[^>]*role="status"', html)
     assert re.search(r'<progress[^>]*id="ps-ingest-bar"[^>]*aria-label=', html)
+
+
+def test_geo_steps_name_their_place_source(client):
+    html = client.get("/").get_data(as_text=True)
+    assert "Requires <code>GEOCODIO_API_KEY</code>" not in html
+    for key in ("enable_gps_set_loc", "enable_extract_summary", "enable_geo_rename", "enable_gopro"):
+        assert 'data-places-note="%s"' % key in html, key
+    assert html.count("or the offline places from Settings") >= 4
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    gate = app_js[app_js.index("function checkPlaces()"):]
+    assert "env.places_source" in gate and "ps:places" in app_js

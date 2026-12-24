@@ -817,25 +817,43 @@ document.addEventListener("DOMContentLoaded", function() {
         "enable_geo_rename", "enable_gopro"
     ];
 
-    fetch("/api/env_check")
-        .then(function(res) { return res.json(); })
-        .then(function(env) {
-            if (!env.geocodio_api_key) {
+    // The geo steps need place names: Geocod.io (GEOCODIO_API_KEY) or the
+    // offline places (Settings > Places). Each says where its names come from.
+    var NO_PLACES = "Needs place names: set GEOCODIO_API_KEY, or download the offline places in Settings \u203a Places";
+    function checkPlaces() {
+        fetch("/api/env_check")
+            .then(function(res) { return res.json(); })
+            .then(function(env) {
+                var source = env.places_source || "";
                 GEOCODIO_STEPS.forEach(function(stepKey) {
                     var cb = document.querySelector('input[name="' + stepKey + '"]');
                     if (!cb) return;
-                    envDisabled[stepKey] = "Requires GEOCODIO_API_KEY environment variable";
-                    cb.disabled = true;
-                    cb.title = "Requires GEOCODIO_API_KEY environment variable";
                     var step = cb.closest(".sidebar-step");
-                    if (step) {
-                        step.style.opacity = "0.35";
-                        step.title = "Requires GEOCODIO_API_KEY environment variable";
+                    if (!source) {
+                        envDisabled[stepKey] = NO_PLACES;
+                        cb.disabled = true;
+                        cb.title = NO_PLACES;
+                        if (step) {
+                            step.style.opacity = "0.35";
+                            step.title = NO_PLACES;
+                        }
+                    } else {
+                        if (envDisabled[stepKey] === NO_PLACES) {
+                            delete envDisabled[stepKey];
+                            cb.disabled = false;
+                            if (step) step.style.opacity = "";
+                        }
+                        cb.title = "Place names from " + source;
+                        if (step) step.title = "Place names from " + source;
                     }
+                    var note = document.querySelector('[data-places-note="' + stepKey + '"]');
+                    if (note) note.textContent = source ? "Place names now: " + source + "." : NO_PLACES + ".";
                 });
-            }
-        })
-        .catch(function() {});
+            })
+            .catch(function() {});
+    }
+    checkPlaces();
+    document.addEventListener("ps:places", checkPlaces);      // Settings › Places changed
 
     // ---- Header meta update ----
 

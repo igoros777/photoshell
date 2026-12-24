@@ -1669,11 +1669,27 @@ def api_user_settings():
         return jsonify({"error": "Couldn't save the settings: %s" % (exc.strerror or exc)}), 500
 
 
+def offline_places_installed():
+    return os.path.isfile(os.path.join(user_settings.data_dir(), "geonames", "index.json"))
+
+
+def places_source():
+    """Where the geo steps get place names: "Geocod.io", "offline places", both, or "" (nowhere)."""
+    key = bool(os.environ.get("GEOCODIO_API_KEY", "").strip())
+    offline = offline_places_installed()
+    if user_settings.load()["places"] == "offline":
+        return "offline places" if offline else ""
+    if key and offline:
+        return "Geocod.io, offline as a fallback"
+    return "Geocod.io" if key else ("offline places" if offline else "")
+
+
 @app.route("/api/env_check")
 def api_env_check():
-    """Check for required environment variables."""
+    """Check for required environment variables (and where place names come from)."""
     geocodio = bool(os.environ.get("GEOCODIO_API_KEY", "").strip())
-    return jsonify({"geocodio_api_key": geocodio})
+    return jsonify({"geocodio_api_key": geocodio, "offline_places": offline_places_installed(),
+                    "places_source": places_source()})
 
 
 def _asset_version(root=None):

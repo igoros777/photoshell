@@ -544,7 +544,9 @@
                 <p class="section-desc">
                     Geocodes a location name via Geocod.io and writes GPS coordinates to photo EXIF.
                     Optionally randomizes coordinates within a radius for natural distribution.
-                    Requires <code>GEOCODIO_API_KEY</code> environment variable.
+                    Uses Geocod.io (<code>GEOCODIO_API_KEY</code>) or the offline places from Settings;
+                    a place in another country ("Zurich, Switzerland") is looked up offline first.
+                    <span class="ps-places-note" data-places-note="enable_gps_set_loc"></span>
                 </p>
                 <div class="field-row">
                     <div style="flex:2">
@@ -590,7 +592,8 @@
             <div class="step-config" id="config-summary" style="display:none">
                 <p class="section-desc">
                     Extracts EXIF metadata and builds a concise summary written to comment/description tags.
-                    Runs on all JPG/JPEG files in the target folder. Requires <code>GEOCODIO_API_KEY</code> env var for reverse geocoding.
+                    Runs on all JPG/JPEG files in the target folder. Uses Geocod.io (<code>GEOCODIO_API_KEY</code>) or the offline places from Settings for the location.
+                    <span class="ps-places-note" data-places-note="enable_extract_summary"></span>
                 </p>
                 <p class="field-help">No additional options -- processes all JPG/JPEG files in the target folder.</p>
             </div>
@@ -817,7 +820,8 @@
             <div class="step-config" id="config-geo" style="display:none">
                 <p class="section-desc">
                     Renames photos to <code>YYYYMMDD-HHMMSS-camera-location.ext</code> using EXIF + reverse geocoding.
-                    Requires <code>GEOCODIO_API_KEY</code>.
+                    Uses Geocod.io (<code>GEOCODIO_API_KEY</code>) or the offline places from Settings.
+                    <span class="ps-places-note" data-places-note="enable_geo_rename"></span>
                 </p>
                 <div class="field-row">
                     <div>
@@ -839,7 +843,8 @@
             <div class="step-config" id="config-gopro" style="display:none">
                 <p class="section-desc">
                     Renames GoPro MP4 clips to <code>YYYYMMDD-HHMM-location-duration-original.mp4</code>.
-                    Requires <code>GEOCODIO_API_KEY</code>.
+                    Uses Geocod.io (<code>GEOCODIO_API_KEY</code>) or the offline places from Settings.
+                    <span class="ps-places-note" data-places-note="enable_gopro"></span>
                 </p>
                 <p class="field-help">No additional options -- processes all MP4 files in the target folder.</p>
             </div>

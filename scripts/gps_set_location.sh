@@ -64,7 +64,11 @@ Options:
   -h, --help                 Show this help
 
 Environment:
-  GEOCODIO_API_KEY           Required. Get a free key at https://www.geocod.io/
+  GEOCODIO_API_KEY           Geocod.io key (US and Canada; free at https://www.geocod.io/)
+  PHOTOSHELL_DATA_DIR        Where the offline places are (geonames/; downloaded from the web
+                             UI's Settings > Places). Used without a key, when Geocod.io finds
+                             nothing, and first for a place in another country ("Zurich, Switzerland")
+  PHOTOSHELL_PLACES          "offline": use only the offline places
 
 Examples:
   ${SCRIPT_NAME} -l "Cape Lookout, NC" /photos/trip
@@ -94,7 +98,7 @@ geocode_location() {
   case "${rc}" in
     0) echo "${result}" ;;
     1) die "Location not found: $1" ;;
-    3) die "GEOCODIO_API_KEY environment variable is not set. Get a free key at https://www.geocod.io/" ;;
+    3) die "No place names: set GEOCODIO_API_KEY (a free key at https://www.geocod.io/) or download the offline places (web UI: Settings > Places)" ;;
     *) die "Geocoding request failed. Check your API key and network connection." ;;
   esac
 }
@@ -265,7 +269,8 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 # Geocode the location
 log "Geocoding: ${LOCATION}"
 geo_result="$(geocode_location "${LOCATION}")" || exit 1
-read -r CENTER_LAT CENTER_LNG ACCURACY <<< "${geo_result}"
+{ read -r CENTER_LAT CENTER_LNG ACCURACY; IFS= read -r PLACE_FOUND || true; } <<< "${geo_result}"
+[[ -n "${PLACE_FOUND:-}" ]] && log "Set GPS: ${PLACE_FOUND}"
 log "Coordinates: ${CENTER_LAT}, ${CENTER_LNG} (accuracy: ${ACCURACY})"
 
 if [[ "${SPREAD_RADIUS}" != "0" ]]; then
