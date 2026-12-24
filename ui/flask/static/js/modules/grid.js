@@ -16,6 +16,31 @@ export const PER_PAGE = 200;
 const NAME_CHARS = 24;
 const CONFIRM_OVER = 20;
 
+// A tile's badges from a photo's /api/file_metadata summary (read again after
+// an edit whose values the page doesn't know, e.g. an approval or an undo)
+export function badgesFromSummary(data) {
+  const m = (data && data.metadata) || {};
+  const rating = m.Rating === undefined || m.Rating === null || m.Rating === "" ? NaN : Number(m.Rating);
+  const words = Array.isArray(m.Keywords) ? m.Keywords.map(String) : m.Keywords ? [String(m.Keywords)] : [];
+  const lat = Number(m.GPSLatitude), lon = Number(m.GPSLongitude);
+  return {
+    rating: Number.isFinite(rating) ? rating : null,
+    pick: !data || data.pick === undefined ? null : data.pick,
+    keywords: words,
+    caption: m["Caption-Abstract"] ? String(m["Caption-Abstract"]) : "",
+    gps: m.GPSLatitude !== undefined && Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null,
+  };
+}
+
+// The tiles (other than ``paths``) whose base name, without its extension and
+// in any case, is one of ``paths``' (the copies of an edited full export)
+export function sameNamed(items, paths) {
+  const stem = (p) => p.split("/").pop().replace(/\.[^.]*$/, "").toLowerCase();
+  const wanted = new Set(paths.map(stem));
+  const given = new Set(paths);
+  return items.map((it) => it.path).filter((p) => !given.has(p) && wanted.has(stem(p)));
+}
+
 export function nextIndex(index, key, columns, count) {
   if (count <= 0) return -1;
   if (index < 0) return 0;
@@ -315,9 +340,7 @@ export function initGrid({ store, legacy, doc = document }) {
         try {
           const params = new URLSearchParams({ group: "summary", path: item.path });
           if (library) params.set("library", library);
-          const data = await (await fetch("/api/file_metadata?" + params.toString())).json();
-          const rating = Number((data.metadata || {}).Rating);
-          next = { rating: Number.isFinite(rating) ? rating : null, pick: data.pick === undefined ? null : data.pick };
+          next = badgesFromSummary(await (await fetch("/api/file_metadata?" + params.toString())).json());
         } catch (e) {
           continue;
         }
@@ -335,7 +358,11 @@ export function initGrid({ store, legacy, doc = document }) {
       tile.setAttribute("aria-label", tileLabel(item));
     }
   }
-  doc.addEventListener("ps:edited", (e) => updateBadges(e.detail.paths || [], e.detail.change));
+  doc.addEventListener("ps:edited", (e) => {
+    const paths = e.detail.paths || [];
+    // an edit with copies wrote the same-named versions too (Instagram copies): their tiles change as well
+    updateBadges(e.detail.copies ? paths.concat(sameNamed(state.items, paths)) : paths, e.detail.change);
+  });
 
   function append(items) {
     const start = state.items.length;

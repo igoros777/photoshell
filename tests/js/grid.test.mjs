@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nextIndex, folderOf, badgeList, countLabel } from "../../ui/flask/static/js/modules/grid.js";
+import { nextIndex, folderOf, badgeList, countLabel, sameNamed, badgesFromSummary } from "../../ui/flask/static/js/modules/grid.js";
 
 test("nextIndex moves by one sideways and by a row up and down, within bounds", () => {
   assert.equal(nextIndex(0, "ArrowRight", 4, 10), 1);
@@ -63,4 +63,21 @@ test("mapThroughRenames follows each selected photo to its new name, chains and 
                    ["/f/b.jpg", "/f/a.jpg"]);
   assert.deepEqual(mapThroughRenames(["/f/a.jpg"], []), ["/f/a.jpg"]);
   assert.deepEqual(mapThroughRenames(["/f/a.jpg"], null), ["/f/a.jpg"]);
+});
+
+test("sameNamed: the tiles whose base name matches an edited photo's (its copies)", () => {
+  const items = [{ path: "/s/processed/photos/exports/full/DSC_1.jpg" }, { path: "/s/processed/social/instagram/DSC_1.JPG" },
+                 { path: "/s/processed/social/instagram/DSC_2.jpg" }, { path: "/s/processed/social/instagram/posted/dsc_1.jpeg" }];
+  assert.deepEqual(sameNamed(items, ["/s/processed/photos/exports/full/DSC_1.jpg"]),
+                   ["/s/processed/social/instagram/DSC_1.JPG", "/s/processed/social/instagram/posted/dsc_1.jpeg"]);
+  assert.deepEqual(sameNamed(items, []), []);
+});
+
+test("badgesFromSummary: a re-read photo's stars, pick, keywords, caption and GPS (after an approval or undo)", () => {
+  assert.deepEqual(badgesFromSummary({ metadata: { Rating: 3, Keywords: ["a", "b"], "Caption-Abstract": "C",
+                                                   GPSLatitude: 41.5, GPSLongitude: -70.2 }, pick: true }),
+                   { rating: 3, pick: true, keywords: ["a", "b"], caption: "C", gps: [41.5, -70.2] });
+  assert.deepEqual(badgesFromSummary({ metadata: { Keywords: "one" }, pick: null }),
+                   { rating: null, pick: null, keywords: ["one"], caption: "", gps: null });
+  assert.deepEqual(badgesFromSummary({}), { rating: null, pick: null, keywords: [], caption: "", gps: null });
 });

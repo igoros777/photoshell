@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mergeKeywords, defaultApproval, approvable, approvalEdit } from "../../ui/flask/static/js/modules/inbox.js";
+import { mergeKeywords, defaultApproval, approvable, approvalEdit, chipsToList, listToChips } from "../../ui/flask/static/js/modules/inbox.js";
 
 test("mergeKeywords: the photo's keywords first, then the new ones, no duplicates (any case)", () => {
   assert.deepEqual(mergeKeywords(["Tree", "field"], ["field", "sky", "TREE", " dawn "]), ["Tree", "field", "sky", "dawn"]);
@@ -67,4 +67,25 @@ test("syncCard: a card's drafts and ticks follow each suggestion, not just the p
   const gone = { ...edited, fields: { keywords: edited.fields.keywords } };
   state = syncCard(edited, gone, state);
   assert.deepEqual(Object.keys(state.draft), ["keywords"]);
+});
+
+test("approvalEdit: each photo's values carry what the page saw (expect), for the fields written", () => {
+  const edit = approvalEdit([{ path: "/s/full/a.jpg", fields: { caption: "A" },
+                               now: { caption: "Old", headline: "H", keywords: ["k"] } },
+                             { path: "/s/full/b.jpg", fields: { keywords: ["x"] }, now: { keywords: [] } },
+                             { path: "/s/full/c.jpg", fields: { headline: "C" } }],
+                            { root: "/s", library: "" });
+  assert.deepEqual(edit.values, [
+    { path: "/s/full/a.jpg", fields: { caption: "A" }, expect: { caption: "Old" } },
+    { path: "/s/full/b.jpg", fields: { keywords: ["x"] }, expect: { keywords: [] } },
+    { path: "/s/full/c.jpg", fields: { headline: "C" } },
+  ]);
+});
+
+test("keyword chips: a list becomes chips and back, without blanks or repeats", () => {
+  const chips = listToChips(["Tree", " sky ", "", "tree", "dawn"]);
+  assert.deepEqual(chips.map((c) => c.word), ["Tree", "sky", "dawn"]);
+  assert.deepEqual(chipsToList(chips), ["Tree", "sky", "dawn"]);
+  assert.deepEqual(chipsToList(listToChips([])), []);
+  assert.deepEqual(chipsToList([{ word: "a" }, { word: "A" }, { word: "b" }]), ["a", "b"]);
 });

@@ -26,6 +26,12 @@ export function placementTargets({ dragged, selectedIds, noGpsIds }) {
 }
 
 // Six decimals: about 0.1 m, more than any camera's GPS is worth.
+// The ps:edited detail of a placement: its copies were written too, so the
+// grid refreshes their tiles as well
+export function placementDetail(paths, result, gps) {
+  return { paths, change: result && result.ok ? { gps } : null, copies: true };
+}
+
 export function roundCoord(x) {
   return Math.round(x * 1e6) / 1e6 + 0;          // (+ 0 turns -0 into 0)
 }
@@ -309,7 +315,7 @@ export function initMap({ store, legacy, grid, edits, doc = document, L = window
     legacy.showToast(`${moved ? "Moving" : "Placing"} ${what}\u2026`, "info");
     const result = await edits.push({ kind: "fields", paths, fields: { gps }, root, library: library || "",
                                       withCopies: true, includeOriginals: showOriginals });
-    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: result.ok ? { gps } : null } }));
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: placementDetail(paths, result, gps) }));
     if (!result.ok) {
       legacy.showToast(result.error || "Couldn't place the photos", "danger");
       return;
@@ -321,7 +327,7 @@ export function initMap({ store, legacy, grid, edits, doc = document, L = window
 
   async function undoPlacement(result, paths, library) {
     const reply = await edits.push({ kind: "undo", runId: result.runId, dir: result.dir, library: library || "", paths });
-    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null } }));
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null, copies: true } }));
     legacy.showToast(reply.ok ? "Placement undone" : reply.error || "Couldn't undo", reply.ok ? "success" : "danger");
     legacy.refreshRuns();
   }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { placementTargets, roundCoord, colorFor, sourceFor } from "../../ui/flask/static/js/modules/map.js";
+import { placementTargets, roundCoord, colorFor, sourceFor, placementDetail } from "../../ui/flask/static/js/modules/map.js";
 
 test("placementTargets: a dragged photo alone, or the selection's photos without GPS", () => {
   const noGpsIds = ["/s/a.jpg", "/s/b.jpg", "/s/c.jpg"];
@@ -41,4 +41,11 @@ test("dragTarget: moving a copy's marker moves its full export (and so every cop
   // the open folder doesn't hold the export (only the Instagram folder is open): that photo alone
   assert.equal(dragTarget({ path: "/s/processed/insta/a.jpg", export: "/s/processed/full/a.jpg" }, "/s/processed/insta"),
                "/s/processed/insta/a.jpg");
+});
+
+test("placementDetail: the ps:edited detail of a placement names the copies too", () => {
+  assert.deepEqual(placementDetail(["/s/full/a.jpg"], { ok: true }, [41.5, -70.2]),
+                   { paths: ["/s/full/a.jpg"], change: { gps: [41.5, -70.2] }, copies: true });
+  assert.deepEqual(placementDetail(["/s/full/a.jpg"], { ok: false }, [41.5, -70.2]),
+                   { paths: ["/s/full/a.jpg"], change: null, copies: true });
 });

@@ -6,8 +6,9 @@
 // and can be undone; "Approve all" is one run. A field whose value changed
 // since the suggestion is marked and left out of "Approve all".
 //
-// mergeKeywords(), defaultApproval(), approvable() and approvalEdit() are
-// pure and unit-tested; initInbox() wires the page.
+// mergeKeywords(), defaultApproval(), approvable(), approvalEdit(),
+// listToChips() and chipsToList() are pure and unit-tested; initInbox() wires
+// the page.
 
 import { escapeHtml, formatCount } from "./util.js";
 
@@ -86,13 +87,38 @@ export function syncCard(prev, item, state) {
   return out;
 }
 
-// One edit for the approvals [{path, fields}]: each photo its own values.
+// One edit for the approvals [{path, fields, now}]: each photo its own values.
+// ``now`` (what the page showed for each field) goes along as ``expect``, for
+// the fields written: the server leaves out any that changed since.
 export function approvalEdit(approvals, { root, library }) {
   return {
     kind: "values", root, library, withCopies: true,
     paths: approvals.map((a) => a.path),
-    values: approvals.map((a) => ({ path: a.path, fields: a.fields })),
+    values: approvals.map((a) => {
+      const now = a.now || {};
+      const seen = Object.keys(a.fields).filter((f) => now[f] !== undefined && now[f] !== null);
+      const value = { path: a.path, fields: a.fields };
+      if (seen.length) value.expect = Object.fromEntries(seen.map((f) => [f, now[f]]));
+      return value;
+    }),
   };
+}
+
+// A card's keywords as chips, and back: trimmed, no blanks, no repeats (any case)
+export function listToChips(list) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of list || []) {
+    const word = String(raw).trim();
+    if (!word || seen.has(word.toLowerCase())) continue;
+    seen.add(word.toLowerCase());
+    out.push({ word });
+  }
+  return out;
+}
+
+export function chipsToList(chips) {
+  return listToChips((chips || []).map((c) => c.word)).map((c) => c.word);
 }
 
 const plural = (n, word = "photo") => `${formatCount(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -189,8 +215,12 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
         ? `<textarea class="form-control form-control-sm" id="${id}" data-field="caption" rows="2">${escapeHtml(draft.caption || "")}</textarea>`
         : field === "headline"
           ? `<input class="form-control form-control-sm" id="${id}" data-field="headline" value="${escapeHtml(draft.headline || "")}">`
-          : `<input class="form-control form-control-sm" id="${id}" data-field="keywords" value="${escapeHtml((draft.keywords || []).join(", "))}"
-                    aria-describedby="${id}-help"><span class="ps-inbox-help" id="${id}-help">Comma-separated; the photo's keywords and the new ones</span>`;
+          : `<div class="ps-keywords ps-inbox-keywords" role="group" aria-label="Suggested keywords">${
+                listToChips(draft.keywords).map(({ word }) => `<span class="ps-keyword">${escapeHtml(word)}<button type="button"
+                  class="ps-keyword-remove" data-remove-keyword="${escapeHtml(word)}" aria-label="Remove keyword ${escapeHtml(word)}">\u00d7</button></span>`).join("")}
+              <input type="text" class="ps-keyword-input" id="${id}" data-keyword-input placeholder="Add keyword" autocomplete="off"
+                     aria-describedby="${id}-help"></div>
+              <span class="ps-inbox-help" id="${id}-help">The photo's keywords and the new ones; Enter or comma adds</span>`;
       const changed = f.changed_since
         ? `<span class="ps-inbox-changed" title="The photo's ${LABELS[field].toLowerCase()} changed after this was suggested">changed since</span>` : "";
       return `<div class="ps-inbox-field">
@@ -218,12 +248,45 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
   // the card's values as edited
   list.addEventListener("input", (e) => {
     const li = e.target.closest(".ps-inbox-card");
-    const field = e.target.dataset.field;
     const item = li && items.find((it) => it.path === li.dataset.path);
-    if (!item || !field) return;
-    draftOf(item)[field] = field === "keywords"
-      ? e.target.value.split(",").map((w) => w.trim()).filter(Boolean) : e.target.value;
+    if (!item) return;
+    if (e.target.dataset.keywordInput !== undefined) {
+      if (e.target.value.includes(",")) addTyped(item, e.target, { keep: true });
+      return;
+    }
+    const field = e.target.dataset.field;
+    if (field) draftOf(item)[field] = e.target.value;
   });
+  list.addEventListener("keydown", (e) => {
+    if (e.target.dataset.keywordInput === undefined || e.key !== "Enter") return;
+    e.preventDefault();
+    const li = e.target.closest(".ps-inbox-card");
+    const item = li && items.find((it) => it.path === li.dataset.path);
+    if (item) addTyped(item, e.target, { keep: true });
+  });
+
+  // Words typed into a card's keyword box become chips (``keep``: the box keeps the focus)
+  function addTyped(item, input, { keep = false } = {}) {
+    const typed = input.value.split(",").map((w) => w.trim()).filter(Boolean);
+    input.value = "";
+    if (!typed.length) return;
+    const draft = draftOf(item);
+    draft.keywords = chipsToList(listToChips([...(draft.keywords || []), ...typed]));
+    rerender(item, keep ? input.id : null);
+  }
+
+  function rerender(item, focusId) {
+    render();
+    const again = focusId && doc.getElementById(focusId);
+    if (again) again.focus();
+  }
+
+  // what's typed but not yet a chip counts when the card is approved
+  function commitTyped(item) {
+    const li = [...list.querySelectorAll(".ps-inbox-card")].find((n) => n.dataset.path === item.path);
+    const input = li && li.querySelector("[data-keyword-input]");
+    if (input && input.value.trim()) addTyped(item, input);
+  }
   list.addEventListener("change", (e) => {
     const li = e.target.closest(".ps-inbox-card");
     const field = e.target.dataset.tick;
@@ -234,11 +297,24 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     else on.delete(field);
   });
   list.addEventListener("click", (e) => {
+    const removeKw = e.target.closest("button[data-remove-keyword]");
+    if (removeKw) {
+      const li = removeKw.closest(".ps-inbox-card");
+      const item = items.find((it) => it.path === li.dataset.path);
+      if (!item) return;
+      const word = removeKw.dataset.removeKeyword;
+      const draft = draftOf(item);
+      draft.keywords = (draft.keywords || []).filter((w) => w !== word);
+      const input = li.querySelector("[data-keyword-input]");
+      rerender(item, input && input.id);
+      return;
+    }
     const button = e.target.closest("button[data-action]");
     if (!button) return;
     const li = button.closest(".ps-inbox-card");
     const item = items.find((it) => it.path === li.dataset.path);
     if (!item) return;
+    commitTyped(item);
     if (button.dataset.action === "discard") discard([{ path: item.path, fields: visibleFields(item) }]);
     else {
       const fields = visibleFields(item).filter((f) => tickedOf(item).has(f));
@@ -252,6 +328,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
   filter.addEventListener("change", render);
 
   approveAll.addEventListener("click", () => {
+    items.forEach(commitTyped);
     const picked = items
       .map((item) => ({ item, fields: visibleFields(item).filter((f) => approvable(item).includes(f) && tickedOf(item).has(f)) }))
       .filter((p) => p.fields.length);
@@ -280,7 +357,9 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     // only fields with a value to write (a draft is always there for a shown field; never send undefined)
     const approvals = picked.map(({ item, fields }) => {
       const draft = draftOf(item);
-      return { path: item.path, fields: Object.fromEntries(fields.filter((f) => draft[f] !== undefined).map((f) => [f, draft[f]])) };
+      const now = Object.fromEntries(FIELDS.filter((f) => item.fields[f]).map((f) => [f, item.fields[f].now]));
+      return { path: item.path, now,
+               fields: Object.fromEntries(fields.filter((f) => draft[f] !== undefined).map((f) => [f, draft[f]])) };
     }).filter((a) => Object.keys(a.fields).length);
     if (!approvals.length) return;
     const n = approvals.length;
@@ -289,24 +368,40 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     const edit = { ...approvalEdit(approvals, { root, library: library || "" }), includeOriginals: showOriginals };
     const result = await edits.push(edit);
     const paths = approvals.map((a) => a.path);
+    const edited = () => doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null, copies: true } }));
     if (!result.ok) {
       legacy.showToast(result.error || "Couldn't save", "danger");
-      doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null } }));
+      edited();
       load();
       return;
     }
+    // fields that changed since the page looked weren't written: they stay in the inbox
+    const skipped = new Map((result.changedSince || []).map((c) => [c.file, new Set(c.fields)]));
+    const nSkipped = [...skipped.values()].reduce((sum, set) => sum + set.size, 0);
     // saved: the approved fields that the photos now hold leave the inbox (an
     // undo doesn't bring them back); a photo the edit couldn't write keeps its suggestions
-    await discard(approvals.map((a) => ({ path: a.path, fields: Object.keys(a.fields), written: a.fields })));
-    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null } }));
+    const landed = approvals.map((a) => {
+      const keep = skipped.get(a.path) || new Set();
+      const fields = Object.keys(a.fields).filter((f) => !keep.has(f));
+      return { path: a.path, fields, written: Object.fromEntries(fields.map((f) => [f, a.fields[f]])) };
+    }).filter((a) => a.fields.length);
+    if (landed.length) await discard(landed);
+    else load();
+    edited();
+    const kept = nSkipped ? `${formatCount(nSkipped)} field${nSkipped === 1 ? "" : "s"} changed since this page looked: kept in the inbox` : "";
+    if (!result.runId) {
+      legacy.showToast(kept || "Nothing to write", "warning");
+      return;
+    }
     const undo = { label: "Undo", onClick: async () => {
       const reply = await edits.push({ kind: "undo", runId: result.runId, dir: result.dir, library: library || "", paths });
-      doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null } }));
+      edited();
       legacy.showToast(reply.ok ? "Approval undone (the suggestions stay dismissed)" : reply.error || "Couldn't undo",
                        reply.ok ? "success" : "danger");
       legacy.refreshRuns();
     } };
-    legacy.showToast(result.warning || `Approved ${plural(n)}`, result.warning ? "warning" : "success", undo);
+    const text = [result.warning || `Approved ${plural(n)}`, kept].filter(Boolean).join("; ");
+    legacy.showToast(text, result.warning || kept ? "warning" : "success", undo);
     legacy.refreshRuns();
   }
 

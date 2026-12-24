@@ -595,7 +595,8 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     }
     legacy.refreshRuns();
     // the tiles show what was saved: after a failure they read the photo again
-    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change: failed ? null : change } }));
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change: failed ? null : change,
+                                                               copies: list.some((e) => e.withCopies) } }));
     return !failed;
   }
 

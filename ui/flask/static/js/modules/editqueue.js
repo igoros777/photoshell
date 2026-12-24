@@ -7,8 +7,11 @@
 //
 // An edit: {kind: "fields"|"rating"|"pick"|"undo"|"values", paths, fields,
 // values ([{path, fields}]: each photo its own), withCopies, pick, root,
-// library, runId, dir}. ``send`` resolves {ok, runId, dir, warning},
-// {busy: true} or {error}.
+// library, runId, dir}. ``send`` resolves {ok, runId, dir, warning,
+// changedSince}, {busy: true} or {error}. ``changedSince`` ([{file, fields}])
+// names the fields of a values edit the server left out because the photo
+// changed since the page looked (their ``expect``); runId is null when that
+// left nothing to write.
 //
 // createEditQueue() and editsForKey() are pure and unit-tested;
 // createSender() talks to the server.
@@ -155,12 +158,14 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
                                     includeOriginals: !!edit.includeOriginals });
     const { status, data } = await postRun(body);
     if (status >= 400) return refused(status, data, "save");
+    const changedSince = data.changed_since || [];
+    if (!data.job_id) return { ok: true, runId: null, dir: data.photo_dir || body.photo_dir, changedSince };
     const job = await finished(data.job_id);
     if (job.status !== "done") return { error: "The edit failed (see the Log)" };
     const log = Array.isArray(job.log) ? job.log.join("\n") : String(job.log || "");
     // the run's folder: the server roots an edit with copies at the shoot
     const dir = data.photo_dir || body.photo_dir;
-    const done = { ok: true, runId: data.run_id, dir };
+    const done = { ok: true, runId: data.run_id, dir, ...(changedSince.length ? { changedSince } : {}) };
     if (!job.warnings) return done;
     // the script failed some photos (exit 3): the run record says how many it changed
     let changed = null;

@@ -899,6 +899,9 @@ def _edit_request_error(data):
             problem = _edit_fields_error(entry["fields"])
             if problem:
                 return "%s: %s" % (name, problem)
+            problem = _expect_error(entry.get("expect"))
+            if problem:
+                return "%s: %s" % (name, problem)
             canonical = run_recorder.canonical(_normalize_browser_path(entry["file"]))
             if canonical in seen:
                 return "edit_values lists %s twice" % name
@@ -908,6 +911,46 @@ def _edit_request_error(data):
     if data.get("files") is None:
         return "An edit names its photos (files)"
     return _edit_fields_error(data.get("edit_fields"))
+
+
+def _expect_error(expect):
+    """Why an edit_values entry's ``expect`` (what the page saw: {field: value}) is invalid, or None."""
+    if expect is None:
+        return None
+    if not isinstance(expect, dict) or set(expect) - {"caption", "headline", "keywords"}:
+        return "expect maps caption, headline or keywords to the value the page saw"
+    for field, value in expect.items():
+        ok = (isinstance(value, list) and all(isinstance(w, str) for w in value)) if field == "keywords" \
+            else isinstance(value, str)
+        if not ok:
+            return "expect.%s must be %s" % (field, "a list of words" if field == "keywords" else "text")
+    return None
+
+
+def _drop_changed_since(data):
+    """Leave out of an edit_values request the fields whose value changed since
+    the page looked (``expect``): an outside edit made after the page loaded is
+    never overwritten. Returns [{file, fields}] of what was left out."""
+    values = data.get("edit_values")
+    if not values:
+        return []
+    wanted = [os.path.normpath(_normalize_browser_path(e["file"])) for e in values if e.get("expect")]
+    now = _inbox_now(wanted) if wanted else {}
+    changed, kept = [], []
+    for entry in values:
+        expect = entry.pop("expect", None) or {}
+        here = now.get(os.path.normpath(_normalize_browser_path(entry["file"])))
+        stale = [f for f in ("caption", "headline", "keywords")
+                 if f in expect and f in entry["fields"] and here is not None
+                 and not _inbox_same(f, here.get(f), expect[f])]
+        if stale:
+            changed.append({"file": entry["file"], "fields": stale})
+            entry["fields"] = {f: v for f, v in entry["fields"].items() if f not in stale}
+        if entry["fields"]:
+            kept.append(entry)
+    data["edit_values"] = kept
+    data["files"] = {data.get("photo_dir") or "": [e["file"] for e in kept]}
+    return changed
 
 
 def _add_copies(data):
@@ -3970,10 +4013,18 @@ def _api_run(temp):
     data["photo_dir"] = photo_dir
     library = _library_arg(data.get("library"))
 
+    changed_since = []
     if data.get("enable_edit_metadata"):
         problem = _edit_request_error(data)
         if problem:
             return jsonify({"error": problem}), 400
+        try:
+            changed_since = _drop_changed_since(data)
+        except ExifToolError as exc:
+            return jsonify({"error": "Could not read the photos: %s" % exc}), 500
+        if data.get("edit_values") == []:
+            return jsonify({"job_id": None, "run_id": None, "steps": [], "photo_dir": photo_dir,
+                            "changed_since": changed_since})
         if data.get("with_copies") is True:
             photo_dir = _add_copies(data)
     steps = build_pipeline(data)
@@ -4135,7 +4186,7 @@ def _api_run(temp):
                              file_list)
 
     return jsonify({"job_id": job_id, "steps": [s["label"] for s in steps], "run_id": run["id"] if run else None,
-                    "photo_dir": photo_dir})
+                    "photo_dir": photo_dir, "changed_since": changed_since})
 
 
 @app.route("/api/status/<job_id>")

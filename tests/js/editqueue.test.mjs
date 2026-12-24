@@ -290,3 +290,19 @@ test("createEditQueue: a values edit waiting behind a rename follows it", async 
   assert.deepEqual(sent[1].paths, ["/s/b.jpg"]);
   assert.deepEqual(sent[1].values, [{ path: "/s/b.jpg", fields: { caption: "A" } }]);
 });
+
+test("createSender: fields changed since the page looked come back as changedSince; nothing left means no run", async () => {
+  const changed = [{ file: "/p/s/a.jpg", fields: ["caption"] }];
+  const values = [{ path: "/p/s/a.jpg", fields: { caption: "S", headline: "H" }, expect: { caption: "Old", headline: "" } }];
+  const bodies = [];
+  let reply = { status: 200, data: { job_id: "j1", run_id: "r1", photo_dir: "/p/s", changed_since: changed } };
+  const postRun = async (body) => { bodies.push(body); return reply; };
+  const { fetchFn } = fakeServer(() => [200, { status: "done", log: "Run r1\n" }]);
+  const send = createSender({ postRun, fetchFn, sleep: async () => {} });
+  assert.deepEqual(await send({ kind: "values", root: "/p/s", library: "", paths: ["/p/s/a.jpg"], values }),
+                   { ok: true, runId: "r1", dir: "/p/s", changedSince: changed });
+  assert.deepEqual(bodies[0].edit_values[0].expect, { caption: "Old", headline: "" });
+  reply = { status: 200, data: { job_id: null, run_id: null, photo_dir: "/p/s", changed_since: changed } };
+  assert.deepEqual(await send({ kind: "values", root: "/p/s", library: "", paths: ["/p/s/a.jpg"], values }),
+                   { ok: true, runId: null, dir: "/p/s", changedSince: changed });
+});

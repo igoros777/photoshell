@@ -76,7 +76,8 @@ export function buildEditRequest({ root, library, paths = [], fields, values = n
   if (outside) throw new Error(`${outside} isn't in ${root}`);
   const body = values
     ? { enable_edit_metadata: true, photo_dir: root,
-        edit_values: values.map((v) => ({ file: v.path, fields: v.fields })) }
+        edit_values: values.map((v) => (v.expect ? { file: v.path, fields: v.fields, expect: v.expect }
+                                                  : { file: v.path, fields: v.fields })) }
     : { enable_edit_metadata: true, edit_fields: fields, photo_dir: root, files: { [root]: paths.slice() } };
   if (withCopies) body.with_copies = true;
   if (library) body.library = library;

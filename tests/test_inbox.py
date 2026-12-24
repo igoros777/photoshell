@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import time
 
 import pytest
@@ -199,3 +200,29 @@ def test_suggest_exclude_list_is_removed(client, shoot, counting):
     _run(client, {"photo_dir": str(shoot), "enable_annotate_kw": True, "kw_inbox": True, "kw_recursive": True})
     assert counting() == 3                                  # the copies were left out (the list was used)
     assert set(glob.glob(pattern)) - before == set()
+
+
+def test_approval_skips_fields_changed_since_the_page_looked(client, tmp_path):
+    photos = tmp_path / "photos"
+    a = make_jpeg(photos / "a.jpg", {"IPTC:Caption-Abstract": "Old caption", "IPTC:Headline": "Old headline"})
+    inbox.add(str(a), "caption", "Suggested caption", current="Old caption")
+    inbox.add(str(a), "headline", "Suggested headline", current="Old headline")
+    item = _inbox(client, photos)["items"][0]
+    expect = {f: item["fields"][f]["now"] for f in ("caption", "headline")}
+    # someone edits the caption after the page loaded the inbox
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:Caption-Abstract=Hand edit", str(a)], check=True)
+    body = {"enable_edit_metadata": True, "photo_dir": str(photos),
+            "edit_values": [{"file": str(a), "fields": {"caption": "Suggested caption", "headline": "Suggested headline"},
+                             "expect": expect}]}
+    reply, job = _run(client, body)
+    assert reply["changed_since"] == [{"file": str(a), "fields": ["caption"]}]
+    assert read_tag(a, "IPTC:Caption-Abstract") == "Hand edit"
+    assert read_tag(a, "IPTC:Headline") == "Suggested headline"
+    # nothing left to write: no run at all
+    body["edit_values"][0]["fields"] = {"caption": "Suggested caption"}
+    r = _post(client, "/api/run", body)
+    assert r.status_code == 200, r.get_json()
+    assert r.get_json()["job_id"] is None and r.get_json()["changed_since"] == [{"file": str(a), "fields": ["caption"]}]
+    assert "caption" in inbox.for_photo(str(a))           # the suggestion stays in the inbox
+    bad = dict(body, edit_values=[{"file": str(a), "fields": {"caption": "x"}, "expect": ["caption"]}])
+    assert _post(client, "/api/run", bad).status_code == 400
