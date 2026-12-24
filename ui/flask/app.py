@@ -5262,6 +5262,110 @@ def _run_ingest(job_id, cmd, run, shoot, library, dry, created=False):
             pass
 
 
+# ---------------------------------------------------------------------------
+# The Cull: shots, their scores, preparing them
+# ---------------------------------------------------------------------------
+
+def _cull_job(folder):
+    """The running prepare job for ``folder``, or None."""
+    want = os.path.normcase(os.path.realpath(folder))
+    for job in job_manager.live_jobs(folder):
+        if job.get("kind") == "cull" and os.path.normcase(os.path.realpath(job.get("folder") or "")) == want:
+            return job
+    return None
+
+
+def _cull_items(target, include):
+    """The photos below ``target`` (videos left out): (items, None) or (None, error response)."""
+    import listing as _listing
+    items, error = _fs_op_with_timeout(lambda: _listing.list_media(target, True, "photos", include_originals=include),
+                                       timeout=LISTING_TIMEOUT_SECONDS)
+    if error:
+        return None, _filesystem_error_response(error)
+    return items, None
+
+
+@app.route("/api/cull")
+def api_cull():
+    """The open folder's shots for the Cull, in capture order, with their scores.
+
+    ``originals=1`` includes a shoot's reference originals below the folder.
+    Returns {"folder", "rejects_root", "total", "prepared", "job_id", "shots"}."""
+    import cull
+    target, failure = _listing_target()
+    if failure:
+        return failure
+    items, failure = _cull_items(target, _flag("originals"))
+    if failure:
+        return failure
+    try:
+        shots, prepared = cull.shots(target, items, _library_for(target))
+    except ExifToolError as exc:
+        return jsonify({"error": "Couldn't read the photos: %s" % exc}), 502
+    job = _cull_job(target)
+    return jsonify({"folder": target, "rejects_root": cull.rejects_root(target), "total": len(shots),
+                    "prepared": prepared, "job_id": job["id"] if job else None, "shots": shots})
+
+
+def _run_cull_prepare(job_id, target, list_path):
+    import cull
+    try:
+        rc = _run_step(job_id, 0, [sys.executable, cull.ENGINE, target, "--files-from", list_path],
+                       tempfile.gettempdir())
+    finally:
+        try:
+            os.unlink(list_path)
+        except OSError:
+            pass
+    if _cancel_requested(job_id):
+        return
+    if rc in (0, PARTIAL_FAILURE_EXIT):
+        if rc == PARTIAL_FAILURE_EXIT:
+            _note_partial_failure(job_id, "Preparing the cull", 0)
+        _finish_job(job_id, "The cull is ready")
+    else:
+        job_manager.update(job_id, status="failed")
+        job_manager.append(job_id, "\n*** Preparing the cull stopped (see above) ***\n")
+
+
+@app.route("/api/cull/prepare", methods=["POST"])
+def api_cull_prepare():
+    """Score the open folder's shots that have no valid scores (a job, kind "cull").
+
+    Body {path, originals}. Returns {job_id} (null when every shot is scored);
+    409 while another prepare runs for the folder or a run changes it."""
+    import cull
+    data = request.get_json(silent=True) or {}
+    try:
+        path = _sanitize_dir_path(str(data.get("path") or ""))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    target, error = _resolve_directory(path)
+    if error:
+        return _filesystem_error_response(error)
+    running = _cull_job(target)
+    if running:
+        return jsonify({"error": "The cull of %s is already being prepared" % target, "job_id": running["id"]}), 409
+    items, failure = _cull_items(target, bool(data.get("originals")))
+    if failure:
+        return failure
+    try:
+        todo = cull.unprepared(target, items)
+    except ExifToolError as exc:
+        return jsonify({"error": "Couldn't read the photos: %s" % exc}), 502
+    if not todo:
+        return jsonify({"job_id": None})
+    try:
+        job_id = job_manager.create("cull", ["Prepare the cull"], folder=target, lock="shared")
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    fd, list_path = tempfile.mkstemp(prefix="photoshell-cull-", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("".join(p + "\n" for p in todo if "\n" not in p and "\r" not in p))
+    job_manager.start_thread(job_id, _run_cull_prepare, job_id, target, list_path)
+    return jsonify({"job_id": job_id})
+
+
 @app.route("/api/ingest", methods=["POST"])
 def api_ingest():
     """Preview (``dry_run``) or copy a camera card into a new or existing shoot (ingest_card.sh as a job).

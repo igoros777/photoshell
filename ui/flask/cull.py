@@ -1,0 +1,159 @@
+"""The Cull: a folder's photos as shots, with the scores scripts/lib/cull_index.py keeps.
+
+A shot is a RAW (proprietary or DNG) and a JPG/HEIC with the same base name
+(any case), in the same folder or in sibling raw/ (or dng/) and jpg/ folders
+under one parent, as Create Project Folders lays a camera out. Every other
+file is a shot of its own. A shot is shown, and scored, from its JPG, else
+from the file itself.
+"""
+
+import importlib.util
+import os
+
+import copies
+from functions.constants import RAW_EXTENSIONS
+
+_ENGINE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "scripts", "lib",
+                            "cull_index.py")
+ENGINE = os.path.normpath(_ENGINE_FILE)
+_spec = importlib.util.spec_from_file_location("photoshell_cull_index", ENGINE)
+engine = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(engine)
+
+SHOWN_EXTENSIONS = frozenset([".jpg", ".jpeg", ".heic", ".heif", ".hif"])
+RAW_DIRS = frozenset(["raw", "dng"])
+SHOWN_DIRS = frozenset(["jpg", "jpeg", "heic", "hif"])
+
+
+def _key(path):
+    """Files with the same key may be one shot: same folder, or sibling raw/jpg folders."""
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0].casefold()
+    if os.path.basename(folder).casefold() in RAW_DIRS | SHOWN_DIRS:
+        return ("siblings", os.path.dirname(folder), stem)
+    return ("folder", folder, stem)
+
+
+def _kind(path):
+    ext = os.path.splitext(path)[1].lower()
+    if ext in SHOWN_EXTENSIONS:
+        return "shown"
+    if ext in RAW_EXTENSIONS:
+        return "raw"
+    return None
+
+
+def _pairs(a, b):
+    """Whether two files of one key make a shot: a JPG/HEIC and a RAW, each in a folder that fits."""
+    if {_kind(a), _kind(b)} != {"shown", "raw"}:
+        return False
+    if os.path.dirname(a) == os.path.dirname(b):
+        return True
+    shown, raw = (a, b) if _kind(a) == "shown" else (b, a)
+    return (os.path.basename(os.path.dirname(shown)).casefold() in SHOWN_DIRS
+            and os.path.basename(os.path.dirname(raw)).casefold() in RAW_DIRS)
+
+
+def pair_shots(paths):
+    """[{"show", "files"}] for ``paths``, in their order; files[0] is the shown file."""
+    shots, open_by_key = [], {}
+    for path in paths:
+        key = _key(path)
+        for shot in open_by_key.get(key, []):
+            if len(shot["files"]) == 1 and _pairs(shot["files"][0], path):
+                shot["files"].append(path)
+                if _kind(path) == "shown":
+                    shot["files"].reverse()
+                shot["show"] = shot["files"][0]
+                break
+        else:
+            shot = {"show": path, "files": [path]}
+            shots.append(shot)
+            open_by_key.setdefault(key, []).append(shot)
+    return shots
+
+
+def rejects_root(folder):
+    """Where rejected shots go under: the shoot (_rejects/ beside originals/), else the folder itself."""
+    return copies.shoot_root(folder) or folder
+
+
+def load_index(folder):
+    return engine.load(folder)
+
+
+def hamming(a, b):
+    return bin(int(a, 16) ^ int(b, 16)).count("1")
+
+
+def _model(value):
+    return str(value) if value is not None else None
+
+
+def valid_entry(entry, path, rec):
+    """The index entry for ``path`` when it still describes the file (``rec``: its exiftool record)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    dto = rec.get("DateTimeOriginal") if rec else None
+    if engine.entry_valid(entry, dto if isinstance(dto, str) else None, _model(rec.get("Model") if rec else None),
+                          st.st_size, st.st_mtime_ns):
+        return entry
+    return None
+
+
+def _records(paths):
+    """exiftool records (cached) for the capture time and camera of ``paths``."""
+    import search
+    usable = [p for p in paths if "\n" not in p and "\r" not in p and search._utf8(p)]
+    return search._read(usable, search._BASE_TAGS, cached=True)
+
+
+def _entries(folder, shown, recs):
+    """{shown path: its valid index entry or None}."""
+    entries = load_index(folder)
+    root = os.path.realpath(folder)
+    return {path: valid_entry(entries.get(os.path.relpath(os.path.realpath(path), root)), path, recs.get(path))
+            for path in shown}
+
+
+def unprepared(folder, items):
+    """The shown files of ``items`` (list_media's, below ``folder``) without valid scores."""
+    shown = [s["show"] for s in pair_shots([i["path"] for i in items])]
+    valid = _entries(folder, shown, _records(shown))
+    return [p for p in shown if not valid[p]]
+
+
+def shots(folder, items, library=None):
+    """The Cull's shots of ``folder`` from its listed photos (``items``: list_media's, below it).
+
+    Each: {"id", "files", "show", "name", "folder", "time", "sharpness", "hash", "focus",
+    "error", "rating", "pick"}, ordered by capture time, then name (no time: last, by name);
+    and how many have valid scores."""
+    import listing
+    by_path = {i["path"]: i for i in items}
+    paired = pair_shots([i["path"] for i in items])
+    shown = [dict(by_path[s["show"]]) for s in paired]
+    listing.add_badges(shown, library)
+    recs = _records([s["show"] for s in paired])
+    valid = _entries(folder, [s["show"] for s in paired], recs)
+    out, prepared = [], 0
+    for shot, item in zip(paired, shown):
+        path = shot["show"]
+        rec = recs.get(path) or {}
+        entry = valid[path] or {}
+        prepared += 1 if valid[path] else 0
+        time_ = entry.get("time")
+        if time_ is None:
+            time_ = engine.capture_time(rec.get("DateTimeOriginal"))
+        badges = item.get("badges") or {}
+        where = os.path.relpath(os.path.dirname(path), folder)
+        out.append({"id": path, "files": shot["files"], "show": path, "name": os.path.basename(path),
+                    "folder": "" if where == "." else where.replace(os.sep, "/"),
+                    "time": time_, "sharpness": entry.get("sharpness"), "hash": entry.get("hash"),
+                    "focus": entry.get("focus"), "error": entry.get("error"),
+                    "rating": badges.get("rating"), "pick": badges.get("pick")})
+    timed = sorted((s for s in out if s["time"] is not None), key=lambda s: (s["time"], s["name"].casefold()))
+    untimed = sorted((s for s in out if s["time"] is None), key=lambda s: s["name"].casefold())
+    return timed + untimed, prepared
