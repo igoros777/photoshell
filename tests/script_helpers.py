@@ -36,6 +36,22 @@ def make_jpeg(path, tags=None, size="64x48", color="gray"):
     return path
 
 
+def make_nef(path, tags=None, size="64x48", color="gray"):
+    """A stand-in camera RAW: a small TIFF saved as ``path`` (e.g. DSC_0001.NEF).
+
+    exiftool reads and writes it as a NEF (TIFF-based); PhotoShell goes by the
+    extension. ``tags`` as for make_jpeg.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tif = path.with_name(path.name + ".tif")
+    subprocess.run(["convert", "-size", size, "xc:%s" % color, str(tif)], check=True)
+    os.replace(tif, path)
+    if tags:
+        write_tags(path, tags)
+    return path
+
+
 def write_tags(path, tags):
     args = ["exiftool", "-q", "-overwrite_original"]
     values = []
