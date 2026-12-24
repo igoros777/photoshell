@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 
 import listing
+import sidecars
 import picks as picks_store
 from exiftool_service import get_service
 from functions import query as Q
@@ -47,11 +48,13 @@ _BASE_TAGS = [tag for tag, _kind in Q.COLUMNS.values() if tag]
 
 
 def _stat_key(path):
+    """What makes a cached record stale: the file's time and size (and, for a RAW, its sidecar's)."""
     try:
         st = os.stat(path)
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    key = (st.st_mtime_ns, st.st_size)
+    return key + sidecars.stat_key(path) if sidecars.is_raw(path) else key
 
 
 def _read(paths, tags, cached):
@@ -60,8 +63,8 @@ def _read(paths, tags, cached):
     for p in paths:
         key = _stat_key(p)
         hit = _cache.get(p) if cached else None
-        if hit and key and hit[:2] == key:
-            out[p] = hit[2]
+        if hit and key and hit[0] == key:
+            out[p] = hit[1]
         else:
             todo.append((p, key))
     args = ["-fast2", "-n"] + [exiftool_tag_arg(t) for t in tags]
@@ -80,15 +83,19 @@ def _read(paths, tags, cached):
             results = list(pool.map(read, batches))
     else:
         results = [read(b) for b in batches]
+    # a RAW's sidecar values win over its own
+    found = sidecars.read([p for b, _r in results for p, _k in b if sidecars.is_raw(p)])
     for batch, recs in results:
         for p, key in batch:
             rec = recs.get(p, {})
+            if rec and p in found:
+                rec = sidecars.overlay(rec, found[p])
             out[p] = rec
             if cached and key:
                 with _cache_lock:
                     if len(_cache) >= _CACHE_MAX:
                         _cache.clear()
-                    _cache[p] = (key[0], key[1], rec)
+                    _cache[p] = (key, rec)
     return out
 
 

@@ -200,13 +200,15 @@ _SUMMARY_TAGS = _BADGE_TAGS + ["-IPTC:Headline", "-DateTimeOriginal", "-Model"]
 
 
 def _read_tags(paths, tags):
-    """exiftool records by path; names with a line break can't go through the service."""
+    """exiftool records by path (a RAW's sidecar values over its own); names with a
+    line break can't go through the service."""
+    import sidecars
     out = {}
     usable = [p for p in paths if "\n" not in p and "\r" not in p]
     for i in range(0, len(usable), _BATCH):
         for rec in get_service().json(usable[i:i + _BATCH], tags, timeout=120):
             out[rec.get("SourceFile", "")] = rec
-    return out
+    return sidecars.with_sidecars(out)
 
 
 def _rating(value):
@@ -230,13 +232,14 @@ def _row_facts(row):
 
 
 def _fresh(row, path):
-    """Whether the catalog row is at least as new as the file (an edit since
-    indexing makes it stale until the catalog is updated)."""
+    """Whether the catalog row is at least as new as the file, and a RAW's
+    sidecar (an edit since indexing makes it stale until the catalog is updated)."""
+    import sidecars
     indexed = row.get("file_mtime")
     if indexed is None:
         return True
     try:
-        return os.path.getmtime(path) <= float(indexed) + 0.001
+        return sidecars.newest_mtime(path) <= float(indexed) + 0.001
     except (OSError, TypeError, ValueError):
         return True
 

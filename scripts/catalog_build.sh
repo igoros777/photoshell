@@ -347,10 +347,13 @@ process_batch() {
   # Parse JSON and insert into SQLite using Python (reliable JSON+SQL handling)
   python3 -c "
 import json, sqlite3, sys, os
+sys.path.insert(0, sys.argv[3])
+import sidecar_fields
 
 def _mtime(path):
+    # a RAW's sidecar counts: an edit there changes the RAW's fields
     try:
-        return os.path.getmtime(path)
+        return sidecar_fields.newest_mtime(path)
     except OSError:
         return None
 
@@ -358,6 +361,9 @@ data = json.loads(sys.stdin.read())
 db = sys.argv[1]
 conn = sqlite3.connect(db)
 c = conn.cursor()
+# a RAW's XMP sidecar values win over its own
+sides = sidecar_fields.read([os.path.abspath(r['SourceFile']) for r in data
+                             if r.get('SourceFile') and sidecar_fields.is_raw(r['SourceFile'])])
 
 errors = 0
 for rec in data:
@@ -369,6 +375,8 @@ for rec in data:
         print('WARN  %s: %s' % (os.path.basename(src), rec['Error']), file=sys.stderr)
         continue
     fp = os.path.abspath(src)
+    if fp in sides:
+        rec = sidecar_fields.overlay(rec, sides[fp])
     kw = rec.get('Keywords', '')
     if isinstance(kw, list):
         kw = ', '.join(str(k) for k in kw)
@@ -434,7 +442,7 @@ if errors and len(sys.argv) > 2 and sys.argv[2]:
     with open(sys.argv[2], 'a') as fh:
         fh.write('%d\\n' % errors)
 print(len(data) - errors)
-" "${db}" "${CATALOG_ERRORS_FILE:-}" <<< "${json_output}"
+" "${db}" "${CATALOG_ERRORS_FILE:-}" "${_PS_LIB_DIR}" <<< "${json_output}"
 }
 
 # ---------------------------------------------------------------------------
@@ -542,9 +550,11 @@ run_update() {
   # longer exist under this folder are removed. Rows elsewhere are untouched.
   local summary
   summary="$(python3 - "${db}" "$(cd "${INPUT_DIR}" && pwd)" "${tmpdir}/current_files.txt" \
-                         "${tmpdir}/reindex.txt" <<'PY'
+                         "${tmpdir}/reindex.txt" "${_PS_LIB_DIR}" <<'PY'
 import os, sqlite3, sys
 db, folder, current_list, out_list = sys.argv[1:5]
+sys.path.insert(0, sys.argv[5])
+import sidecar_fields
 prefix = folder.rstrip("/") + "/"
 current = {}
 with open(current_list, encoding="utf-8", errors="surrogateescape") as fh:
@@ -553,7 +563,8 @@ with open(current_list, encoding="utf-8", errors="surrogateescape") as fh:
         if line:
             path = os.path.abspath(line)
             try:
-                current[path] = os.path.getmtime(path)
+                # (a RAW whose sidecar changed is re-indexed)
+                current[path] = sidecar_fields.newest_mtime(path)
             except OSError:
                 pass
 conn = sqlite3.connect(db)

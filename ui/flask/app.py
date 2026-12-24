@@ -3881,13 +3881,29 @@ def api_file_metadata():
         args = ["-G", "-EXIF:all"]
 
     try:
+        import sidecars
         data = get_service().json([filepath], args, timeout=15)
         record = data[0] if data and isinstance(data, list) else {}
         record.pop("SourceFile", None)
+        side = sidecars.sidecar_of(filepath)
         if group == "all":
-            return jsonify(dict(_grouped_metadata(record), pick=_pick_of(filepath)))
+            out = _grouped_metadata(record)
+            if side:
+                # the sidecar's own tags, and its rating wins
+                side_data = get_service().json([side], ["-G1", "-a", "--ExifTool:all", "--System:all", "--File:all"],
+                                               timeout=15)
+                side_record = side_data[0] if side_data else {}
+                side_record.pop("SourceFile", None)
+                rows = [{"tag": t, "label": t.rpartition(":")[2], "value": v} for t, v in side_record.items()]
+                out["groups"].append({"name": "Sidecar", "file": os.path.basename(side), "rows": rows})
+                if "XMP-xmp:Rating" in side_record:
+                    out["rating"] = listing._rating(side_record["XMP-xmp:Rating"])
+            return jsonify(dict(out, pick=_pick_of(filepath)))
         if group == "summary":
-            return jsonify({"group": group, "metadata": record, "pick": _pick_of(filepath)})
+            if side:
+                record = sidecars.overlay(record, sidecars.read([filepath]).get(filepath, {}))
+            return jsonify({"group": group, "metadata": record, "pick": _pick_of(filepath),
+                            "sidecar": os.path.basename(side) if side else None})
         return jsonify({"group": group, "metadata": record})
     except ExifToolError as exc:
         if "timed out" in str(exc):
