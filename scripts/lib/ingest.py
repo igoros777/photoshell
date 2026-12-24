@@ -649,7 +649,35 @@ def parse_args(argv):
     return args
 
 
+def find_manifest(path):
+    """The nearest ingest records at or above ``path``'s folder, or None."""
+    folder = os.path.dirname(os.path.abspath(path))
+    while True:
+        candidate = os.path.join(folder, MANIFEST)
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+
+
+def was_ingested(path):
+    """Whether PhotoShell's ingest brought this shot (and type) into the shoot whose records are nearest."""
+    manifest = find_manifest(path)
+    if manifest is None:
+        return False
+    path = os.path.abspath(path)
+    identity = fingerprint(read_exif([path]).get(path, {}))
+    if not identity:
+        return False
+    return (identity, kind_of(os.path.basename(path))) in read_manifest(os.path.dirname(os.path.dirname(manifest)))
+
+
 def main(argv):
+    if argv[:1] == ["ingested"]:
+        # ingest.py ingested FILE: exit 0 if the shot came in through ingest_card.sh
+        return 0 if len(argv) == 2 and was_ingested(argv[1]) else 1
     # A cancel (SIGTERM, as the web UI sends) unwinds, so nothing temporary is left behind
     signal.signal(signal.SIGTERM, _cancel)
     try:

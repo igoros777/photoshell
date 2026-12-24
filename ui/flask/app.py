@@ -660,10 +660,16 @@ def _create_run_registered(job_id, folder, kind, labels, argv, **kw):
 
 def _new_recorder(job_id, run, folder, steps, files=None, file_list=None):
     """A RunRecorder for ``run`` covering the files ``steps`` may change."""
+    import sidecars
     writes = any(s.get("writes") for s in steps)
     recursive = any(s.get("recursive") for s in steps if s.get("writes"))
     if files is not None and any(s.get("writes") and not s.get("takes_files") for s in steps):
         files = None        # e.g. Consistency: it works on the whole folder, so record all of it
+    if files is not None:
+        # a RAW's sidecar may change (or be made) with it: record it too, there or not
+        listed = set(files)
+        files = list(files) + [sidecars.sidecar_path(f) for f in files
+                               if sidecars.is_raw(f) and sidecars.sidecar_path(f) not in listed]
     # the scripts leave reference originals out of a recursive run unless it includes them: so does the snapshot
     skip = not job_manager.hook(job_id, "include_originals")
     recorder = run_recorder.RunRecorder(run, run_recorder.target_files(folder, recursive, files, skip_originals=skip),
@@ -5475,7 +5481,30 @@ def api_run_changes(run_id):
         changes = []
     changes = [{"path": p["path"], "tag": "PhotoShell:Pick", "before": p["before"], "after": p["after"]}
                for p in run.get("picks") or []] + changes
-    return jsonify({"total": len(changes), "items": changes[offset:offset + limit]})
+    items = changes[offset:offset + limit]
+    for item in items:
+        # a sidecar's fields show under its RAW's name
+        if str(item.get("path", "")).lower().endswith(".xmp"):
+            raw = _raw_of_sidecar(item.get("new_path") or item["path"])
+            if raw:
+                item["raw"] = raw
+    return jsonify({"total": len(changes), "items": items})
+
+
+def _raw_of_sidecar(path):
+    """The proprietary RAW beside a sidecar (same name), or None."""
+    import sidecars
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0]
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for other in sorted(names):
+        base, ext = os.path.splitext(other)
+        if base == stem and ext.lower() in sidecars.RAW_EXTENSIONS:
+            return os.path.join(folder, other)
+    return None
 
 
 def _undo_one(job_id, run, undo_run):

@@ -77,8 +77,10 @@ def compute_changes(run, progress=None):
     before = snapshots.read_snapshot(before_path)
     renames = _read_renames(run)
     final = snapshots.final_paths(renames)
-    after, _ = snapshots.snapshot([final.get(p, p) for p in before], progress=progress)
-    changes = snapshots.diff(before, after, renames)
+    # sidecars that weren't there when the run started may have been made by it
+    created_ok = [p for p in run.get("created_ok") or [] if p not in before and os.path.exists(p)]
+    after, _ = snapshots.snapshot([final.get(p, p) for p in before] + created_ok, progress=progress)
+    changes = snapshots.diff(before, after, renames, created_ok=set(created_ok))
     kept_root = os.path.join(d, "replaced")
     photo_root = os.path.realpath(run["photo_dir"])
     for entry in changes:
@@ -129,6 +131,8 @@ class RunRecorder:
         snapshots.write_snapshot(os.path.join(self.dir, "before.json.gz"), data)
         self.run["counts"]["skipped"] = len(skipped)
         self.run["unrecorded"] = skipped
+        # XMP sidecars the run may create (an edit of an ingested RAW): undo removes them
+        self.run["created_ok"] = [f for f in self.files if f.lower().endswith(".xmp") and not os.path.exists(f)]
         runs.save_run(self.run)
 
     def on_rename(self, frm, to):

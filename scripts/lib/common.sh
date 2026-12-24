@@ -68,6 +68,7 @@ ps_die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 # Shared state (read by the sourcing scripts)
 # ---------------------------------------------------------------------------
 
+_PS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"     # (geonames.py, ingest.py)
 PS_PHOTO_TYPES="jpg,jpeg,jpe,png,tif,tiff,heic,heif,webp,bmp,gif,dng,arw,cr2,cr3,nef,nrw,orf,raf,rw2,pef,srw,x3f"
 PS_RECURSIVE=0
 PS_TYPES=""
@@ -403,6 +404,63 @@ ps_write_gps() {
   return 3
 }
 
+# ---------------------------------------------------------------------------
+# XMP sidecars for proprietary RAW
+#   ps_is_raw FILE           a proprietary camera RAW (NEF, CR3, ARW...; not DNG)
+#   ps_sidecar_of FILE       prints FILE's existing sidecar (<base>.xmp beside it)
+#   ps_ingested FILE         the shot came in through ingest_card.sh (its shoot's
+#                            .photoshell/ingested.jsonl names it)
+#   ps_edit_target FILE [--plan]
+#       prints where PhotoShell's edit of FILE goes: an existing sidecar; else,
+#       for a RAW PhotoShell ingested (PHOTOSHELL_RAW_EDITS other than
+#       "inside"), a new sidecar started from the RAW's own XMP (not created
+#       with --plan); else FILE itself. Lightroom may know a RAW PhotoShell
+#       didn't ingest: a sidecar without its develop settings could reset them.
+# ---------------------------------------------------------------------------
+
+ps_is_raw() {
+  [[ "$1" == *.* ]] || return 1
+  local ext="${1##*.}"
+  case "${ext,,}" in
+    nef|nrw|cr2|cr3|arw|orf|raf|rw2|pef|srw|x3f) return 0 ;;
+  esac
+  return 1
+}
+
+ps_sidecar_of() {
+  local side="${1%.*}.xmp"
+  [[ -f "${side}" ]] || return 1
+  printf '%s' "${side}"
+}
+
+ps_ingested() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -I "${_PS_LIB_DIR}/ingest.py" ingested "$1" >/dev/null 2>&1
+}
+
+ps_edit_target() {
+  local file="$1" plan="${2:-}" side
+  if ! ps_is_raw "${file}"; then
+    printf '%s' "${file}"
+    return 0
+  fi
+  if side="$(ps_sidecar_of "${file}")"; then
+    printf '%s' "${side}"
+    return 0
+  fi
+  if [[ "${PHOTOSHELL_RAW_EDITS:-sidecar}" != "inside" ]] && ps_ingested "${file}"; then
+    side="${file%.*}.xmp"
+    if [[ "${plan}" != "--plan" ]]; then
+      # From the RAW's own XMP, so nothing the camera or another app wrote is
+      # lost; a RAW without XMP gets its sidecar from the edit's write
+      exiftool -q -q -tagsFromFile "${file}" -xmp:all -o "${side}" "${file}" >/dev/null 2>&1 || true
+    fi
+    printf '%s' "${side}"
+    return 0
+  fi
+  printf '%s' "${file}"
+}
+
 # ps_clear_gps FILE: remove FILE's GPS coordinates (EXIF and XMP).
 ps_clear_gps() {
   exiftool -q -q -overwrite_original -GPS:GPSLatitude= -GPS:GPSLatitudeRef= -GPS:GPSLongitude= \
@@ -520,8 +578,6 @@ _ps_cache_put() {
 # nothing) or "offline" (offline only). Offline answers are never cached, so
 # a key added later gets Geocod.io's precise address.
 # ---------------------------------------------------------------------------
-
-_PS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _ps_places_dir() { printf '%s/geonames' "${PHOTOSHELL_DATA_DIR:-${HOME}/.local/share/photoshell}"; }
 _ps_offline_places() { [[ -f "$(_ps_places_dir)/index.json" ]] && command -v python3 >/dev/null 2>&1; }

@@ -142,6 +142,12 @@ ARGS=()
 TAGS=()
 EXPECT=()
 USES_IPTC=0
+TARGET=""
+SIDE=0
+T_ARGS=()
+T_TAGS=()
+T_EXPECT=()
+T_IPTC=0
 
 # The tags to write, in pairs; EXPECT holds what each must read back as
 # (keywords joined with the unit separator), "" when the field is removed.
@@ -330,22 +336,50 @@ iptc_was_cut() {
 MISSING=$'\x1d'      # what exiftool prints for a tag the file doesn't have
 not_stored() {
   local file="$1" fmt="" i got
-  for i in "${!TAGS[@]}"; do
-    fmt+="\$${TAGS[i]}${RS}"
+  for i in "${!T_TAGS[@]}"; do
+    fmt+="\$${T_TAGS[i]}${RS}"
   done
   local line
   line="$(exiftool -q -q -f -api "MissingTagValue=${MISSING}" -sep "${US}" -p "${fmt}" "${file}" 2>/dev/null || true)"
   local -a values=()
   IFS="${RS}" read -r -d '' -a values < <(printf '%s' "${line}") || true
-  for i in "${!TAGS[@]}"; do
+  for i in "${!T_TAGS[@]}"; do
     got="${values[i]:-}"
     [[ "${got}" == "${MISSING}" ]] && got=""
-    [[ "${got}" == "${EXPECT[i]}" ]] && continue
-    if iptc_was_cut "${TAGS[i]}" "${got}" "${EXPECT[i]}"; then
-      printf 'long %s\n' "${TAGS[i]}"
+    [[ "${got}" == "${T_EXPECT[i]}" ]] && continue
+    if iptc_was_cut "${T_TAGS[i]}" "${got}" "${T_EXPECT[i]}"; then
+      printf 'long %s\n' "${T_TAGS[i]}"
     else
-      printf '%s\n' "${TAGS[i]}"
+      printf '%s\n' "${T_TAGS[i]}"
     fi
+  done
+}
+
+# Where FILE's edit goes (common.sh's ps_edit_target: an XMP sidecar for a
+# RAW, else the file): sets TARGET, SIDE (1 for a sidecar) and T_ARGS,
+# T_TAGS, T_EXPECT, T_IPTC for it. A sidecar holds XMP only, so a field's
+# IPTC twin is left out there. MODE "--plan": a sidecar isn't created yet.
+choose_target() {
+  local file="$1" mode="${2:-}" i
+  TARGET="$(ps_edit_target "${file}" ${mode:+"${mode}"})"
+  T_ARGS=(); T_TAGS=(); T_EXPECT=()
+  if [[ "${TARGET}" == "${file}" ]]; then
+    SIDE=0
+    T_ARGS=("${ARGS[@]+"${ARGS[@]}"}")
+    T_TAGS=("${TAGS[@]+"${TAGS[@]}"}")
+    T_EXPECT=("${EXPECT[@]+"${EXPECT[@]}"}")
+    T_IPTC="${USES_IPTC}"
+    return 0
+  fi
+  SIDE=1
+  T_IPTC=0
+  for i in "${!ARGS[@]}"; do
+    [[ "${ARGS[i]}" == -IPTC:* ]] || T_ARGS+=("${ARGS[i]}")
+  done
+  for i in "${!TAGS[@]}"; do
+    [[ "${TAGS[i]}" == IPTC:* ]] && continue
+    T_TAGS+=("${TAGS[i]}")
+    T_EXPECT+=("${EXPECT[i]}")
   done
 }
 
@@ -354,6 +388,16 @@ GPS_NOTE=""
 write_gps() {
   local file="$1" rc=0
   GPS_NOTE=""
+  if [[ "${SIDE}" -eq 1 ]]; then
+    # a sidecar's position is XMP's, signed
+    if [[ "${SET_GPS}" -eq 2 ]]; then
+      exiftool -q -q -overwrite_original -XMP:GPSLatitude= -XMP:GPSLongitude= "${file}" >/dev/null 2>&1
+    else
+      exiftool -q -q -overwrite_original -n "-XMP:GPSLatitude=${GPS_LAT}" "-XMP:GPSLongitude=${GPS_LON}" \
+        "${file}" >/dev/null 2>&1
+    fi
+    return
+  fi
   if [[ "${SET_GPS}" -eq 2 ]]; then
     ps_clear_gps "${file}"
     return
@@ -382,12 +426,12 @@ gps_stored() {
 
 write_file() {
   local file="$1"
-  [[ "${#ARGS[@]}" -gt 0 ]] || return 0
-  if [[ "${USES_IPTC}" -eq 1 ]]; then
-    ps_exiftool_write "${file}" "${ARGS[@]}"
+  [[ "${#T_ARGS[@]}" -gt 0 ]] || return 0
+  if [[ "${T_IPTC}" -eq 1 ]]; then
+    ps_exiftool_write "${file}" "${T_ARGS[@]}"
   else
-    exiftool -q -q -overwrite_original "${ARGS[@]}" "${file}" >/dev/null 2>&1 \
-      || exiftool -q -q -m -overwrite_original "${ARGS[@]}" "${file}" >/dev/null 2>&1
+    exiftool -q -q -overwrite_original "${T_ARGS[@]}" "${file}" >/dev/null 2>&1 \
+      || exiftool -q -q -m -overwrite_original "${T_ARGS[@]}" "${file}" >/dev/null 2>&1
   fi
 }
 
@@ -430,24 +474,32 @@ while IFS= read -r file; do
     continue
   fi
   if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
-    [[ "${#ARGS[@]}" -gt 0 ]] && ps_plan_args "${file}" "${ARGS[@]}"
-    if [[ "${SET_GPS}" -eq 1 ]]; then
+    choose_target "${file}" --plan
+    IN=""
+    [[ "${SIDE}" -eq 1 ]] && IN=" (in ${TARGET##*/})"
+    [[ "${#T_ARGS[@]}" -gt 0 ]] && ps_plan_args "${TARGET}" "${T_ARGS[@]}"
+    if [[ "${SET_GPS}" -eq 1 && "${SIDE}" -eq 1 ]]; then
+      ps_plan_args "${TARGET}" "-XMP:GPSLatitude=${GPS_LAT}" "-XMP:GPSLongitude=${GPS_LON}"
+    elif [[ "${SET_GPS}" -eq 1 ]]; then
       mapfile -t _gps_args < <(ps_gps_args "${GPS_LAT}" "${GPS_LON}")
       ps_plan_args "${file}" "${_gps_args[@]:0:4}"
     elif [[ "${SET_GPS}" -eq 2 ]]; then
-      ps_plan_args "${file}" -GPS:GPSLatitude= -GPS:GPSLongitude=
+      ps_plan_args "${TARGET}" -GPS:GPSLatitude= -GPS:GPSLongitude=
     fi
-    ps_log "  PLAN  ${file##*/}"
+    ps_log "  PLAN  ${file##*/}${IN}"
     ps_ok
     continue
   fi
-  if ! write_file "${file}"; then
-    ps_log "  FAIL  ${file##*/} (exiftool could not write it)"
+  choose_target "${file}"
+  IN=""
+  [[ "${SIDE}" -eq 1 ]] && IN=" (in ${TARGET##*/})"
+  if ! write_file "${TARGET}"; then
+    ps_log "  FAIL  ${file##*/}${IN} (exiftool could not write it)"
     ps_fail
     continue
   fi
-  if [[ "${SET_GPS}" -ne 0 ]] && ! write_gps "${file}"; then
-    ps_log "  FAIL  ${file##*/} (exiftool could not write its GPS position)"
+  if [[ "${SET_GPS}" -ne 0 ]] && ! write_gps "${TARGET}"; then
+    ps_log "  FAIL  ${file##*/}${IN} (exiftool could not write its GPS position)"
     ps_fail
     continue
   fi
@@ -459,23 +511,23 @@ while IFS= read -r file; do
   fi
   missing=""
   long=""
-  if [[ "${#TAGS[@]}" -gt 0 ]]; then
-    report="$(not_stored "${file}")"
+  if [[ "${#T_TAGS[@]}" -gt 0 ]]; then
+    report="$(not_stored "${TARGET}")"
     missing="$(grep -v '^long ' <<< "${report}" || true)"
     long="$(grep '^long ' <<< "${report}" | sed 's/^long //' || true)"
   fi
-  if [[ "${SET_GPS}" -ne 0 ]] && ! gps_stored "${file}"; then
+  if [[ "${SET_GPS}" -ne 0 ]] && ! gps_stored "${TARGET}"; then
     missing="${missing:+${missing}$'\n'}GPS position"
   fi
   if [[ -n "${missing}" ]]; then
-    ps_log "  FAIL  ${file##*/}: not stored (the file type can't hold it): ${missing//$'\n'/, }"
+    ps_log "  FAIL  ${file##*/}${IN}: not stored (the file type can't hold it): ${missing//$'\n'/, }"
     ps_fail
     continue
   fi
   if [[ -n "${long}" ]]; then
-    ps_log "  OK    ${file##*/}${GPS_NOTE}; too long for IPTC (kept whole in XMP): ${long//$'\n'/, }"
+    ps_log "  OK    ${file##*/}${IN}${GPS_NOTE}; too long for IPTC (kept whole in XMP): ${long//$'\n'/, }"
   else
-    ps_log "  OK    ${file##*/}${GPS_NOTE}"
+    ps_log "  OK    ${file##*/}${IN}${GPS_NOTE}"
   fi
   ps_ok
 done < "${LIST}"

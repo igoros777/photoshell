@@ -138,15 +138,28 @@ def final_paths(renames, sequence=None):
     return final
 
 
-def diff(before, after, renames=()):
+def diff(before, after, renames=(), created_ok=()):
     """What changed per original file: tags ``[before, after]``, a rename, the file's state after.
 
     ``after`` is keyed by each file's path after the renames. Unchanged files
-    are omitted unless they were renamed.
+    are omitted unless they were renamed. A path in ``created_ok`` (an XMP
+    sidecar the run may make) that is in ``after`` but not ``before`` is
+    ``"created": True``; an XMP sidecar in ``before`` that is gone afterwards
+    (not renamed) is ``"deleted": True`` (an undo removed it), with its tags.
     """
     sequence = {}
     final = final_paths(renames, sequence)
     entries = []
+    for path in sorted(set(created_ok)):
+        if path in before or path not in after:
+            continue
+        tags = {t: [None, v] for t, v in sorted(after[path].items()) if not t.startswith("~")}
+        try:
+            state = file_state(path)
+        except OSError:
+            state = None
+        entries.append({"path": path, "new_path": None, "tags": tags, "state": state, "kept": False,
+                        "created": True})
     # Renamed files that had no snapshot (e.g. videos): the rename is still undoable
     for orig, new_path in final.items():
         if orig not in before and new_path != orig:
@@ -162,6 +175,10 @@ def diff(before, after, renames=()):
             if new_path:
                 entries.append({"path": path, "new_path": new_path, "tags": {}, "state": None, "kept": False,
                                 "seq": sequence[path]})
+            elif path.lower().endswith(".xmp") and not os.path.lexists(path):
+                entries.append({"path": path, "new_path": None, "state": None, "kept": False, "deleted": True,
+                                "tags": {t: [v, None] for t, v in sorted(old_tags.items())
+                                         if not t.startswith("~")}})
             continue
         changed = {}
         for tag in sorted(set(old_tags) | set(new_tags)):
@@ -299,6 +316,28 @@ def undo_changes(changes, kept_dir=None, keep_dir=None, keep_base=None, folder=N
             start = current
             if real_folder and not (_inside(old, real_folder) and _inside(current, real_folder)):
                 skip(current, "file", "outside this folder")
+                continue
+            if entry.get("created"):
+                # a sidecar the run made: removed if it's as the run left it
+                if not os.path.lexists(current):
+                    continue
+                if entry.get("state") and file_state(current) == entry["state"]:
+                    os.unlink(current)
+                    result["restored_files"] += 1
+                else:
+                    skip(current, "sidecar", "changed since")
+                continue
+            if entry.get("deleted"):
+                # a sidecar an undo removed (undoing that undo): made again with its tags
+                if os.path.lexists(current):
+                    skip(current, "sidecar", "there again")
+                    continue
+                values = {t: b for t, (b, _a) in entry["tags"].items() if b is not None and not is_layout(t)}
+                error = _write_tags(current, values, [])
+                if error:
+                    skip(current, "sidecar", "could not make it again: %s" % error)
+                else:
+                    result["restored_files"] += 1
                 continue
             if not os.path.lexists(current):
                 skip(current, "file", "missing")

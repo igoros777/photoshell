@@ -1523,7 +1523,10 @@ document.addEventListener("DOMContentLoaded", function() {
                     });
                 }
                 (data.items || []).forEach(function(item) {
-                    var name = baseName(item.path);
+                    // a sidecar's fields under its RAW's name
+                    var name = item.raw ? baseName(item.raw) + " (sidecar)" : baseName(item.path);
+                    if (item.created) addRow(name, "Sidecar", "\u2014", baseName(item.path) + " made");
+                    if (item.deleted) addRow(name, "Sidecar", baseName(item.path), "removed");
                     if (item.tag === "PhotoShell:Pick") {
                         addRow(name, "Pick", item.before ? "yes" : "no", item.after ? "yes" : "no");
                         return;
