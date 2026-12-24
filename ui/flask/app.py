@@ -2861,7 +2861,7 @@ def api_thumbnail():
     except OSError:
         return jsonify({"error": "File not found"}), 404
     cache = thumbs.default_cache()
-    key = cache.key(filepath, st, size)
+    key = cache.key(filepath, st, "%du" % size)       # "u": upright (2.4); older, unturned entries aren't used
     if key in request.if_none_match:
         resp = app.response_class(status=304)
         resp.set_etag(key)
@@ -2877,8 +2877,10 @@ def api_thumbnail():
         return _send(cached, "image/jpeg")
 
     data = _thumbnail_bytes(filepath, size)
+    if data is not None:
+        data = _upright_preview(filepath, data)
     if data is None:
-        # JPEGs under 5 MB are served as they are (no copy in the cache)
+        # JPEGs under 5 MB are served as they are (no copy in the cache; the browser turns them)
         ext = os.path.splitext(filepath)[1].lower()
         if ext in (".jpg", ".jpeg") and st.st_size < 5 * 1024 * 1024:
             return _send(filepath, "image/jpeg")
@@ -2919,6 +2921,45 @@ def _thumbnail_bytes(filepath, size):
         if data and len(data) > min_bytes:
             return data
     return None
+
+
+def _file_orientation(filepath):
+    """A photo's EXIF Orientation (1-8) or None: from its header with Pillow (JPEG, TIFF),
+    else through the exiftool service (a camera RAW Pillow can't open)."""
+    try:
+        from PIL import Image
+        with Image.open(filepath) as img:
+            value = img.getexif().get(0x0112)
+        return int(value) if value is not None else 1
+    except Exception:  # noqa: BLE001 - Pillow can't open most RAW files
+        pass
+    try:
+        recs = get_service().json([filepath], ["-n", "-Orientation"], timeout=10) or [{}]
+        return int(recs[0].get("Orientation") or 1)
+    except (ExifToolError, TypeError, ValueError, IndexError):
+        return None
+
+
+def _upright_preview(filepath, data):
+    """A camera's embedded preview turned as its photo is: previews carry no orientation of their
+    own, so a portrait frame (Orientation 6 or 8) would show sideways. (Pillow already turns the
+    TIFF-based files it decodes itself, so _pillow_thumbnail's output isn't passed here.)"""
+    orientation = _file_orientation(filepath)
+    if orientation not in range(2, 9):
+        return data
+    try:
+        from PIL import Image, ImageOps
+        import cull
+        img = Image.open(io.BytesIO(data))
+        own = img.getexif().get(0x0112)
+        img = ImageOps.exif_transpose(img) if own not in (None, 1) else cull.engine.orient(img, orientation)
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001 - a preview Pillow can't read is served as it is
+        return data
 
 
 def _pillow_thumbnail(filepath, size):
@@ -5359,9 +5400,10 @@ def api_cull():
     ``originals=1`` includes a shoot's reference originals below the folder.
     Returns {"folder", "rejects_root", "total", "prepared", "job_id", "shots"}."""
     import cull
-    target, failure = _listing_target()
+    opened, failure = _listing_target()
     if failure:
         return failure
+    target = cull.cull_folder(opened)               # raw/ or jpg/ beside its partner: the pair's parent
     items, failure = _cull_items(target, _flag("originals"))
     if failure:
         return failure
@@ -5370,8 +5412,9 @@ def api_cull():
     except ExifToolError as exc:
         return jsonify({"error": "Couldn't read the photos: %s" % exc}), 502
     job = _cull_job(target)
-    return jsonify({"folder": target, "rejects_root": cull.rejects_root(target), "total": len(shots),
-                    "prepared": prepared, "job_id": job["id"] if job else None, "shots": shots})
+    return jsonify({"folder": target, "opened": opened, "rejects_root": cull.rejects_root(target),
+                    "total": len(shots), "prepared": prepared, "job_id": job["id"] if job else None,
+                    "shots": shots})
 
 
 @app.route("/api/cull/crop")
@@ -5465,6 +5508,7 @@ def api_cull_prepare():
     target, error = _resolve_directory(path)
     if error:
         return _filesystem_error_response(error)
+    target = cull.cull_folder(target)
     running = _cull_job(target)
     if running:
         return jsonify({"error": "The cull of %s is already being prepared" % target, "job_id": running["id"]}), 409

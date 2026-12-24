@@ -73,6 +73,23 @@ def pair_shots(paths):
     return shots
 
 
+def cull_folder(folder):
+    """The folder to cull for an open ``folder``: a camera's raw/ (or dng/) or jpg/ folder
+    with a partner folder beside it is culled as their parent, so its shots keep both
+    files (culling jpg/ alone would move a reject's JPG and leave its NEF)."""
+    name = os.path.basename(os.path.normpath(folder)).casefold()
+    layout = RAW_DIRS | SHOWN_DIRS
+    if name not in layout:
+        return folder
+    parent = os.path.dirname(os.path.normpath(folder))
+    partners = RAW_DIRS if name in SHOWN_DIRS else SHOWN_DIRS
+    try:
+        siblings = [d for d in os.listdir(parent) if os.path.isdir(os.path.join(parent, d))]
+    except OSError:
+        return folder
+    return parent if any(d.casefold() in partners for d in siblings) else folder
+
+
 def rejects_root(folder):
     """Where rejected shots go under: the shoot (_rejects/ beside originals/), else the folder itself."""
     return copies.shoot_root(folder) or folder

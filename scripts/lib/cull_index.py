@@ -76,7 +76,7 @@ def _exiftool_bytes(path, tag):
     return out if out[:2] == b"\xff\xd8" else b""
 
 
-def _orient(img, orientation):
+def orient(img, orientation):
     """Turn an embedded preview upright by the RAW's Orientation (1-8)."""
     ops = {2: [Image.Transpose.FLIP_LEFT_RIGHT], 3: [Image.Transpose.ROTATE_180],
            4: [Image.Transpose.FLIP_TOP_BOTTOM], 5: [Image.Transpose.TRANSPOSE],
@@ -116,7 +116,7 @@ def open_upright(path, orientation=None, reduce=False, mode="RGB"):
                     img = None
                     continue
                 if img.getexif().get(0x0112) in (None, 1) and orientation not in (None, 1):
-                    img = _orient(img, orientation)
+                    img = orient(img, orientation)
                     oriented = True
                 break
     if img is None:

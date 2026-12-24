@@ -80,6 +80,13 @@ export function moveConfirmText(rejects, root) {
     "You can undo it in Runs.";
 }
 
+// The shots of a reload with the edits still waiting to be saved laid over them
+// (``pending``: shot id -> edits, in order), so a reload doesn't undo what the strip showed.
+export function withPending(shots, pending) {
+  if (!pending.size) return shots;
+  return shots.map((s) => (pending.has(s.id) ? pending.get(s.id).reduce((x, e) => applyEdit(x, e), s) : s));
+}
+
 export function elsewhereText(n) {
   return `\u2248 ${formatCount(n)} elsewhere`;
 }
@@ -144,6 +151,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   let jobId = null;
   let declined = null;             // a folder whose preparing was cancelled: not restarted by itself
   let cropOn = false;
+  const pending = new Map();       // shot id -> its edits not saved yet (laid over a reload)
 
   const visible = () => view.style.display !== "none";
   const folderNow = () => (store.get().scope === "library" ? null : legacy.currentFolder());
@@ -215,7 +223,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     }
     if (mine !== request) return;
     data = reply;
-    shots = reply.shots || [];
+    shots = withPending(reply.shots || [], pending);
     loadedFor = folder;
     stale = false;
     regroup(keep);
@@ -328,7 +336,8 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   // ---- Drawing ----
 
   function renderToolbar() {
-    summary.textContent = data ? `Cull \u00b7 ${summaryText(shots.length, scenes.length, settings.mode)}` : "Cull";
+    const where = data && data.folder !== data.opened ? ` of ${data.folder.split("/").pop()}/ (raw and jpg together)` : "";
+    summary.textContent = data ? `Cull${where} \u00b7 ${summaryText(shots.length, scenes.length, settings.mode)}` : "Cull";
     const best = bestToPick(scenes, { library: library() }).length;
     pickBest.textContent = `Pick suggested best (${formatCount(best)})`;
     pickBest.disabled = !best;
@@ -470,9 +479,33 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   const edited = (paths, change) => doc.dispatchEvent(new CustomEvent("ps:edited", {
     detail: { paths, change, source: "cull" },
   }));
+  const byId = (id) => shots.find((x) => x.id === id) || null;
 
+  // An edit of these shots: shown at once, kept over reloads until the server answers, then
+  // (saved) applied to the shot as it is now, or (failed) put back with ``undo(shot, i)``.
+  async function editShots(targets, edit, undo) {
+    targets.forEach((s) => {
+      Object.assign(s, applyEdit(s, edit));
+      if (!pending.has(s.id)) pending.set(s.id, []);
+      pending.get(s.id).push(edit);
+    });
+    render();
+    const result = await pushEdit(edit);
+    targets.forEach((s, i) => {
+      const list = pending.get(s.id) || [];
+      list.splice(list.indexOf(edit), 1);
+      if (!list.length) pending.delete(s.id);
+      const now = byId(s.id) || s;           // (a reload since may have replaced the object)
+      if (result.ok) Object.assign(now, applyEdit(now, edit));
+      else undo(now, i);
+    });
+    return result;
+  }
+
+  // edits are rooted at the culled folder (photos/ when raw/ or jpg/ is open: a shot's files are in both)
   async function pushEdit(edit) {
-    return edits.push({ ...edit, root: loadedFor, library: library() || "", includeOriginals: true });
+    return edits.push({ ...edit, root: (data && data.folder) || loadedFor, library: library() || "",
+                        includeOriginals: true });
   }
 
   async function pressEdit(key) {
@@ -483,19 +516,12 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
       if (key === "p" && !library()) legacy.showToast("Picks need the library catalog (Settings \u203a Library)", "info");
       return;
     }
-    for (const edit of list) {
-      Object.assign(s, applyEdit(s, edit));
-      edited(edit.paths, edit.kind === "pick" ? { pick: edit.pick } : { rating: edit.fields.rating });
-    }
-    render();
-    const results = await Promise.all(list.map(pushEdit));
-    let failed = null;
-    list.forEach((edit, i) => {
-      if (results[i].ok) return;
-      failed = failed || results[i];
-      Object.assign(s, applyEditResult(s, edit, results[i]));
+    list.forEach((edit) => edited(edit.paths, edit.kind === "pick" ? { pick: edit.pick } : { rating: edit.fields.rating }));
+    const results = await Promise.all(list.map((edit) => editShots([s], edit, (now) => {
+      Object.assign(now, applyEditResult(now, edit, { ok: false }));
       edited(edit.paths, null);
-    });
+    })));
+    const failed = results.find((r) => !r.ok) || null;
     if (failed) {
       legacy.showToast(failed.error || "Couldn't save the shot", "danger");
       render();
@@ -513,12 +539,10 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     }
     const before = targets.map((s) => s.rating ?? null);
     const paths = targets.flatMap((s) => s.files);
-    targets.forEach((s) => { s.rating = -1; });
     edited(paths, { rating: -1 });
-    render();
-    const result = await pushEdit({ kind: "rating", fields: { rating: -1 }, paths });
+    const result = await editShots(targets, { kind: "rating", fields: { rating: -1 }, paths },
+                                   (now, i) => { now.rating = before[i]; });
     if (!result.ok) {
-      targets.forEach((s, i) => { s.rating = before[i]; });
       edited(paths, null);
       legacy.showToast(result.error || "Couldn't reject the shots", "danger");
       render();
@@ -536,13 +560,10 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     const edit = pickBestEdit(best, lib);
     if (!edit) return;
     const before = best.map((s) => ({ rating: s.rating ?? null, pick: s.pick ?? null }));
-    best.forEach((s) => Object.assign(s, applyEdit(s, edit)));
     edited(edit.paths, lib ? { pick: true } : { rating: 5 });
-    render();
     pickBest.disabled = true;
-    const result = await pushEdit(edit);
+    const result = await editShots(best, edit, (now, i) => Object.assign(now, before[i]));
     if (!result.ok) {
-      best.forEach((s, i) => Object.assign(s, before[i]));
       edited(edit.paths, null);
       legacy.showToast(result.error || "Couldn't pick the best shots", "danger");
     } else if (lib) {

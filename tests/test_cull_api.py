@@ -1,6 +1,7 @@
 """The Cull's shots: pairs, their scores and preparing them (ui/flask/cull.py, /api/cull*)."""
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -225,3 +226,28 @@ def test_similar_finds_near_duplicates(client, tmp_path):
 def test_similar_not_prepared(client, tmp_path):
     a = _photo(tmp_path / "x" / "a.jpg")
     assert _similar(client, a) == {"prepared": False, "items": []}
+
+
+def test_culling_the_jpg_or_raw_folder_keeps_pairs(client, shoot):
+    """Final review C1: opening photos/jpg (or raw) and culling it split pairs: a move left the NEFs behind."""
+    for sub in ("jpg", "raw"):
+        data = _get(client, shoot / sub, originals=1)
+        assert data["folder"] == str(shoot), sub                   # the camera's photos folder: raw/ and jpg/ together
+        one = _by_name(data)["DSC_1.JPG"]
+        assert one["files"] == [str(shoot / "jpg" / "DSC_1.JPG"), str(shoot / "raw" / "DSC_1.NEF")], sub
+        assert data["total"] == 4
+    r = _post(client, "/api/cull/prepare", {"path": str(shoot / "jpg"), "originals": True})
+    job = _wait(r.get_json()["job_id"])
+    assert job["folder"] == str(shoot) and (shoot / ".photoshell" / "cull.json").is_file()
+    assert _get(client, shoot / "jpg", originals=1)["prepared"] == 4
+    # the page's move of a reject, as cull.js sends it: both files leave together
+    data = _get(client, shoot / "jpg", originals=1)
+    files = _by_name(data)["DSC_1.JPG"]["files"]
+    r = _post(client, "/api/run", {"enable_move_rejects": True, "photo_dir": data["rejects_root"],
+                                   "include_originals": True, "move_shots": [files]})
+    assert _wait(r.get_json()["job_id"])["status"] == "done"
+    assert not any(os.path.exists(f) for f in files)
+    # a folder named jpg without a raw/ beside it is culled as itself
+    lone = shoot.parents[3] / "processed" / "jpg"
+    _photo(lone / "a.jpg")
+    assert _get(client, lone)["folder"] == str(lone)

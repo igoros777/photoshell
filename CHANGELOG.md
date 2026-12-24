@@ -18,9 +18,11 @@ The first pass after the card dump, before Lightroom: a Cull tab that puts a sho
 - **Keys**: ←/→ within a scene, ↑/↓ between scenes (to their best), Home/End; `0`–`5`, `X`, `P`, `U` on the shot; **Space** opens the viewer; **Z** shows a 100% crop at the camera's AF point (Nikon) or the most detailed part; **Shift+X** rejects the rest of the scene. Every key is an edit through the page's queue, shown at once and put back if it fails.
 - **Pick suggested best (N)** picks each scene's best in one run (5 stars when there's no library catalog). **Move N rejects…** moves every rejected shot, NEF, JPG and sidecar together, to `_rejects/` in one run, listed in the culled folder's Runs and undone there; a shot whose name is already taken in `_rejects/`, or one of whose files can't be moved, isn't moved at all. Command line: `scripts/move_rejects.sh`.
 - **≈ N elsewhere** in "by time" mode jumps to a shot's near-duplicates in other scenes; the viewer lists a photo's near-duplicates under **Similar** where its folder was prepared.
-- The ingest dialog's **Open for culling** opens the photos folder on the Cull tab.
+- The ingest dialog's **Open for culling** opens the photos folder on the Cull tab. Opened on a camera's `raw/` or `jpg/` folder, the Cull works on the `photos` folder holding both, so pairs stay together.
+- Keys pressed while the Cull is still preparing stay shown (they're saved as soon as the folder is free).
 
 ### Fixes and smaller changes
+- **Thumbnails are upright.** A camera's embedded previews carry no orientation, so portrait frames (a Z9 held upright) showed sideways in the grid, the viewer, the map and the Cull. The thumbnail cache starts afresh once (thumbnails are made again as they're shown).
 - Geo Rename keeps a file for a retry when Geocod.io couldn't be reached and the offline places have nothing nearby (it no longer names it as if there were nothing to find).
 - The search results' metadata footer shows a RAW's sidecar values; **Copy selected to…** copies a RAW's sidecar with it, under the same `(N)` name.
 - Ingest removes the temporary copies a killed run left in the shoot, and a new shoot that got nothing (a failed or cancelled ingest) isn't left behind as an empty folder.

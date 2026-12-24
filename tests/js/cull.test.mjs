@@ -59,3 +59,14 @@ test("moveEdit and its confirmation", () => {
   assert.equal(moveConfirmText(rejects, "/s"), "Move 2 rejected shots (3 files) to /s/_rejects/? You can undo it in Runs.");
   assert.equal(moveConfirmText([rejects[1]], "/s"), "Move 1 rejected shot (1 file) to /s/_rejects/? You can undo it in Runs.");
 });
+
+import { withPending } from "../../ui/flask/static/js/modules/cull.js";
+
+test("withPending: edits still waiting to be saved are laid over a reload", () => {
+  const shots = [{ id: "/a.JPG", rating: 0, pick: false }, { id: "/b.JPG", rating: 3, pick: null }];
+  const pending = new Map([["/a.JPG", [{ kind: "rating", fields: { rating: -1 } }, { kind: "pick", pick: false }]],
+                           ["/gone.JPG", [{ kind: "rating", fields: { rating: 2 } }]]]);
+  const out = withPending(shots, pending);
+  assert.deepEqual(out.map((s) => [s.id, s.rating, s.pick]), [["/a.JPG", -1, false], ["/b.JPG", 3, null]]);
+  assert.equal(withPending(shots, new Map())[0].rating, 0);
+});
