@@ -499,14 +499,34 @@ ps_plan_move_with_sidecar() {
 # position winning for a RAW that has one; nothing when there is none.
 ps_gps_of() {
   local file="$1" side out=""
+  local position='^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$'
   if ps_is_raw "${file}" && side="$(ps_sidecar_of "${file}")"; then
     out="$(exiftool -q -m -n -p '$XMP-exif:GPSLatitude,$XMP-exif:GPSLongitude' "${side}" 2>/dev/null || true)"
-    if [[ "${out}" =~ ^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$ ]]; then
+    if [[ "${out}" =~ ${position} ]]; then
       printf '%s' "${out}"
       return 0
     fi
   fi
-  exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${file}" 2>/dev/null || true
+  # (exiftool -m prints "," for a file without a position)
+  out="$(exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${file}" 2>/dev/null || true)"
+  [[ "${out}" =~ ${position} ]] && printf '%s' "${out}"
+  return 0
+}
+
+# ps_value_of FILE TAG SIDECAR_TAG [SEP]: FILE's value of TAG as PhotoShell
+# sees it: for a RAW whose sidecar has SIDECAR_TAG, the sidecar's (lists
+# joined with SEP, default ", "). The steps' "already filled" checks use it, so
+# a value that lives only in the sidecar counts.
+ps_value_of() {
+  local file="$1" tag="$2" side_tag="$3" sep="${4:-, }" side value=""
+  if ps_is_raw "${file}" && side="$(ps_sidecar_of "${file}")"; then
+    value="$(exiftool -q -q -s3 -sep "${sep}" "-${side_tag}" "${side}" 2>/dev/null || true)"
+    if [[ -n "${value//[[:space:]]/}" ]]; then
+      printf '%s' "${value}"
+      return 0
+    fi
+  fi
+  exiftool -q -q -s3 -sep "${sep}" "-${tag}" "${file}" 2>/dev/null || true
 }
 
 # A field's tags: "SIDECAR_TAG SOURCE_TAG..." (the last source the RAW has wins)

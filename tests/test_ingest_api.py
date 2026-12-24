@@ -139,3 +139,24 @@ def test_ingest_locks_the_shoot(client, tmp_path, card, monkeypatch):  # noqa: F
     assert app_module.job_manager.get(job_id)["status"] == "running"
     assert second.status_code == 409, second.get_json()
     assert _wait(job_id)["status"] == "done"
+
+
+def test_ingest_refuses_a_shoot_on_the_card(client, tmp_path, card):  # noqa: F811
+    from test_script_ingest import tree
+    before = tree(card)
+    r = _post(client, {"source": str(card), "library": str(card), "name": "Oops", "date": "2026-10-10"})
+    assert r.status_code == 400 and "card" in r.get_json()["error"], r.get_json()
+    (card / "myshoot").mkdir()
+    before = tree(card)
+    r = _post(client, {"source": str(card), "shoot": str(card / "myshoot")})
+    assert r.status_code == 400 and "card" in r.get_json()["error"]
+    assert tree(card) == before
+
+
+def test_ingest_from_a_folder_inside_the_library(client, tmp_path, card):  # noqa: F811
+    import shutil
+    lib = tmp_path / "lib"
+    shutil.copytree(card, lib / "card dump")
+    r = _post(client, {"source": str(lib / "card dump"), "library": str(lib), "name": "W", "dry_run": True})
+    assert r.status_code == 200, r.get_json()
+    assert _wait(r.get_json()["job_id"])["status"] == "done"

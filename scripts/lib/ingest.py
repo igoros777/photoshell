@@ -281,8 +281,27 @@ def _capture_date(record):
     return "%s-%s-%s" % found.groups() if found else None
 
 
+def _within(path, folder):
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def check_apart(source, destination):
+    """The shoot (or library) must not be on the card, nor the card's folder inside the shoot."""
+    if _within(destination, source):
+        raise UsageError("the shoot can't be on the card: %s is inside %s (nothing is written to the card)"
+                         % (destination, source))
+    if _within(source, destination):
+        raise UsageError("the card's folder %s is inside the shoot %s" % (source, destination))
+
+
 def plan(args):
     """Each card file's entry, and the summary."""
+    if args.shoot:
+        check_apart(args.source, args.shoot)
+    elif _within(args.library, args.source):
+        raise UsageError("the library can't be on the card: %s is inside %s (nothing is written to the card)"
+                         % (args.library, args.source))
     cameras = Cameras(read_categories(args.categories_fh), [parse_mapping(m) for m in args.camera or []])
     root, files = card_files(args.source)
     records = read_exif(files)
@@ -336,6 +355,7 @@ def plan(args):
                 stamps = [os.path.getmtime(e["src"]) for e in media] or [datetime.datetime.now().timestamp()]
                 date = datetime.date.fromtimestamp(min(stamps)).isoformat()
         shoot = os.path.join(os.path.abspath(args.library), "%s %s" % (date, name))
+    check_apart(args.source, shoot)
     # Where each file goes
     for e in entries:
         e["dest"] = None
@@ -370,19 +390,27 @@ def plan(args):
 
 
 def read_manifest(shoot):
-    """{(id, kind): dest} from the shoot's ingest records."""
-    known = {}
+    """The shoot's ingest records (one dict per verified file)."""
+    items = []
     try:
         with open(os.path.join(shoot, MANIFEST), encoding="utf-8") as fh:
             for line in fh:
                 try:
                     item = json.loads(line)
-                    known[(item["id"], item["kind"])] = item.get("dest")
-                except (ValueError, KeyError, TypeError):
+                except ValueError:
                     continue
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and isinstance(item.get("kind"), str):
+                    items.append(item)
     except OSError:
         pass
-    return known
+    return items
+
+
+def _card_key(entry):
+    """What makes a record this very card file: the shot (identity and type) and the card file's
+    name and size. Shots of a burst can share an identity (same second, no sub-seconds), so the
+    identity alone would take a sibling that was never copied for one that was."""
+    return (entry["id"], entry["kind"], os.path.basename(str(entry.get("src") or "")).casefold(), entry.get("size"))
 
 
 def _suffixed(path, n):
@@ -393,7 +421,7 @@ def _suffixed(path, n):
 def _already_there(entries, shoot):
     """Mark what the shoot already has as "skip" and pick "name (N)" for new
     shots whose name is taken (the same N for every file of a pair)."""
-    known = read_manifest(shoot)
+    known = {_card_key(item): item.get("dest") for item in read_manifest(shoot)}
     wanted = [e for e in entries if e["action"] == "copy"]
     rejects = os.path.join(shoot, "_rejects")
 
@@ -410,11 +438,11 @@ def _already_there(entries, shoot):
                 n += 1
         return out
 
-    found = {id(e): candidates(e) for e in wanted if (e["id"], e["kind"]) not in known}
+    found = {id(e): candidates(e) for e in wanted if _card_key(e) not in known}
     records = read_exif(sorted({p for c in found.values() for p, _ in c}))
     for e in wanted:
-        if (e["id"], e["kind"]) in known:
-            e.update(action="skip", dest=known[(e["id"], e["kind"])] or e["dest"], suffix=None)
+        if _card_key(e) in known:
+            e.update(action="skip", dest=known[_card_key(e)] or e["dest"], suffix=None)
             continue
         e["suffix"] = None
         name = os.path.basename(e["src"])
@@ -671,7 +699,8 @@ def was_ingested(path):
     identity = fingerprint(read_exif([path]).get(path, {}))
     if not identity:
         return False
-    return (identity, kind_of(os.path.basename(path))) in read_manifest(os.path.dirname(os.path.dirname(manifest)))
+    shoot = os.path.dirname(os.path.dirname(manifest))
+    return (identity, kind_of(os.path.basename(path))) in {(i["id"], i["kind"]) for i in read_manifest(shoot)}
 
 
 def main(argv):

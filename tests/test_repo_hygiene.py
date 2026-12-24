@@ -48,3 +48,9 @@ def test_ci_workflow_runs_tests_and_shellcheck():
         return
     data = yaml.safe_load(text)
     assert "jobs" in data
+
+
+def test_edit_metadata_doc_says_where_raw_edits_go():
+    doc = (REPO / "docs" / "edit_metadata.md").read_text(encoding="utf-8")
+    assert "## RAW files: XMP sidecars" in doc
+    assert "doesn't write yet" not in doc and "RAW files are written in place, like" not in doc

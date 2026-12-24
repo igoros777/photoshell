@@ -168,3 +168,57 @@ def test_replace_on_a_raw_updates_its_sidecar(tmp_path):
     assert read_tag(nef, "IPTC:Caption-Abstract") == "Altstadt square"
     assert read_tag(side, "XMP-dc:Description") == "Altstadt square"
     assert read_tag(side, "XMP-photoshop:Headline") == "Old Town" and read_tag(side, "XMP-xmp:Rating") == "2"
+
+
+# ---------------------------------------------------------------------------
+# A value that lives only in the sidecar counts: the steps' "already has it" checks
+# ---------------------------------------------------------------------------
+
+def test_gap_fill_keeps_a_sidecar_position_and_lends_it(tmp_path):
+    from script_helpers import make_jpeg
+    folder = tmp_path / "raw"
+    make_jpeg(folder / "a_donor.jpg", {"Model": "X-T3", "DateTimeOriginal": "2024:04:30 10:00:00",
+                                       "GPSLatitude": 40, "GPSLatitudeRef": "N", "GPSLongitude": 74,
+                                       "GPSLongitudeRef": "W"})
+    nef = make_nef(folder / "b_DSC_0001.NEF", dict(Z9, DateTimeOriginal="2024:04:30 10:00:10"))
+    _xmp(folder / "b_DSC_0001.xmp", "-XMP-exif:GPSLatitude=47.5", "-XMP-exif:GPSLongitude=8.72")
+    late = make_jpeg(folder / "c_late.jpg", {"Model": "X-T3", "DateTimeOriginal": "2024:04:30 10:00:20"})
+    proc = run_script("gps_gap_fill.sh", [folder], cwd=folder)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    side = folder / "b_DSC_0001.xmp"
+    assert float(read_tag(side, "XMP-exif:GPSLatitude", numeric=True)) == 47.5      # the placement stays
+    assert read_tag(nef, "EXIF:GPSLatitude") == ""
+    assert float(read_tag(late, "GPSLatitude", numeric=True)) == 47.5              # the nearest position lent
+
+
+def test_set_gps_skips_a_raw_whose_sidecar_has_a_position(tmp_path, places):
+    folder = tmp_path / "raw"
+    nef = make_nef(folder / "DSC_0001.NEF", Z9)
+    side = folder / "DSC_0001.xmp"
+    _xmp(side, "-XMP-exif:GPSLatitude=47.5", "-XMP-exif:GPSLongitude=8.72")
+    proc = run_script("gps_set_location.sh", ["-l", "Lewes, DE", folder], cwd=folder, env=places)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert float(read_tag(side, "XMP-exif:GPSLatitude", numeric=True)) == 47.5
+    assert read_tag(nef, "EXIF:GPSLatitude") == ""
+
+
+def test_copyright_keeps_a_creator_the_sidecar_has(tmp_path):
+    folder = tmp_path / "raw"
+    nef = make_nef(folder / "DSC_0001.NEF", Z9)
+    side = folder / "DSC_0001.xmp"
+    _xmp(side, "-XMP-dc:Creator=Lightroom Person", "-XMP-dc:Rights=© Lightroom Person")
+    proc = run_script("metadata_copyright.sh", ["-a", "Jane", "-c", "© Jane", folder], cwd=folder)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert read_tag(side, "XMP-dc:Creator") == "Lightroom Person" and read_tag(side, "XMP-dc:Rights") == "© Lightroom Person"
+    assert read_tag(nef, "IPTC:By-line") == ""
+
+
+def test_annotate_fill_empty_counts_the_sidecar(tmp_path):
+    from test_script_annotate import _run
+    folder = tmp_path / "raw"
+    nef = make_nef(folder / "DSC_0001.NEF", Z9)
+    side = folder / "DSC_0001.xmp"
+    _xmp(side, "-XMP-photoshop:Headline=Mine")
+    proc, calls = _run(tmp_path, folder, ["--headline"], reply="From the model")
+    assert read_tag(side, "XMP-photoshop:Headline") == "Mine" and read_tag(nef, "IPTC:Headline") == ""
+    assert calls == []

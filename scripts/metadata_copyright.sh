@@ -91,8 +91,15 @@ log() {
 field_is_empty() {
   local file="$1"
   local tag="$2"
-  local val
-  val="$(exiftool -s3 "-${tag}" "${file}" 2>/dev/null)" || return 0
+  local val twin="${tag}"
+  # a RAW's sidecar counts (Lightroom's creator and rights stay unless --force)
+  case "${tag}" in
+    IPTC:By-line) twin="XMP-dc:Creator" ;;
+    IPTC:CopyrightNotice) twin="XMP-dc:Rights" ;;
+    IPTC:Credit) twin="XMP-photoshop:Credit" ;;
+    IPTC:Source) twin="XMP-photoshop:Source" ;;
+  esac
+  val="$(ps_value_of "${file}" "${tag}" "${twin}")"
   [[ -z "${val}" || "${val}" == " " ]]
 }
 

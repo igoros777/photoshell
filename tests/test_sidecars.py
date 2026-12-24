@@ -205,3 +205,36 @@ def test_jpg_and_dng_are_always_in_place(tmp_path):
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert read_tag(folder / name, "XMP-xmp:Rating") == "4"
     assert not list(folder.glob("*.xmp"))
+
+
+def test_clearing_a_field_of_a_raw_with_a_sidecar_clears_it_everywhere(client, old_shoot):
+    nef = old_shoot / "DSC_0001.NEF"
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:Caption-Abstract=Raw caption",
+                    "-XMP-dc:Description=Raw caption", "-GPSLatitude=41.5", "-GPSLatitudeRef=N", "-GPSLongitude=70.2",
+                    "-GPSLongitudeRef=W", "-IPTC:Headline=Raw headline", str(nef)], check=True)
+    side = old_shoot / "DSC_0001.xmp"
+    subprocess.run(["exiftool", "-q", "-n", "-XMP-dc:Description=Newer caption", "-XMP-exif:GPSLatitude=47.5",
+                    "-XMP-exif:GPSLongitude=8.72", "-XMP-xmp:Rating=2", str(side)], check=True)
+
+    def content():
+        return [{k: v for k, v in rec.items() if k.rpartition(":")[2] not in snapshots.LAYOUT_TAGS}
+                for rec in _snapshot(old_shoot)]
+    original = content()
+    proc = _edit("--caption", "", "--clear-gps", nef)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "cleared in the RAW file too" in proc.stdout
+    for path in (side, nef):
+        assert read_tag(path, "XMP-dc:Description") == "" and read_tag(path, "GPSLatitude") == "", path
+    assert read_tag(nef, "IPTC:Caption-Abstract") == ""
+    assert read_tag(nef, "IPTC:Headline") == "Raw headline" and read_tag(side, "XMP-xmp:Rating") == "2"
+    # through the page: one run, undone on both files
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-IPTC:Caption-Abstract=Raw caption",
+                    "-XMP-dc:Description=Raw caption", "-GPSLatitude=41.5", "-GPSLatitudeRef=N", "-GPSLongitude=70.2",
+                    "-GPSLongitudeRef=W", str(nef)], check=True)
+    subprocess.run(["exiftool", "-q", "-overwrite_original", "-n", "-XMP-dc:Description=Newer caption",
+                    "-XMP-exif:GPSLatitude=47.5", "-XMP-exif:GPSLongitude=8.72", str(side)], check=True)
+    original = content()
+    run = _api_edit(client, old_shoot, [nef], {"caption": "", "gps": None})
+    assert read_tag(nef, "IPTC:Caption-Abstract") == "" and read_tag(side, "XMP-dc:Description") == ""
+    _undo(client, old_shoot, run["id"])
+    assert content() == original

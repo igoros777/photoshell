@@ -5266,6 +5266,12 @@ def api_ingest():
             return jsonify({"error": "A new shoot's date is required (the preview finds it)"}), 400
         shoot = os.path.join(library, "%s %s" % (date, name)) if date else None
         args = ["--library", library, "--name", name] + (["--date", date] if date else [])
+    # never a shoot on the card (nothing is written there), nor the card inside the shoot
+    for destination in (d for d in (shoot, library if not body.get("shoot") else None) if d):
+        if _inside_folder(destination, source):
+            return jsonify({"error": "The shoot can't be on the card (%s is inside %s)" % (destination, source)}), 400
+    if shoot and _inside_folder(source, shoot):
+        return jsonify({"error": "The card's folder %s is inside the shoot %s" % (source, shoot)}), 400
     for model, target in sorted(mappings.items()):
         args += ["--camera", "%s=%s" % (model, target)]
     cmd = ["bash", _script("ingest_card.sh"), source] + args + (["-n"] if dry else [])

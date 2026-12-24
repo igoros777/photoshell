@@ -383,6 +383,56 @@ choose_target() {
   done
 }
 
+# A field an edit of a RAW's sidecar clears (an empty value, --clear-gps) must
+# not come back from the RAW itself, whose values show wherever its sidecar
+# has none: raw_clear_args prints, one per line, the deletions the RAW needs
+# ("-TAG=" for the tags it holds; "gps" when it has a position).
+raw_clear_args() {
+  local file="$1" i
+  local -a tags=()
+  [[ "${SET_HEADLINE}" -eq 1 && -z "${HEADLINE}" ]] && tags+=(IPTC:Headline XMP-photoshop:Headline)
+  [[ "${SET_CAPTION}" -eq 1 && -z "${CAPTION}" ]] && tags+=(IPTC:Caption-Abstract XMP-dc:Description)
+  [[ "${SET_KEYWORDS}" -eq 1 && "${#WORDS[@]}" -eq 0 ]] && tags+=(IPTC:Keywords XMP-dc:Subject)
+  if [[ "${#tags[@]}" -gt 0 ]]; then
+    local -a have=()
+    local -a reads=()
+    for i in "${tags[@]}"; do reads+=("-${i}"); done
+    mapfile -t have < <(exiftool -q -q -s3 -f "${reads[@]}" "${file}" 2>/dev/null || true)
+    for i in "${!tags[@]}"; do
+      [[ -n "${have[i]:-}" && "${have[i]}" != "-" ]] && printf '%s\n' "-${tags[i]}="
+    done
+  fi
+  if [[ "${SET_GPS}" -eq 2 && -n "$(exiftool -q -q -n -s3 -GPSLatitude "${file}" 2>/dev/null)" ]]; then
+    printf 'gps\n'
+  fi
+  return 0
+}
+
+# Removes those from the RAW; RAW_NOTE says it did. 1 if the RAW can't be written.
+RAW_NOTE=""
+clear_in_raw() {
+  local file="$1" arg gps=0
+  local -a dels=()
+  RAW_NOTE=""
+  while IFS= read -r arg; do
+    if [[ "${arg}" == gps ]]; then
+      gps=1
+    elif [[ -n "${arg}" ]]; then
+      dels+=("${arg}")
+    fi
+  done < <(raw_clear_args "${file}")
+  [[ "${#dels[@]}" -gt 0 || "${gps}" -eq 1 ]] || return 0
+  if [[ "${#dels[@]}" -gt 0 ]]; then
+    exiftool -q -q -overwrite_original "${dels[@]}" "${file}" >/dev/null 2>&1 \
+      || exiftool -q -q -m -overwrite_original "${dels[@]}" "${file}" >/dev/null 2>&1 || return 1
+  fi
+  if [[ "${gps}" -eq 1 ]]; then
+    ps_clear_gps "${file}" || return 1
+  fi
+  [[ -z "$(raw_clear_args "${file}")" ]] || return 1
+  RAW_NOTE="; cleared in the RAW file too"
+}
+
 # GPS_NOTE says where the position went (set by write_gps)
 GPS_NOTE=""
 write_gps() {
@@ -486,6 +536,16 @@ while IFS= read -r file; do
     elif [[ "${SET_GPS}" -eq 2 ]]; then
       ps_plan_args "${TARGET}" -GPS:GPSLatitude= -GPS:GPSLongitude=
     fi
+    if [[ "${SIDE}" -eq 1 ]]; then
+      # (and from the RAW itself, where it holds a field the edit clears)
+      while IFS= read -r _del; do
+        if [[ "${_del}" == gps ]]; then
+          ps_plan_args "${file}" -GPS:GPSLatitude= -GPS:GPSLongitude=
+        elif [[ -n "${_del}" ]]; then
+          ps_plan_args "${file}" "${_del}"
+        fi
+      done < <(raw_clear_args "${file}")
+    fi
     ps_log "  PLAN  ${file##*/}${IN}"
     ps_ok
     continue
@@ -502,6 +562,14 @@ while IFS= read -r file; do
     ps_log "  FAIL  ${file##*/}${IN} (exiftool could not write its GPS position)"
     ps_fail
     continue
+  fi
+  if [[ "${SIDE}" -eq 1 ]]; then
+    if ! clear_in_raw "${file}"; then
+      ps_log "  FAIL  ${file##*/}${IN} (a cleared field couldn't be removed from the RAW file itself)"
+      ps_fail
+      continue
+    fi
+    [[ -n "${RAW_NOTE}" ]] && IN=" (in ${TARGET##*/}${RAW_NOTE})"
   fi
   if [[ "${GPS_NOTE}" == "GPS in XMP;"* ]]; then
     # written (and undoable), but the file now holds two positions

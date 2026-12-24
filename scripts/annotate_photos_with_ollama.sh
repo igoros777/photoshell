@@ -545,9 +545,8 @@ read_existing_iptc_caption() {
   local file="$1"
   local value
 
-  if ! value="$(exiftool -s3 "-IPTC:Caption-Abstract" "${file}" 2>/dev/null)"; then
-    return 1
-  fi
+  # (a RAW's sidecar caption counts: common.sh)
+  value="$(ps_value_of "${file}" "IPTC:Caption-Abstract" "XMP-dc:Description")"
 
   value="$(trim_text "${value}")"
   printf '%s' "${value}"
@@ -557,9 +556,7 @@ read_existing_iptc_keywords() {
   local file="$1"
   local value
 
-  if ! value="$(exiftool -s3 -sep ', ' "-IPTC:Keywords" "${file}" 2>/dev/null)"; then
-    return 1
-  fi
+  value="$(ps_value_of "${file}" "IPTC:Keywords" "XMP-dc:Subject" ", ")"
 
   value="$(trim_text "${value}")"
   printf '%s' "${value}"
@@ -767,9 +764,7 @@ read_existing_iptc_headline() {
   local file="$1"
   local value
 
-  if ! value="$(exiftool -s3 "-IPTC:Headline" "${file}" 2>/dev/null)"; then
-    return 1
-  fi
+  value="$(ps_value_of "${file}" "IPTC:Headline" "XMP-photoshop:Headline")"
 
   value="$(trim_text "${value}")"
   printf '%s' "${value}"

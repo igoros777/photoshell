@@ -131,6 +131,16 @@ extract_metadata() {
       EPOCHS[i]=""
     fi
 
+    # A RAW's sidecar position wins (common.sh): it has GPS, and can lend it
+    if ps_is_raw "${FNAMES[i]}" && ps_sidecar_of "${FNAMES[i]}" >/dev/null; then
+      local side_coords
+      side_coords="$(ps_gps_of "${FNAMES[i]}")"
+      if [[ -n "${side_coords}" ]]; then
+        lat="${side_coords%%,*}"
+        lon="${side_coords#*,}"
+      fi
+    fi
+
     # Check GPS presence
     if [[ "${lat}" != "-" && "${lon}" != "-" && -n "${lat}" && -n "${lon}" ]]; then
       HAS_GPS[i]=1

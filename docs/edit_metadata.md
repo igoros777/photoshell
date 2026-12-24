@@ -27,6 +27,8 @@ For a proprietary camera RAW (NEF, NRW, CR2, CR3, ARW, ORF, RAF, RW2, PEF, SRW, 
 
 A sidecar gets each field's XMP twin only (`XMP-photoshop:Headline`, `XMP-dc:Description`, `XMP-dc:Subject`, `XMP-xmp:Rating`) and the position as signed `XMP-exif:GPSLatitude`/`GPSLongitude`. The log names it: `OK    DSC_0001.NEF (in DSC_0001.xmp)`. A dry run names the sidecar it would use without making it.
 
+Clearing a field (an empty value, `--clear-gps`) through a sidecar also removes it from the RAW file itself when the RAW holds it, since PhotoShell shows the RAW's own value wherever its sidecar has none: `OK    DSC_0001.NEF (in DSC_0001.xmp; cleared in the RAW file too)`.
+
 ## Options
 
 - `-n`, `--dry-run`: show what would change; write nothing.
@@ -35,7 +37,7 @@ A sidecar gets each field's XMP twin only (`XMP-photoshop:Headline`, `XMP-dc:Des
 
 After writing, each file is read back. A field its format can't hold (WebP and GIF take XMP but not IPTC) is reported as "not stored" and counts as a failure (exit 3).
 
-RAW files are written in place, like PhotoShell's other steps. Lightroom and Bridge read stars on proprietary RAW files (NEF, CR2, ARW…) only from `.xmp` sidecars, which PhotoShell doesn't write yet.
+A proprietary RAW file (NEF, CR2, ARW…) may be written through its XMP sidecar instead: see [RAW files: XMP sidecars](#raw-files-xmp-sidecars). Lightroom and Bridge read stars on those files only from `.xmp` sidecars.
 
 ## Examples
 

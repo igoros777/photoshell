@@ -151,9 +151,10 @@ print(f'{dlat:.8f} {dlng:.8f}')
 
 has_gps() {
   local file="$1"
-  local lat
-  lat="$(exiftool -s3 -n -GPSLatitude "${file}" 2>/dev/null)" || return 1
-  [[ -n "${lat}" && "${lat}" != "0" ]]
+  local coords
+  # (a RAW's sidecar position counts: common.sh)
+  coords="$(ps_gps_of "${file}")"
+  [[ -n "${coords}" && "${coords%%,*}" != "0" ]]
 }
 
 write_gps() {

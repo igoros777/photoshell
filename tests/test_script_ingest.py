@@ -357,3 +357,52 @@ def test_ingest_verify_failure_exit_3(tmp_path, card):
     assert len(_media(shoot)) == 6 and _temps(shoot) == []
     assert not [e for e in _manifest(shoot) if e["dest"].endswith("DSC_0002.JPG")]
     assert "FAIL" in proc.stdout and "DSC_0002.JPG" in proc.stdout
+
+
+# Hashes like sha256sum, except the copy of DJI_0002.JPG, which never matches
+WRONG_SHA_DJI = r'''
+"$REAL_SHA" "$@" | sed -E '/\.DJI_0002\.JPG\.ps-ingest$/ s/^[0-9a-f]{64}/%s/'
+''' % ZERO
+
+
+def test_rerun_after_a_failed_copy_copies_a_burst_sibling(tmp_path):
+    # a burst in one second, without sub-seconds: three shots with the same identity
+    card = tmp_path / "dji"
+    shot = {"Make": "DJI", "Model": "FC3582", "DateTimeOriginal": "2026:10:10 12:00:00"}
+    for n in (1, 2, 3):
+        make_jpeg(card / "DCIM" / "100MEDIA" / ("DJI_000%d.JPG" % n), shot)
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "sha256sum", WRONG_SHA_DJI)
+    lib = tmp_path / "lib"
+    first = ingest(card, "--library", lib, "--name", "Drone", stub_dir=bin_dir, env={"REAL_SHA": shutil.which("sha256sum")})
+    assert first.returncode == 3, first.stdout + first.stderr
+    again = ingest(card, "--library", lib, "--name", "Drone")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert [os.path.basename(e["dest"]) for e in lines(again, "ingested")] == ["DJI_0002.JPG"]
+    shoot = lib / "2026-10-10 Drone"
+    assert sorted(p.name for p in shoot.rglob("DJI_*.JPG")) == ["DJI_0001.JPG", "DJI_0002.JPG", "DJI_0003.JPG"]
+
+
+def test_ingest_refuses_a_shoot_on_the_card(tmp_path, card):
+    (card / "myshoot").mkdir()
+    before = tree(card)
+    for args in (["--shoot", card / "myshoot"], ["--library", card, "--name", "Oops"],
+                 ["--library", card / "DCIM", "--name", "Oops", "-n"]):
+        proc = ingest(card, *args)
+        assert proc.returncode == 1 and "card" in proc.stderr, (args, proc.stdout + proc.stderr)
+        assert tree(card) == before
+    # nor the card folder inside the shoot (copying a shoot into itself)
+    shoot = tmp_path / "shoot"
+    (shoot / "inbox").mkdir(parents=True)
+    proc = ingest(shoot / "inbox", "--shoot", shoot)
+    assert proc.returncode == 1
+
+
+def test_ingest_from_a_folder_inside_the_library_is_fine(tmp_path, card):
+    # a card dumped into the library first, then ingested into a shoot beside it
+    lib = tmp_path / "lib"
+    dump = lib / "card dump"
+    shutil.copytree(card, dump)
+    proc = ingest(dump, "--library", lib, "--name", "Winterthur", "-n")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert lines(proc, "ingest-summary")[0]["shoot"] == str(lib / "2026-10-10 Winterthur")
