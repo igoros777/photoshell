@@ -95,6 +95,28 @@ function initPlaces({ doc, legacy }) {
   return { refresh };
 }
 
+// Settings › RAW edits: sidecars for ingested shoots, or inside the RAW file
+function initRawEdits({ doc, legacy }) {
+  const select = doc.getElementById("ps-raw-edits-mode");
+  if (!select) return { refresh() {} };
+  async function refresh() {
+    try {
+      const settings = await (await fetch("/api/user_settings")).json();
+      if (settings.raw_edits) select.value = settings.raw_edits;
+    } catch (e) { /* the select keeps what it shows */ }
+  }
+  select.addEventListener("change", async () => {
+    const res = await fetch("/api/user_settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ raw_edits: select.value }),
+    });
+    if (!res.ok) legacy.showToast("Couldn't save the setting", "danger");
+    else legacy.showToast(select.value === "inside" ? "RAW edits go inside the file (existing sidecars are still used)"
+                                                     : "RAW edits of ingested shoots go to XMP sidecars", "success");
+    refresh();
+  });
+  return { refresh };
+}
+
 export function initSettings({ store, legacy, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const dialog = $("ps-settings");
@@ -106,12 +128,14 @@ export function initSettings({ store, legacy, doc = document }) {
   doc.body.appendChild(backdrop);
   let onClose = null;
   const places = initPlaces({ doc, legacy });
+  const rawEdits = initRawEdits({ doc, legacy });
 
   function open(callback) {
     onClose = callback || null;
     field.value = store.get().library || "";
     legacy.checkCatalogStatus();
     places.refresh();
+    rawEdits.refresh();
     backdrop.hidden = false;
     dialog.show();
     field.focus();

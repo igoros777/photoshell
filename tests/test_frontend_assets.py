@@ -497,3 +497,14 @@ def test_settings_places_section_has_named_controls(client):
     assert re.search(r'<button[^>]*id="ps-places-remove"[^>]*>Remove</button>', html)
     assert re.search(r'<label[^>]*for="ps-places-mode"', html)
     assert "CC BY 4.0" in html and "GeoNames" in html
+
+
+def test_settings_raw_edits_section(client):
+    html = client.get("/").get_data(as_text=True)
+    assert re.search(r'<section[^>]*id="ps-raw-edits"[^>]*aria-labelledby="ps-raw-edits-title"', html)
+    assert re.search(r'<label[^>]*for="ps-raw-edits-mode"', html)
+    m = re.search(r'<select[^>]*id="ps-raw-edits-mode"[^>]*>(.*?)</select>', html, re.S)
+    assert m and 'value="sidecar"' in m.group(1) and 'value="inside"' in m.group(1)
+    assert "XMP sidecar for shoots PhotoShell ingested (recommended)" in m.group(1)
+    assert "Always inside the RAW file" in m.group(1)
+    assert "Read Metadata from Files" in html

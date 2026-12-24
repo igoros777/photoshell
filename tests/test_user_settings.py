@@ -70,3 +70,16 @@ def test_steps_get_the_settings_env(tmp_path):
 def test_tests_never_touch_the_real_data_dir(tmp_path):
     assert user_settings.data_dir().startswith(str(tmp_path))
     assert os.environ["PHOTOSHELL_DATA_DIR"].startswith(str(tmp_path))
+
+
+def test_raw_edits_setting_reaches_edits(client, tmp_path):
+    from script_helpers import read_tag
+    from test_sidecars import _api_edit, _shoot
+    folder = _shoot(tmp_path / "2026-10-10 Ingested", ingested=True)
+    r = client.post("/api/user_settings", data=json.dumps({"raw_edits": "inside"}), content_type="application/json")
+    assert r.status_code == 200
+    _api_edit(client, folder, [folder / "DSC_0001.NEF"], {"rating": 4})
+    assert read_tag(folder / "DSC_0001.NEF", "XMP-xmp:Rating") == "4" and not (folder / "DSC_0001.xmp").exists()
+    client.post("/api/user_settings", data=json.dumps({"raw_edits": "sidecar"}), content_type="application/json")
+    _api_edit(client, folder, [folder / "DSC_0002.NEF"], {"rating": 2})
+    assert read_tag(folder / "DSC_0002.xmp", "XMP-xmp:Rating") == "2"

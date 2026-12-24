@@ -229,10 +229,27 @@ Each field is written in its IPTC and XMP forms, so Lightroom and Bridge see the
 
 As in Lightroom: **`0`–`5`** set the stars, **`X`** rejects, **`P`** picks, **`U`** clears the flags (pick and reject exclude each other). The keys act on the photo in the viewer, or on the selected photos in the grid, where one press is one run for all of them.
 
-- **Stars and reject** are written into the photo (`XMP:Rating`; −1 means rejected). RAW files are written in place, like every other step; note that Lightroom and Bridge read stars on proprietary RAW files from `.xmp` sidecars only.
+- **Stars and reject** are written into the photo (`XMP:Rating`; −1 means rejected). For RAW files see [RAW files and sidecars](#raw-files-and-sidecars): Lightroom and Bridge read stars on proprietary RAW files from `.xmp` sidecars only.
 - **Picks** have no standard XMP field, so PhotoShell keeps them in the library catalog (set the library in Settings). They follow renames and survive catalog updates and rebuilds.
 - Tiles show a flag for picked photos, a red mark (and dimmed photo) for rejected ones, and ★N for stars. The **Rated** chip shows the photos with stars; search with `rating:>=3`, `has:rating`, `!rating`, `is:reject`, `is:pick`.
 - Every change is a recorded run: the Runs tab folds consecutive edits into one **Edits · N photos** row, which opens to each edit with its own Undo.
+
+## RAW files and sidecars
+
+Stars, rejects, captions, headlines, keywords and GPS set in PhotoShell on a camera RAW file (NEF, NRW, CR2, CR3, ARW, ORF, RAF, RW2, PEF, SRW, X3F) go where Lightroom will find them:
+
+1. **The RAW has an XMP sidecar** (`DSC_0001.xmp` beside `DSC_0001.NEF`, from Lightroom, Bridge or PhotoShell): the edit goes into the sidecar. Everything else in it is kept, Lightroom's develop settings included.
+2. **The RAW came in through PhotoShell's Ingest from card**: a new sidecar is made, starting from the RAW's own XMP, and the edit goes there.
+3. **Any other RAW** (an older shoot Lightroom may already have): the edit goes inside the file, as before. A new sidecar without Lightroom's develop settings could reset them on "Read Metadata from Files".
+
+JPG, TIFF, HEIC and DNG files are always edited in place.
+
+- **Settings › RAW edits** switches between "XMP sidecar for shoots PhotoShell ingested (recommended)" and "Always inside the RAW file". An existing sidecar is used either way, so it never goes stale.
+- **Reading:** wherever PhotoShell shows or searches a RAW (badges, the viewer, both search engines, the catalog, the map, the inbox), the sidecar's values win; a field the sidecar doesn't have comes from the RAW. The viewer's full metadata has a **Sidecar** group.
+- **Other steps:** Copyright, Scrub, Replace, Set GPS Location, GPS Gap Fill and Annotate (write mode) write the RAW in place, as before, and bring its existing sidecar in line for the fields they changed. They never create a sidecar.
+- **Renames:** Geo Rename moves a RAW's sidecar with it (or neither, if the sidecar's new name is taken). Undo moves both back.
+- **Undo:** a sidecar an edit created is removed by undoing that edit, if it's unchanged since. An existing sidecar gets its fields back. Runs › Changes shows a sidecar's fields under its RAW's name.
+- **Lightroom:** on import it reads the sidecar's stars, caption, keywords and GPS. For a photo Lightroom already has, use Metadata › Read Metadata from Files only if Lightroom writes XMP itself ("Automatically write changes into XMP"); otherwise the read resets its develop settings. Picks stay in PhotoShell (Lightroom keeps flags in its catalog); a reject is written as rating −1.
 
 ## Drag-and-Drop
 

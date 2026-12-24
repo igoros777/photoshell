@@ -1680,6 +1680,23 @@
         <pre class="log-panel catalog-log" id="catalog-log" style="display:none;max-height:200px;min-height:0"></pre>
 
     </section>
+    <section class="ps-dialog-section" id="ps-raw-edits" aria-labelledby="ps-raw-edits-title">
+        <h3 class="ps-dialog-subtitle" id="ps-raw-edits-title">RAW edits</h3>
+        <p class="ps-dialog-help">Where PhotoShell writes stars, captions, keywords and GPS for a camera RAW file
+            (NEF, CR3, ARW…). Lightroom reads them from an XMP sidecar (<code>DSC_0001.xmp</code>) when it imports
+            the photos. A RAW that already has a sidecar is always edited in it, keeping everything else there
+            (Lightroom's develop settings too).</p>
+        <label class="form-label" for="ps-raw-edits-mode">Edits of RAW files go to</label>
+        <select class="form-select form-select-sm" id="ps-raw-edits-mode" aria-describedby="ps-raw-edits-help">
+            <option value="sidecar">XMP sidecar for shoots PhotoShell ingested (recommended)</option>
+            <option value="inside">Always inside the RAW file</option>
+        </select>
+        <p class="ps-dialog-help" id="ps-raw-edits-help">RAW files of shoots PhotoShell didn't ingest are edited
+            inside the file (Lightroom may know them, and a new sidecar without their develop settings could
+            reset them). For a photo Lightroom already has, read a change in with
+            Metadata › Read Metadata from Files only if Lightroom writes XMP itself
+            ("Automatically write changes into XMP"); otherwise that read resets its develop settings.</p>
+    </section>
     <section class="ps-dialog-section" id="ps-places" aria-labelledby="ps-places-title">
         <h3 class="ps-dialog-subtitle" id="ps-places-title">Places</h3>
         <p class="ps-dialog-help">Geo Rename, Set GPS Location, Photo Summary and GoPro rename name places with
