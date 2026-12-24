@@ -73,6 +73,11 @@
                 <div class="sidebar-section-label">Recent folders</div>
                 <ul class="ps-recent-list" id="ps-recent-list"></ul>
             </div>
+            <div class="ps-folder-actions">
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-ingest" aria-haspopup="dialog">
+                    <i class="bi bi-sd-card" aria-hidden="true"></i> Ingest from card&hellip;
+                </button>
+            </div>
         </div>
     </div>
     <div class="header-meta" id="header-meta">
@@ -1519,6 +1524,74 @@
 </div>
 
 <!-- Settings: the library folder and its catalog -->
+<dialog class="ps-dialog ps-ingest" id="ps-ingest" aria-labelledby="ps-ingest-title">
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-ingest-title"><i class="bi bi-sd-card" aria-hidden="true"></i> Ingest from card</h2>
+        <button type="button" class="ps-icon-button" id="ps-ingest-close" aria-label="Close ingest" title="Close">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </div>
+    <section class="ps-dialog-section" aria-labelledby="ps-ingest-card-title">
+        <h3 class="ps-dialog-subtitle" id="ps-ingest-card-title">Card</h3>
+        <label class="form-label" for="ps-ingest-source">The card's drive or folder</label>
+        <div class="input-group input-group-sm">
+            <input type="text" class="form-control" id="ps-ingest-source" placeholder="D:\ or /mnt/cdrom" autocomplete="off"
+                   aria-describedby="ps-ingest-source-help">
+            <button class="btn btn-outline-secondary" type="button" id="ps-ingest-browse"
+                    title="Browse folders" aria-label="Browse for the card"><i class="bi bi-folder2-open" aria-hidden="true"></i></button>
+        </div>
+        <p class="ps-dialog-help" id="ps-ingest-source-help">PhotoShell only reads the card: nothing on it is changed. Format it in the camera.</p>
+        <p class="ps-ingest-hint" id="ps-ingest-hint" hidden>The drive isn't mounted. In a WSL terminal: <code></code></p>
+    </section>
+    <section class="ps-dialog-section" aria-labelledby="ps-ingest-shoot-title">
+        <h3 class="ps-dialog-subtitle" id="ps-ingest-shoot-title">Shoot</h3>
+        <label class="form-label" for="ps-ingest-mode">Copy into</label>
+        <select class="form-select form-select-sm" id="ps-ingest-mode">
+            <option value="new" selected>A new shoot</option>
+            <option value="existing">An existing shoot</option>
+        </select>
+        <div id="ps-ingest-new" class="ps-ingest-fields">
+            <div>
+                <label class="form-label" for="ps-ingest-date">Date</label>
+                <input type="date" class="form-control form-control-sm" id="ps-ingest-date" aria-describedby="ps-ingest-date-help">
+                <span class="ps-dialog-help" id="ps-ingest-date-help">Empty: the card's earliest capture date</span>
+            </div>
+            <div>
+                <label class="form-label" for="ps-ingest-name">Name</label>
+                <input type="text" class="form-control form-control-sm" id="ps-ingest-name" placeholder="Winterthur" autocomplete="off">
+            </div>
+            <p class="ps-dialog-help" id="ps-ingest-library"></p>
+            <button type="button" class="ps-link-btn" id="ps-ingest-settings">Library folder&hellip;</button>
+        </div>
+        <div id="ps-ingest-existing" class="ps-ingest-fields" hidden>
+            <label class="form-label" for="ps-ingest-shoot">Shoot folder</label>
+            <div class="input-group input-group-sm">
+                <input type="text" class="form-control" id="ps-ingest-shoot" list="ps-ingest-shoots" autocomplete="off">
+                <button class="btn btn-outline-secondary" type="button" id="ps-ingest-shoot-browse"
+                        title="Browse folders" aria-label="Browse for the shoot"><i class="bi bi-folder2-open" aria-hidden="true"></i></button>
+            </div>
+            <datalist id="ps-ingest-shoots"></datalist>
+        </div>
+    </section>
+    <section class="ps-dialog-section" aria-labelledby="ps-ingest-summary-title">
+        <h3 class="ps-dialog-subtitle" id="ps-ingest-summary-title">What will be copied</h3>
+        <div id="ps-ingest-summary" class="ps-ingest-summary"><p class="ps-dialog-help">Preview reads the card and lists what's new; nothing is copied yet.</p></div>
+        <div id="ps-ingest-cameras"></div>
+        <div id="ps-ingest-progress" class="ps-ingest-progress" hidden>
+            <progress id="ps-ingest-bar" value="0" max="1" aria-label="Copied so far"></progress>
+            <span id="ps-ingest-rate" class="ps-dialog-help"></span>
+        </div>
+        <p class="ps-ingest-status" id="ps-ingest-status" role="status" aria-live="polite"></p>
+    </section>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-ingest-open-shoot" hidden>Open the shoot</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-ingest-open-cull" hidden>Open for culling</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-ingest-cancel" hidden>Cancel</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-ingest-preview">Preview</button>
+        <button type="button" class="btn btn-sm btn-photoshell" id="ps-ingest-start" disabled>Start</button>
+    </div>
+</dialog>
+
 <dialog class="ps-dialog" id="ps-settings" aria-labelledby="ps-settings-title">
     <div class="ps-dialog-header">
         <h2 class="ps-dialog-title" id="ps-settings-title"><i class="bi bi-gear" aria-hidden="true"></i> Settings</h2>

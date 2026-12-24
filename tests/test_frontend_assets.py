@@ -461,3 +461,18 @@ def test_runs_panel_offers_no_undo_for_an_ingest():
     body = body[:body.index("\n    }\n")]
     assert "run.undoable === false" in body
     assert "can't be undone" in app_js[app_js.index("function runSummary(run)"):]
+
+
+def test_ingest_menu_item_and_dialog_fields_have_names(client):
+    html = client.get("/").get_data(as_text=True)
+    tree = _tree(client)
+    assert _inside(tree, "btn-ingest", container_id="ps-folder-menu")
+    assert re.search(r'<button[^>]*id="btn-ingest"[^>]*>\s*<i[^>]*></i>\s*Ingest from card', html)
+    assert re.search(r'<dialog[^>]*id="ps-ingest"[^>]*aria-labelledby="ps-ingest-title"', html)
+    for field in ("ps-ingest-source", "ps-ingest-mode", "ps-ingest-date", "ps-ingest-name", "ps-ingest-shoot"):
+        assert re.search(r'<label[^>]*for="%s"' % field, html), field
+    for element_id in ("ps-ingest-summary", "ps-ingest-start", "ps-ingest-preview", "ps-ingest-cancel",
+                       "ps-ingest-open-cull", "ps-ingest-open-shoot", "ps-ingest-hint", "ps-ingest-bar"):
+        assert element_id in tree.ids, element_id
+    assert re.search(r'id="ps-ingest-status"[^>]*role="status"', html)
+    assert re.search(r'<progress[^>]*id="ps-ingest-bar"[^>]*aria-label=', html)

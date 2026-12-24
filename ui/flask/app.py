@@ -5106,8 +5106,10 @@ def _run_ingest(job_id, cmd, run, shoot, library, dry):
         job_manager.update(job_id, status="failed")
         job_manager.append(job_id, "\n*** The ingest stopped (see above) ***\n")
         outcome = "failed"
+    failed = max(0, (summary.get("copy") or 0) - copied) if outcome == "done" and not dry else 0
+    with job_manager.edit(job_id) as job:
+        job["result"]["failed"] = failed
     if run is not None:
-        failed = max(0, (summary.get("copy") or 0) - copied) if outcome == "done" else 0
         run.update(status=outcome, warnings=1 if rc == PARTIAL_FAILURE_EXIT else 0, finished_at=time.time(),
                    has_changes=False, undoable=False,
                    counts={"changed": 0, "renamed": 0, "skipped": summary.get("skip") or 0, "copied": copied,

@@ -14,6 +14,7 @@ import { initViewer } from "./modules/viewer.js";
 import { initBuilder, insertCanonical, restoreOrder } from "./modules/builder.js";
 import { initMap } from "./modules/map.js";
 import { initInbox } from "./modules/inbox.js";
+import { initIngest } from "./modules/ingest.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
 import { busyFolder, foldEdits } from "./modules/runlist.js";
 
@@ -141,6 +142,7 @@ legacy().then((bridge) => {
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),
     inbox: initInbox({ store, legacy: bridge, edits }),
+    ingest: initIngest({ store, legacy: bridge, settings }),
     inspector: initInspector({ store, legacy: bridge, viewer }),
     drawer: initDrawer({ store, legacy: bridge }),
     header: initHeader({ store, legacy: bridge }),     // last: it reopens the last folder

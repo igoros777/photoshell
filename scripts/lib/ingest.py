@@ -493,7 +493,7 @@ def human_size(n):
 def report_plan(entries, summary):
     for e in entries:
         machine("ingest", public(e))
-    machine("ingest-summary", {k: summary[k] for k in ("shoot", "date", "cameras", "copy", "skip", "other",
+    machine("ingest-summary", {k: summary[k] for k in ("shoot", "date", "new", "cameras", "copy", "skip", "other",
                                                          "bytes", "free")})
     say("Card: %s (%d files)" % (summary["card"], len(entries)))
     say("Shoot: %s%s" % (summary["shoot"], " (new)" if summary["new"] else ""))
