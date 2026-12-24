@@ -1680,6 +1680,27 @@
         <pre class="log-panel catalog-log" id="catalog-log" style="display:none;max-height:200px;min-height:0"></pre>
 
     </section>
+    <section class="ps-dialog-section" id="ps-places" aria-labelledby="ps-places-title">
+        <h3 class="ps-dialog-subtitle" id="ps-places-title">Places</h3>
+        <p class="ps-dialog-help">Geo Rename, Set GPS Location, Photo Summary and GoPro rename name places with
+            Geocod.io (<code>GEOCODIO_API_KEY</code>; the US and Canada) or with the offline places: a one-time
+            download (about 10 MB) of the world's towns of 1,000 people or more. They're used when there's no key,
+            no network or no Geocod.io answer, and first for a place in another country.</p>
+        <p class="ps-places-status" id="ps-places-status" role="status" aria-live="polite"></p>
+        <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+            <button type="button" class="btn btn-sm btn-photoshell" id="ps-places-download">
+                <i class="bi bi-cloud-download" aria-hidden="true"></i> <span id="ps-places-download-label">Download offline places</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-places-remove" hidden>Remove</button>
+        </div>
+        <label class="form-label" for="ps-places-mode">Place names from</label>
+        <select class="form-select form-select-sm" id="ps-places-mode" aria-describedby="ps-places-source">
+            <option value="auto">Geocod.io, offline places as a fallback</option>
+            <option value="offline">Offline places only</option>
+        </select>
+        <p class="ps-dialog-help" id="ps-places-source"></p>
+        <p class="ps-dialog-help ps-attribution">Offline places: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>, licensed CC BY 4.0.</p>
+    </section>
     <div class="ps-dialog-footer">
         <button type="button" class="btn btn-primary-ps" id="ps-settings-done">Done</button>
     </div>

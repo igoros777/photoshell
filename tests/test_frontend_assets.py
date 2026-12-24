@@ -487,3 +487,13 @@ def test_geo_steps_name_their_place_source(client):
     app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
     gate = app_js[app_js.index("function checkPlaces()"):]
     assert "env.places_source" in gate and "ps:places" in app_js
+
+
+def test_settings_places_section_has_named_controls(client):
+    html = client.get("/").get_data(as_text=True)
+    assert re.search(r'<section[^>]*id="ps-places"[^>]*aria-labelledby="ps-places-title"', html)
+    assert re.search(r'id="ps-places-status"[^>]*role="status"', html)
+    assert re.search(r'<button[^>]*id="ps-places-download"[^>]*>\s*<i[^>]*></i>\s*<span[^>]*>Download offline places', html)
+    assert re.search(r'<button[^>]*id="ps-places-remove"[^>]*>Remove</button>', html)
+    assert re.search(r'<label[^>]*for="ps-places-mode"', html)
+    assert "CC BY 4.0" in html and "GeoNames" in html

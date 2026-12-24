@@ -18,6 +18,7 @@ import socket
 import stat
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1682,6 +1683,66 @@ def places_source():
     if key and offline:
         return "Geocod.io, offline as a fallback"
     return "Geocod.io" if key else ("offline places" if offline else "")
+
+
+def _places_dir():
+    return os.path.join(user_settings.data_dir(), "geonames")
+
+
+def _places_busy():
+    return any(j and j.get("kind") == "places" for j in job_manager.active_jobs())
+
+
+@app.route("/api/places")
+def api_places():
+    """The offline places: installed (how many, when, from where), the mode, the key, the source in use."""
+    info = {}
+    try:
+        with open(os.path.join(_places_dir(), "info.json"), encoding="utf-8") as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        info = {}
+    installed = offline_places_installed()
+    return jsonify({"installed": installed, "count": info.get("count") if installed else None,
+                    "date": info.get("date") if installed else None,
+                    "source": info.get("source") if installed else None,
+                    "mode": user_settings.load()["places"],
+                    "key": bool(os.environ.get("GEOCODIO_API_KEY", "").strip()),
+                    "places_source": places_source(), "busy": _places_busy()})
+
+
+def _run_places_download(job_id, cmd):
+    rc = _run_step(job_id, 0, cmd, tempfile.gettempdir())
+    if _cancel_requested(job_id):
+        return
+    if rc == 0:
+        _finish_job(job_id, "Offline places downloaded")
+    else:
+        job_manager.update(job_id, status="failed")
+        job_manager.append(job_id, "\n*** The download failed; the places you had are kept ***\n")
+
+
+@app.route("/api/places/download", methods=["POST"])
+def api_places_download():
+    """Download (or update) the offline places: the only network access PhotoShell makes for them."""
+    if _places_busy():
+        return jsonify({"error": "The offline places are being downloaded already"}), 409
+    cmd = [sys.executable, "-I", os.path.join(SCRIPTS_DIR, "lib", "geonames.py"), "download", _places_dir()]
+    job_id = job_manager.create("places", ["Download offline places"])
+    job_manager.start_thread(job_id, _run_places_download, job_id, cmd)
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/api/places", methods=["DELETE"])
+def api_places_remove():
+    if _places_busy():
+        return jsonify({"error": "The offline places are being downloaded"}), 409
+    try:
+        if os.path.isdir(_places_dir()):
+            shutil.rmtree(_places_dir())
+    except OSError as exc:
+        return jsonify({"error": "Couldn't remove the offline places: %s" % (exc.strerror or exc)}), 500
+    return jsonify({"installed": False, "places_source": places_source()})
 
 
 @app.route("/api/env_check")
