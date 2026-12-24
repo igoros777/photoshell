@@ -396,9 +396,10 @@ export function initIngest({ store, legacy, settings = null, doc = document, win
     if (openButton) $("ps-folder-button").focus();
   }
 
-  function openFolder(path) {
+  function openFolder(path, { cull = false } = {}) {
     if (!path) return;
     close();
+    if (cull) store.set({ view: "cull" });      // the folder opens on the Cull tab
     legacy.openFolder(path);
   }
 
@@ -434,7 +435,7 @@ export function initIngest({ store, legacy, settings = null, doc = document, win
     setStatus("Cancelling\u2026 (the file being copied is removed)");
     try { await fetch("/api/cancel/" + encodeURIComponent(job), { method: "POST" }); } catch (e) { /* retried by the user */ }
   });
-  cullButton.addEventListener("click", () => openFolder(finished && finished.cull));
+  cullButton.addEventListener("click", () => openFolder(finished && finished.cull, { cull: true }));
   shootButton.addEventListener("click", () => openFolder(finished && finished.shoot));
 
   return { open, close };

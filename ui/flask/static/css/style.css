@@ -1965,6 +1965,121 @@ body {
 }
 
 /* the banner and "Place selected photos…" on one row; the tray beside the map */
+/* ---- The Cull (modules/cull.js) ---- */
+.ps-cull {
+    margin-top: var(--ps-space-sm);
+    border: 1px solid var(--ps-border);
+    border-radius: var(--ps-radius-md);
+    background: var(--ps-surface);
+}
+.ps-cull-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ps-space-sm) var(--ps-space-md);
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--ps-border);
+    font-size: 12px;
+}
+.ps-cull-summary { font-weight: 600; color: var(--ps-text); }
+.ps-cull-field { display: inline-flex; align-items: center; gap: 6px; color: var(--ps-text-muted); margin: 0; }
+.ps-cull-field select { width: auto; font-size: 12px; padding-top: 2px; padding-bottom: 2px; }
+.ps-cull-field input[type="number"] { width: 4.5em; font-size: 12px; padding: 2px 6px; }
+.ps-cull-field input[type="range"] { width: 110px; }
+.ps-cull-similarity-value { min-width: 1.5em; color: var(--ps-text); font-variant-numeric: tabular-nums; }
+.ps-cull-spacer { flex: 1; }
+.ps-cull-toolbar .btn { font-size: 12px; white-space: nowrap; }
+.ps-cull-status {
+    display: flex;
+    align-items: center;
+    gap: var(--ps-space-sm);
+    padding: 0 10px;
+    font-size: 12px;
+    color: var(--ps-text-muted);
+    min-height: 0;
+}
+.ps-cull-status:not(:empty) { padding-top: 4px; padding-bottom: 4px; }
+.ps-cull-status progress { width: 160px; height: 6px; }
+.ps-cull-status progress[hidden] { display: none; }
+.ps-cull-empty { padding: 32px 16px; text-align: center; color: var(--ps-text-muted); }
+.ps-cull-empty[hidden], .ps-cull-scene[hidden], .ps-cull-focus[hidden], .ps-cull-crop[hidden] { display: none; }
+.ps-cull-scene { border-bottom: 1px solid var(--ps-border); padding: 6px 10px 4px; }
+.ps-cull-scene-head { font-size: 12px; color: var(--ps-text); margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+.ps-cull-strip {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 2px 2px 6px;
+    outline: none;
+}
+.ps-cull-strip:focus-visible { box-shadow: 0 0 0 2px var(--ps-accent-muted); border-radius: var(--ps-radius-sm); }
+.ps-cull-shot {
+    flex: none;
+    width: 132px;
+    border: 2px solid transparent;
+    border-radius: var(--ps-radius-sm);
+    background: var(--ps-surface2);
+    cursor: pointer;
+    position: relative;
+}
+.ps-cull-shot img { display: block; width: 100%; height: 88px; object-fit: contain; background: var(--ps-bg); }
+.ps-cull-shot.is-focused { border-color: var(--ps-accent); }
+.ps-cull-shot.is-rejected img { opacity: 0.35; }
+.ps-cull-shot-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--ps-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.ps-cull-best { color: var(--ps-warning); font-weight: 600; }
+.ps-cull-flag { color: var(--ps-success); }
+.ps-cull-stars { color: var(--ps-warning); }
+.ps-cull-x { color: var(--ps-danger); font-weight: 700; margin-left: auto; }
+.ps-cull-hint { font-size: 11px; color: var(--ps-text-dim); }
+.ps-cull-focus { display: flex; gap: var(--ps-space-md); padding: 10px; min-height: 0; }
+.ps-cull-stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 54vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    background: var(--ps-bg);
+}
+.ps-cull-stage > img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.ps-cull-focus.is-rejected .ps-cull-stage > img { opacity: 0.45; }
+.ps-cull-crop {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--ps-bg);
+}
+.ps-cull-crop img { flex: none; }                /* shown 1:1: cull.js sizes it to the stage */
+.ps-cull-crop-label {
+    position: absolute;
+    top: 6px;
+    left: 8px;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: var(--ps-radius-sm);
+    background: var(--ps-surface);
+    color: var(--ps-text);
+}
+.ps-cull-info { width: 230px; flex: none; font-size: 12px; }
+.ps-cull-name { font-weight: 600; color: var(--ps-text); word-break: break-all; margin-bottom: 6px; }
+.ps-cull-facts > div { display: flex; gap: 8px; padding: 2px 0; }
+.ps-cull-facts dt { width: 72px; flex: none; color: var(--ps-text-muted); font-weight: normal; }
+.ps-cull-facts dd { margin: 0; color: var(--ps-text); }
+#ps-cull-elsewhere { margin-top: 8px; }
+#ps-cull-elsewhere[hidden] { display: none; }
+
 .ps-map-toolbar {
     display: flex;
     align-items: center;

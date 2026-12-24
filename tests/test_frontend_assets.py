@@ -508,3 +508,32 @@ def test_settings_raw_edits_section(client):
     assert "XMP sidecar for shoots PhotoShell ingested (recommended)" in m.group(1)
     assert "Always inside the RAW file" in m.group(1)
     assert "Read Metadata from Files" in html
+
+
+def test_cull_tab_and_controls_have_names(client):
+    html = client.get("/").get_data(as_text=True)
+    tree = _tree(client)
+    assert re.search(r'<button[^>]*class="content-tab"[^>]*data-view="cull"[^>]*id="tab-cull"[^>]*>\s*<i[^>]*></i>\s*Cull', html)
+    assert _inside(tree, "tab-cull", container_id="content-view-tabs")
+    assert _inside(tree, "cull-view", container_id="photo-thumbs")
+    for field in ("ps-cull-group", "ps-cull-gap", "ps-cull-similarity"):
+        assert re.search(r'<label[^>]*for="%s"' % field, html), field
+    for element_id in ("ps-cull-pick-best", "ps-cull-move-rejects", "ps-cull-cancel", "ps-cull-prepare",
+                       "ps-cull-scene", "ps-cull-strip", "ps-cull-focus", "ps-cull-elsewhere", "ps-cull-crop",
+                       "ps-cull-summary"):
+        assert element_id in tree.ids, element_id
+    assert re.search(r'id="ps-cull-status"[^>]*role="status"', html)
+    assert re.search(r'id="ps-cull-strip"[^>]*role="listbox"[^>]*aria-label="[^"]+"', html)
+
+
+def test_grid_keys_only_in_the_thumbnails_view():
+    """With the Map or the Cull shown, 0-5/X/P/U must not also edit the grid's selection."""
+    js = REPO / "ui" / "flask" / "static" / "js"
+    main = (js / "main.js").read_text()
+    keys = main[main.index("function initSelectionKeys"):main.index("legacy().then(")]
+    assert 'getElementById("photo-thumbs-grid").style.display === "none"' in keys
+    assert re.search(r'view: \["thumbs", "map", "blur", "cull"\]', main)
+    assert "initCull(" in main
+    app_js = (js / "app.js").read_text()
+    switch = app_js[app_js.index("function switchContentView"):app_js.index("function showContentViewTabs")]
+    assert '"cull-view"' in switch

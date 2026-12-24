@@ -2315,9 +2315,10 @@ document.addEventListener("DOMContentLoaded", function() {
         photoThumbsGrid.style.display = showThumbs;
         photoThumbsFooter.style.display = showThumbs;
         document.getElementById("map-view").style.display = (view === "map") ? "block" : "none";
+        document.getElementById("cull-view").style.display = (view === "cull") ? "block" : "none";
         document.getElementById("blur-view").style.display = (view === "blur") ? "block" : "none";
 
-        // the map (modules/map.js) loads what the grid shows when it's opened
+        // the map (modules/map.js) and the cull (modules/cull.js) load what they show when opened
         psEmit("ps:view", {view: view});
         if (view === "blur" && currentThumbPath) {
             loadBlurResults(currentThumbPath);
@@ -2338,7 +2339,9 @@ document.addEventListener("DOMContentLoaded", function() {
         photoThumbsGrid.style.display = "";
         photoThumbsFooter.style.display = "";
         document.getElementById("map-view").style.display = "none";
+        document.getElementById("cull-view").style.display = "none";
         document.getElementById("blur-view").style.display = "none";
+        psEmit("ps:view", {view: "thumbs"});
     }
 
     initContentViewTabs();

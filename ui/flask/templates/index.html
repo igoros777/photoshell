@@ -1335,6 +1335,9 @@
                 <button class="content-tab" data-view="map" id="tab-map">
                     <i class="bi bi-geo-alt"></i> Map <span class="tab-badge" id="map-count-badge" style="display:none"></span>
                 </button>
+                <button class="content-tab" data-view="cull" id="tab-cull">
+                    <i class="bi bi-funnel"></i> Cull
+                </button>
                 <button class="content-tab" data-view="blur" id="tab-blur" disabled>
                     <i class="bi bi-eye"></i> Blur Comparison
                 </button>
@@ -1374,6 +1377,57 @@
                         <p class="ps-map-tray-help">Drag a photo onto the map to place it. Select several (Ctrl/Cmd+click) and drag one of them to place them all.</p>
                         <ul class="ps-map-tray-list" id="ps-map-tray-list"></ul>
                     </aside>
+                </div>
+            </div>
+
+            <!-- Cull View: scenes, the sharpest marked, keys, 100% crop (modules/cull.js) -->
+            <div id="cull-view" class="ps-cull" style="display:none">
+                <div class="ps-cull-toolbar">
+                    <span class="ps-cull-summary" id="ps-cull-summary">Cull</span>
+                    <label class="ps-cull-field" for="ps-cull-group">Group
+                        <select id="ps-cull-group" class="form-select form-select-sm">
+                            <option value="time">by time</option>
+                            <option value="similar">by similarity</option>
+                        </select>
+                    </label>
+                    <label class="ps-cull-field" for="ps-cull-gap" title="A new scene starts after a pause longer than this">Gap
+                        <input type="number" id="ps-cull-gap" class="form-control form-control-sm" min="0" max="3600" step="1" value="5"> s
+                    </label>
+                    <label class="ps-cull-field" for="ps-cull-similarity" title="How far apart two shots' looks may be (bits of 64) and still be one scene or group">Similarity
+                        <input type="range" id="ps-cull-similarity" min="0" max="20" step="1" value="10" aria-describedby="ps-cull-similarity-value">
+                        <span class="ps-cull-similarity-value" id="ps-cull-similarity-value">10</span>
+                    </label>
+                    <span class="ps-cull-spacer"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-pick-best" disabled
+                            title="Pick the sharpest shot of every scene (5 stars when there's no library catalog)">Pick suggested best</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger" id="ps-cull-move-rejects" disabled
+                            title="Move every rejected shot (both files and the sidecar) to the shoot's _rejects folder, in one run you can undo">Move rejects…</button>
+                </div>
+                <div class="ps-cull-status" id="ps-cull-status" role="status" aria-live="polite">
+                    <span id="ps-cull-status-text"></span>
+                    <progress id="ps-cull-bar" max="1" value="0" aria-label="Preparing the cull" hidden></progress>
+                    <button type="button" class="ps-link-button" id="ps-cull-cancel" hidden>Cancel</button>
+                    <button type="button" class="ps-link-button" id="ps-cull-prepare" hidden>Score them</button>
+                </div>
+                <div class="ps-cull-empty" id="ps-cull-empty" hidden></div>
+                <section class="ps-cull-scene" id="ps-cull-scene" aria-labelledby="ps-cull-scene-head">
+                    <div class="ps-cull-scene-head" id="ps-cull-scene-head"></div>
+                    <div class="ps-cull-strip" id="ps-cull-strip" role="listbox" aria-label="Shots in this scene" tabindex="0"></div>
+                    <div class="ps-cull-hint">← → within · ↑ ↓ scenes · P X U 0–5 · Space viewer · Z 100% · Shift+X reject the rest</div>
+                </section>
+                <div class="ps-cull-focus" id="ps-cull-focus">
+                    <div class="ps-cull-stage">
+                        <img id="ps-cull-image" alt="">
+                        <div class="ps-cull-crop" id="ps-cull-crop" hidden>
+                            <img id="ps-cull-crop-img" alt="100% crop at the focus point">
+                            <span class="ps-cull-crop-label">100% · Z to close</span>
+                        </div>
+                    </div>
+                    <div class="ps-cull-info">
+                        <div class="ps-cull-name" id="ps-cull-name"></div>
+                        <div class="ps-cull-facts" id="ps-cull-facts"></div>
+                        <button type="button" class="ps-link-button" id="ps-cull-elsewhere" hidden>≈ 0 elsewhere</button>
+                    </div>
                 </div>
             </div>
 

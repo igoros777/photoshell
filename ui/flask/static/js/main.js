@@ -15,6 +15,7 @@ import { initBuilder, insertCanonical, restoreOrder } from "./modules/builder.js
 import { initMap } from "./modules/map.js";
 import { initInbox } from "./modules/inbox.js";
 import { initIngest } from "./modules/ingest.js";
+import { initCull } from "./modules/cull.js";
 import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
 import { busyFolder, foldEdits } from "./modules/runlist.js";
 
@@ -36,7 +37,7 @@ export const store = createStore(STORE_DEFAULTS, {
   storage: safeStorage(),
   key: "photoshell.ui.v1",
   persist: PERSISTED,
-  allowed: { scope: ["folder", "library"], view: ["thumbs", "map", "blur"], drawerTab: ["runs", "log", "preview", "inbox"] },
+  allowed: { scope: ["folder", "library"], view: ["thumbs", "map", "blur", "cull"], drawerTab: ["runs", "log", "preview", "inbox"] },
 });
 
 // Resolves with the legacy bridge once app.js has finished setting up.
@@ -70,7 +71,9 @@ function inField(target) {
 // 0-5, X, P, U on the grid's selection: one star edit and/or one pick run
 // for all of the selected photos, through the page's edit queue. Every key
 // counts: the tiles show the change at once (optimistic), so a key pressed
-// before the last one is saved acts on what the tiles show.
+// before the last one is saved acts on what the tiles show. Only while the
+// Thumbnails view is shown: the Cull has its own keys, and the Map's
+// selection isn't what the keys would seem to act on.
 function initSelectionKeys({ bridge, grid, edits, viewer }) {
   const changeOf = (edit) => (edit.kind === "pick" ? { pick: edit.pick } : { rating: edit.fields.rating });
   const edited = (paths, change) => document.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change } }));
@@ -78,6 +81,7 @@ function initSelectionKeys({ bridge, grid, edits, viewer }) {
     if (e.ctrlKey || e.metaKey || e.altKey || !/^[0-5xXpPuU]$/.test(e.key)) return;
     if (inField(e.target) || viewer.isOpen() || document.querySelector(".modal.show, dialog[open]")) return;
     if (document.getElementById("photo-thumbs").style.display === "none" || !grid.selection.size()) return;
+    if (document.getElementById("photo-thumbs-grid").style.display === "none") return;
     e.preventDefault();
     const items = (await grid.selectedItems()).filter((it) => !it.missing);
     const list = selectionEdits(e.key, items);
@@ -141,6 +145,7 @@ legacy().then((bridge) => {
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),
+    cull: initCull({ store, legacy: bridge, viewer, edits }),
     inbox: initInbox({ store, legacy: bridge, edits }),
     ingest: initIngest({ store, legacy: bridge, settings }),
     inspector: initInspector({ store, legacy: bridge, viewer }),

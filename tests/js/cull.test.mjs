@@ -1,0 +1,43 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { timeLabel, sceneHeader, cullKey, summaryText, cropUrl, elsewhereText } from "../../ui/flask/static/js/modules/cull.js";
+
+test("timeLabel: capture time as the camera's clock", () => {
+  assert.equal(timeLabel(Date.UTC(2026, 9, 10, 14, 2, 31) / 1000 + 0.61), "14:02:31");
+  assert.equal(timeLabel(null), "");
+});
+
+test("sceneHeader: position, time, shots, and picks and rejects when there are some", () => {
+  const scene = { shots: [{ time: Date.UTC(2026, 9, 10, 14, 2, 31) / 1000, pick: true }, { rating: -1 }, { rating: -1 },
+                          {}, {}, {}] };
+  assert.equal(sceneHeader(scene, 11, 61), "Scene 12 of 61 \u00b7 14:02:31 \u00b7 6 shots \u00b7 1 picked \u00b7 2 rejected");
+  assert.equal(sceneHeader({ shots: [{ time: null }] }, 0, 1, "similar"), "Group 1 of 1 \u00b7 1 shot");
+});
+
+test("summaryText", () => {
+  assert.equal(summaryText(352, 61, "time"), "352 shots \u00b7 61 scenes");
+  assert.equal(summaryText(1, 1, "similar"), "1 shot \u00b7 1 group");
+});
+
+test("cullKey: what a key press does in the Cull", () => {
+  const k = (key, over = {}) => cullKey({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...over });
+  assert.deepEqual(k("ArrowRight"), { type: "move", key: "ArrowRight" });
+  assert.deepEqual(k("End"), { type: "move", key: "End" });
+  assert.deepEqual(k("3"), { type: "edit", key: "3" });
+  assert.deepEqual(k("p"), { type: "edit", key: "p" });
+  assert.deepEqual(k("X", { shiftKey: true }), { type: "shiftx" });
+  assert.deepEqual(k("x"), { type: "edit", key: "x" });
+  assert.deepEqual(k(" "), { type: "viewer" });
+  assert.deepEqual(k("z"), { type: "crop" });
+  assert.equal(k("3", { ctrlKey: true }), null);
+  assert.equal(k("ArrowRight", { metaKey: true }), null);
+  assert.equal(k("q"), null);
+  assert.equal(k("6"), null);
+});
+
+test("cropUrl and elsewhereText", () => {
+  const shot = { show: "/s/jpg/DSC 1.JPG", focus: [0.5, 0.7823] };
+  assert.equal(cropUrl(shot), "/api/cull/crop?path=%2Fs%2Fjpg%2FDSC%201.JPG&x=0.5&y=0.7823&size=800");
+  assert.equal(cropUrl({ show: "/a.jpg", focus: null }), "/api/cull/crop?path=%2Fa.jpg&x=0.5&y=0.5&size=800");
+  assert.equal(elsewhereText(3), "\u2248 3 elsewhere");
+});

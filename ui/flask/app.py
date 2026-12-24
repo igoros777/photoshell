@@ -5307,6 +5307,44 @@ def api_cull():
                     "prepared": prepared, "job_id": job["id"] if job else None, "shots": shots})
 
 
+@app.route("/api/cull/crop")
+def api_cull_crop():
+    """A 100% crop of a photo around (x, y) (0-1 of the upright photo), as JPEG: the Cull's Z.
+
+    ``size``: the crop's side in pixels (200-2000, default 800; at most the photo's)."""
+    import cull
+    try:
+        filepath = _sanitize_file_path(request.args.get("path", ""))
+    except ValueError:
+        return jsonify({"error": "Invalid file path"}), 400
+    try:
+        fx = min(max(float(request.args.get("x", 0.5)), 0.0), 1.0)
+        fy = min(max(float(request.args.get("y", 0.5)), 0.0), 1.0)
+        size = max(200, min(int(request.args.get("size", 800)), 2000))
+    except (TypeError, ValueError):
+        return jsonify({"error": "x and y are numbers from 0 to 1, size a number of pixels"}), 400
+    try:
+        st = os.stat(filepath)
+    except OSError:
+        return jsonify({"error": "File not found"}), 404
+    cache = thumbs.default_cache()
+    key = cache.key(filepath, st, "crop%d@%.4f,%.4f" % (size, fx, fy))
+    source = cache.get(key)                  # a file in the thumbnail cache, or None
+    if source is None:
+        try:
+            data = cull.crop(filepath, fx, fy, size)
+        except ValueError as exc:
+            return jsonify({"error": "Couldn't read the photo: %s" % exc}), 422
+        try:
+            cache.put(key, data)
+        except OSError:
+            pass                              # a full or read-only cache only costs speed
+        source = io.BytesIO(data)
+    resp = send_file(source, mimetype="image/jpeg", max_age=3600, etag=False, conditional=False)
+    resp.set_etag(key)
+    return resp
+
+
 def _run_cull_prepare(job_id, target, list_path):
     import cull
     try:

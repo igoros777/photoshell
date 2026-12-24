@@ -82,6 +82,25 @@ def load_index(folder):
     return engine.load(folder)
 
 
+def crop(path, fx, fy, size=800):
+    """A ``size`` x ``size`` crop (at most the photo's size) of the upright photo at full
+    resolution, centred on (fx, fy) (0-1) and kept inside it, as JPEG bytes.
+    A RAW is read from its embedded JPEG. Raises ValueError when nothing decodes."""
+    import io
+    orientation = None
+    if os.path.splitext(path)[1].lower() in RAW_EXTENSIONS:
+        orientation = (engine.read_tags([path], 1).get(os.path.realpath(path)) or {}).get("Orientation")
+    img = engine.open_upright(path, orientation if isinstance(orientation, int) else None)
+    w, h = img.size
+    cw, ch = min(size, w), min(size, h)
+    left = int(round(min(max(fx * w - cw / 2, 0), w - cw)))
+    top = int(round(min(max(fy * h - ch / 2, 0), h - ch)))
+    out = img.crop((left, top, left + cw, top + ch)).convert("RGB")
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
 def hamming(a, b):
     return bin(int(a, 16) ^ int(b, 16)).count("1")
 

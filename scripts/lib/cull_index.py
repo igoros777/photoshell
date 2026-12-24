@@ -86,19 +86,20 @@ def _orient(img, orientation):
     return img
 
 
-def _open(source):
+def _open(source, reduce, mode):
     img = Image.open(source)
-    if img.format == "JPEG":
+    if reduce and img.format == "JPEG":
         w, h = img.size
         scale = MAX_EDGE / max(w, h)
         if scale < 1:
-            img.draft("L", (max(1, int(w * scale)), max(1, int(h * scale))))   # decode at 1/2, 1/4 or 1/8
+            img.draft(mode, (max(1, int(w * scale)), max(1, int(h * scale))))   # decode at 1/2, 1/4 or 1/8
     img.load()
     return img
 
 
-def decode(path, orientation=None):
-    """The photo as an upright grayscale image at most MAX_EDGE pixels on its long side.
+def open_upright(path, orientation=None, reduce=False, mode="RGB"):
+    """The photo, turned upright; ``reduce``: decoded at the smallest JPEG scale still
+    at least MAX_EDGE pixels on its long side.
 
     A camera RAW is read from its embedded JPEG (JpgFromRaw, else PreviewImage),
     turned by ``orientation`` (the RAW's) when the JPEG carries none, else by Pillow.
@@ -110,7 +111,7 @@ def decode(path, orientation=None):
             data = _exiftool_bytes(path, tag)
             if data:
                 try:
-                    img = _open(io.BytesIO(data))
+                    img = _open(io.BytesIO(data), reduce, mode)
                 except Exception:          # noqa: BLE001 - a broken preview: try the next
                     img = None
                     continue
@@ -120,12 +121,18 @@ def decode(path, orientation=None):
                 break
     if img is None:
         try:
-            img = _open(path)
+            img = _open(path, reduce, mode)
         except Exception as exc:           # noqa: BLE001 - Pillow raises many kinds
             raise ValueError("can't read the image (%s)" % (exc.__class__.__name__)) from exc
     if not oriented:
         img = ImageOps.exif_transpose(img)
-    img = img.convert("L")
+    return img
+
+
+def decode(path, orientation=None):
+    """The photo as an upright grayscale image at most MAX_EDGE pixels on its long side
+    (see open_upright). Raises ValueError when nothing decodes."""
+    img = open_upright(path, orientation, reduce=True, mode="L").convert("L")
     if max(img.size) > MAX_EDGE:
         img.thumbnail((MAX_EDGE, MAX_EDGE), Image.Resampling.BILINEAR)
     return img
