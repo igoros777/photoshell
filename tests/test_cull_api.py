@@ -183,3 +183,45 @@ def test_cull_handles_an_unreadable_file(client, shoot):
     data = _get(client, shoot, originals=1)
     bad = _by_name(data)["DSC_9.JPG"]
     assert bad["error"] and bad["sharpness"] is None and data["prepared"] == 5
+
+
+def _similar(client, path, status=200, **params):
+    r = client.get("/api/cull/similar", query_string=dict(path=str(path), **params))
+    assert r.status_code == status, r.get_data(as_text=True)[:200]
+    return r.get_json()
+
+
+def test_similar_finds_near_duplicates(client, tmp_path):
+    parent = tmp_path / "trip"
+    a = parent / "day1" / "jpg" / "DSC_1.JPG"            # a photo-like image: structure in every direction
+    a.parent.mkdir(parents=True)
+    subprocess.run(["convert", "-seed", "1", "-size", "480x320", "plasma:fractal", str(a)], check=True)
+    for i, quality in ((2, "60"), (3, "35")):
+        subprocess.run(["convert", str(a), "-quality", quality, str(parent / "day1" / "jpg" / ("DSC_%d.JPG" % i))],
+                       check=True)
+    (parent / "day2").mkdir(parents=True)
+    subprocess.run(["convert", str(a), "-resize", "50%", str(parent / "day2" / "DSC_4.JPG")], check=True)
+    subprocess.run(["convert", "-seed", "5", "-size", "480x320", "xc:", "+noise", "Random",
+                    str(parent / "day2" / "DSC_5.JPG")], check=True)                  # another look altogether
+    make_nef(parent / "day1" / "raw" / "DSC_1.NEF", size="120x80")
+    assert _similar(client, a) == {"prepared": False, "items": []}
+    _prepare(client, parent)
+    data = _similar(client, a)
+    assert data["prepared"] is True
+    names = [(i["name"], i["distance"]) for i in data["items"]]
+    assert [d for _n, d in names] == sorted(d for _n, d in names)          # nearest first
+    assert {n for n, _d in names} == {"DSC_2.JPG", "DSC_3.JPG", "DSC_4.JPG"}, names
+    assert all(d <= 2 for _n, d in names)
+    assert all(i["path"].startswith(str(parent)) for i in data["items"])
+    # a RAW is found through its JPG's scores; the photo itself is never listed
+    raw = _similar(client, parent / "day1" / "raw" / "DSC_1.NEF")
+    assert raw["prepared"] is True and {i["name"] for i in raw["items"]} == {"DSC_2.JPG", "DSC_3.JPG", "DSC_4.JPG"}
+    assert [i["name"] for i in _similar(client, parent / "day2" / "DSC_5.JPG")["items"]] == []
+    assert all(i["distance"] == 0 for i in _similar(client, a, bits=0)["items"])
+    _similar(client, "\0", status=400)
+    _similar(client, a, bits="many", status=400)
+
+
+def test_similar_not_prepared(client, tmp_path):
+    a = _photo(tmp_path / "x" / "a.jpg")
+    assert _similar(client, a) == {"prepared": False, "items": []}

@@ -1965,6 +1965,26 @@ body {
 }
 
 /* the banner and "Place selected photos…" on one row; the tray beside the map */
+/* The viewer's Similar: near-duplicates where the folder was prepared for the cull */
+.ps-viewer-similar { margin: 10px 0; }
+.ps-viewer-similar[hidden] { display: none; }
+.ps-viewer-similar-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.ps-viewer-similar-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    width: 76px;
+    padding: 2px;
+    border: 1px solid var(--ps-border);
+    border-radius: var(--ps-radius-sm);
+    background: var(--ps-surface2);
+    color: var(--ps-text-muted);
+    font-size: 11px;
+}
+.ps-viewer-similar-item:hover, .ps-viewer-similar-item:focus-visible { border-color: var(--ps-accent); }
+.ps-viewer-similar-item img { width: 70px; height: 50px; object-fit: contain; background: var(--ps-bg); }
+
 /* ---- The Cull (modules/cull.js) ---- */
 .ps-cull {
     margin-top: var(--ps-space-sm);

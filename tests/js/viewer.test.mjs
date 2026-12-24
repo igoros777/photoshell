@@ -84,3 +84,16 @@ test("refind: the photo shown keeps its place in a reloaded grid, by path", asyn
   assert.equal(refind(list, "/f/gone.jpg", 1), -1);             // removed (or renamed away)
   assert.equal(refind([], "/f/a.jpg", 0), -1);
 });
+
+import { similarRows } from "../../ui/flask/static/js/modules/viewer.js";
+
+test("similarRows: nearest first, labelled; nothing when not prepared", () => {
+  assert.deepEqual(similarRows({ prepared: false, items: [] }), []);
+  assert.deepEqual(similarRows(null), []);
+  const rows = similarRows({ prepared: true, items: [{ path: "/s/b.JPG", name: "b.JPG", distance: 3 },
+                                                     { path: "/s/a.JPG", name: "a.JPG", distance: 0 }] });
+  assert.deepEqual(rows.map((r) => [r.name, r.label]), [["a.JPG", "a.JPG \u00b7 the same look"],
+                                                        ["b.JPG", "b.JPG \u00b7 3 bits apart"]]);
+  assert.equal(similarRows({ prepared: true, items: [{ path: "/s/c.jpg", name: "c.jpg", distance: 1 }] })[0].label,
+               "c.jpg \u00b7 1 bit apart");
+});

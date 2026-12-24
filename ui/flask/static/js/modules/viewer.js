@@ -115,6 +115,15 @@ export function suggestionRows(item, photo) {
                              ["caption", "headline", "keywords"].indexOf(b.field));
 }
 
+// The viewer's "Similar" rows from /api/cull/similar: nearest first, each with a label.
+export function similarRows(data) {
+  if (!data || !data.prepared || !Array.isArray(data.items)) return [];
+  return [...data.items].sort((a, b) => a.distance - b.distance || a.name.localeCompare(b.name)).map((it) => ({
+    path: it.path, name: it.name, distance: it.distance,
+    label: `${it.name} \u00b7 ${it.distance === 0 ? "the same look" : `${it.distance} bit${it.distance === 1 ? "" : "s"} apart`}`,
+  }));
+}
+
 export function initViewer({ store, legacy, grid, edits = null, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const root = $("ps-viewer");
@@ -129,6 +138,9 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   const prev = $("ps-viewer-prev");
   const next = $("ps-viewer-next");
   const workspace = $("ps-app");
+  const similarBox = $("ps-viewer-similar");
+  const similarLabel = $("ps-viewer-similar-label");
+  const similarList = $("ps-viewer-similar-list");
 
   let index = -1;
   let shownPath = null;        // the photo shown (it follows renames; the grid may reload around it)
@@ -184,6 +196,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
       groups = [];
       renderMeta();
       editor.clear(item);
+      if (similarBox) similarBox.hidden = true;
       // the neighbours, so stepping is instant
       for (const j of [stepIndex(items(), i, 1), stepIndex(items(), i, -1)]) {
         if (j !== i) new Image().src = "/api/thumbnail?path=" + encodeURIComponent(items()[j].path) + "&size=1600";
@@ -208,12 +221,38 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
         .catch(() => ({ item: null }));
       if (mine !== request) return;
       editor.suggest(pending.item || null);
+      showSimilar(path, mine);
     } catch (e) {
       if (mine !== request) return;
       line.textContent = "Couldn't read the metadata";
       groups = [];
       metaEl.textContent = "";
     }
+  }
+
+  // Similar: the photo's near-duplicates, where its folder was prepared for the cull
+  async function showSimilar(path, mine) {
+    if (!similarBox) return;
+    const data = await fetch("/api/cull/similar?path=" + encodeURIComponent(path)).then((r) => r.json())
+      .catch(() => null);
+    if (mine !== request) return;
+    const rows = similarRows(data);
+    similarBox.hidden = !rows.length;
+    similarLabel.textContent = `Similar (${formatCount(rows.length)})`;
+    similarList.innerHTML = rows.map((r, i) => `
+      <li><button type="button" class="ps-viewer-similar-item" data-index="${i}" title="${escapeHtml(r.label)}"
+                  aria-label="${escapeHtml(r.label)}">
+        <img alt="" loading="lazy" src="/api/thumbnail?path=${encodeURIComponent(r.path)}&amp;size=160">
+        <span>${escapeHtml(r.distance === 0 ? "=" : `\u2248${r.distance}`)}</span>
+      </button></li>`).join("");
+    similarList.onclick = (e) => {
+      const button = e.target.closest(".ps-viewer-similar-item");
+      if (!button) return;
+      const row = rows[Number(button.dataset.index)];
+      if (!row || openPath(row.path)) return;
+      close();
+      legacy.openPhotoPreview(rows.map((r) => r.path), Number(button.dataset.index));
+    };
   }
 
   function renderPosition() {

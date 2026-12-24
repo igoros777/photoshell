@@ -537,3 +537,11 @@ def test_grid_keys_only_in_the_thumbnails_view():
     app_js = (js / "app.js").read_text()
     switch = app_js[app_js.index("function switchContentView"):app_js.index("function showContentViewTabs")]
     assert '"cull-view"' in switch
+
+
+def test_viewer_similar_list_has_a_name(client):
+    html = client.get("/").get_data(as_text=True)
+    tree = _tree(client)
+    assert _inside(tree, "ps-viewer-similar", container_id="ps-viewer")
+    assert re.search(r'id="ps-viewer-similar"[^>]*aria-labelledby="ps-viewer-similar-label"', html)
+    assert re.search(r'<ul[^>]*id="ps-viewer-similar-list"', html)

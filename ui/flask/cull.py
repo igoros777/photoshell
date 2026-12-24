@@ -101,6 +101,70 @@ def crop(path, fx, fy, size=800):
     return buf.getvalue()
 
 
+def _shown_candidates(path):
+    """Where a photo's scores may be: the file itself, else (a RAW) its JPG/HEIC partner's."""
+    out = [path]
+    if _kind(path) != "raw":
+        return out
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0].casefold()
+    places = [folder]
+    if os.path.basename(folder).casefold() in RAW_DIRS:
+        parent = os.path.dirname(folder)
+        try:
+            places += [os.path.join(parent, d) for d in os.listdir(parent) if d.casefold() in SHOWN_DIRS]
+        except OSError:
+            pass
+    for place in places:
+        try:
+            names = os.listdir(place)
+        except OSError:
+            continue
+        out += [os.path.join(place, n) for n in sorted(names)
+                if os.path.splitext(n)[0].casefold() == stem and _kind(n) == "shown"]
+    return out
+
+
+def similar(path, bits=10, limit=50):
+    """A photo's near-duplicates (hashes at most ``bits`` apart), from the cull index of its
+    folder or the nearest folder above it that scored it (or its JPG, for a RAW).
+
+    {"prepared": bool, "items": [{"path", "name", "distance"}]}: shown files that are still
+    there, nearest first, the photo (and its pair) left out."""
+    real = os.path.realpath(path)
+    candidates = [os.path.realpath(p) for p in _shown_candidates(real)]
+    folder = os.path.dirname(real)
+    for _level in range(12):
+        entries = load_index(folder)
+        if entries:
+            root = os.path.realpath(folder)
+            mine = None
+            for cand in candidates:
+                entry = entries.get(os.path.relpath(cand, root))
+                if entry is not None:
+                    mine = (cand, entry)
+                    break
+            if mine is not None:
+                own, entry = mine
+                if not entry.get("hash"):
+                    return {"prepared": True, "items": []}
+                found = []
+                for rel, other in entries.items():
+                    other_path = os.path.join(root, rel)
+                    if other_path in candidates or not other.get("hash"):
+                        continue
+                    distance = hamming(entry["hash"], other["hash"])
+                    if distance <= bits and os.path.isfile(other_path):
+                        found.append({"path": other_path, "name": os.path.basename(rel), "distance": distance})
+                found.sort(key=lambda i: (i["distance"], i["name"].casefold(), i["path"]))
+                return {"prepared": True, "items": found[:limit]}
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return {"prepared": False, "items": []}
+
+
 def hamming(a, b):
     return bin(int(a, 16) ^ int(b, 16)).count("1")
 

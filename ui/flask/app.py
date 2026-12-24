@@ -5412,6 +5412,23 @@ def api_cull_crop():
     return resp
 
 
+@app.route("/api/cull/similar")
+def api_cull_similar():
+    """A photo's near-duplicates where its folder (or one above) was prepared for the cull.
+
+    ``bits``: how far apart two hashes may be (0-20, default 10)."""
+    import cull
+    try:
+        filepath = _sanitize_file_path(request.args.get("path", ""))
+    except ValueError:
+        return jsonify({"error": "Invalid file path"}), 400
+    try:
+        bits = max(0, min(int(request.args.get("bits", 10)), 20))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bits is a number from 0 to 20"}), 400
+    return jsonify(cull.similar(filepath, bits))
+
+
 def _run_cull_prepare(job_id, target, list_path):
     import cull
     try:
