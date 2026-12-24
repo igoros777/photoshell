@@ -46,6 +46,8 @@ def _fresh_exiftool_service():
 
 @pytest.fixture(autouse=True)
 def _isolated_photoshell_cache(tmp_path, monkeypatch):
-    """Scripts cache geocoding results; never let a test touch ~/.cache."""
+    """Scripts cache geocoding results; never let a test touch ~/.cache, nor
+    the user's settings and offline places in ~/.local/share."""
     monkeypatch.setenv("PHOTOSHELL_CACHE_DIR", str(tmp_path / "photoshell-cache"))
+    monkeypatch.setenv("PHOTOSHELL_DATA_DIR", str(tmp_path / "photoshell-data"))
     monkeypatch.delenv("PHOTOSHELL_PROGRESS", raising=False)

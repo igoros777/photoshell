@@ -47,6 +47,7 @@ import run_recorder
 import listing
 import picks
 import runs
+import user_settings
 import search
 from functions.query import QueryError, normalize as normalize_query
 import thumbs
@@ -300,6 +301,15 @@ def _cancel_requested(job_id):
 # Helper: stream a subprocess and append to the job log
 # ---------------------------------------------------------------------------
 
+def _step_env(env_extra=None):
+    """A step's environment: the server's, the user's settings (user_settings.script_env), progress lines on."""
+    env = dict(os.environ)
+    env.update(user_settings.script_env())
+    env["PHOTOSHELL_PROGRESS"] = "1"
+    env.update(env_extra or {})
+    return env
+
+
 def _run_step(job_id, step_index, cmd, cwd, env_extra=None):
     """Run one pipeline step, streaming output into the job log.
 
@@ -329,7 +339,7 @@ def _run_step(job_id, step_index, cmd, cwd, env_extra=None):
             errors="replace",
             # Scripts report per-file progress as @@progress lines (and
             # @@rename / @@plan lines for undo and preview)
-            env=dict(os.environ, PHOTOSHELL_PROGRESS="1", **(env_extra or {})),
+            env=_step_env(env_extra),
             # Own process group, so cancel and timeout stop every descendant
             # (exiftool, curl, tar workers), not just the bash shim.
             start_new_session=True,
@@ -1636,6 +1646,19 @@ def api_prompts_save(workflow):
 
     logger.info("Saved prompt ID %d for %s workflow", prompt_id, workflow)
     return jsonify({"ok": True, "id": prompt_id, "workflow": workflow})
+
+
+@app.route("/api/user_settings", methods=["GET", "POST"])
+def api_user_settings():
+    """The user's settings (RAW edits, places, cameras); POST changes some of them."""
+    if request.method == "GET":
+        return jsonify(user_settings.load())
+    try:
+        return jsonify(user_settings.save(request.get_json(force=True, silent=True)))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError as exc:
+        return jsonify({"error": "Couldn't save the settings: %s" % (exc.strerror or exc)}), 500
 
 
 @app.route("/api/env_check")
