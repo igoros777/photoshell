@@ -81,6 +81,7 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
     if (!pairs || !pairs.length) return;
     for (const entry of queue) {
       const edit = { ...entry.edit, paths: mapThroughRenames(entry.edit.paths, pairs) };
+      if (edit.shots) edit.shots = edit.shots.map((files) => mapThroughRenames(files, pairs));
       if (edit.values) {
         const moved = mapThroughRenames(edit.values.map((v) => v.path), pairs);
         edit.values = edit.values.map((v, i) => ({ ...v, path: moved[i] }));
@@ -144,6 +145,17 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
       const data = await readJson(res);
       if (!res.ok) return refused(res.status, data, "save the pick");
       return { ok: true, runId: data.run_id, dir: edit.library };
+    }
+    if (edit.kind === "move") {
+      // the Cull's Move rejects: one run at the shoot, every shot whole or not at all
+      const body = { enable_move_rejects: true, photo_dir: edit.root, move_shots: edit.shots, include_originals: true };
+      if (edit.library) body.library = edit.library;
+      const { status, data } = await postRun(body);
+      if (status >= 400) return refused(status, data, "move the rejects");
+      const job = await finished(data.job_id);
+      if (job.status !== "done") return { error: "The move failed (see the Log)" };
+      const done = { ok: true, runId: data.run_id, dir: data.photo_dir || edit.root };
+      return job.warnings ? { ...done, warning: "Some shots weren't moved (see the Log)" } : done;
     }
     if (edit.kind === "undo") {
       const res = await post("/api/runs/" + encodeURIComponent(edit.runId) + "/undo",

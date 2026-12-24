@@ -504,13 +504,14 @@ def _renamed_pairs(run):
 
 
 def _changed_folder(run):
-    """The folder holding every file ``run`` changed (its photo_dir if unknown)."""
+    """The folder holding every file ``run`` changed, where it was and where it went
+    (a move to _rejects/ and its undo): its photo_dir if unknown."""
     import snapshots
     try:
         changes = snapshots.read_changes(os.path.join(runs.run_dir(run), "changes.json.gz"))
     except (OSError, ValueError):
         changes = []
-    folders = sorted({os.path.dirname(c.get("new_path") or c["path"]) for c in changes})
+    folders = sorted({os.path.dirname(p) for c in changes for p in (c["path"], c.get("new_path")) if p})
     if not folders:
         return run["photo_dir"]
     try:
@@ -1359,6 +1360,11 @@ def _build_step(key, data):
                 cmd += ["--gps", "%.6f,%.6f" % (lat, lon)]
         return {"label": "Edit metadata", "cmd": cmd}
 
+    if key == "enable_move_rejects" and data.get(key):
+        # the shots (--shots-from) are added once the run's folder exists
+        return {"label": "Move rejects", "cmd": ["bash", _script("move_rejects.sh"), "--root", data.get("photo_dir") or "."],
+                "takes_shots": True}
+
     if key == "enable_scrub" and data.get(key):
         cmd = ["bash", _script("scrub_selected_metadata.sh")]
         if data.get("scrub_exif_tags"):
@@ -1379,7 +1385,7 @@ def _build_step(key, data):
 
 # Steps that change photos (metadata or names): the runner records them for undo
 WRITE_STEP_KEYS = frozenset([
-    "enable_edit_metadata",
+    "enable_edit_metadata", "enable_move_rejects",
     "enable_sync_exif", "enable_gps_gap_fill", "enable_gps_set_loc", "enable_extract_summary",
     "enable_annotate_desc", "enable_annotate_kw", "enable_annotate_hl", "enable_geo_rename",
     "enable_gopro", "enable_metadata_replace", "enable_metadata_copyright", "enable_scrub",
@@ -1540,6 +1546,8 @@ DOCS_MAP = {
     "contact_sheet": "contact_sheet.md",
     "scrub_metadata": "scrub_selected_metadata.md",
     "edit_metadata": "edit_metadata.md",
+    "move_rejects": "move_rejects.md",
+    "cull_index": "cull_index.md",
     "search_exif_iptc": "search_exif_iptc.md",
     "web_ui_help": "web_ui_help.md",
     "design_system": "../DESIGN.md",
@@ -4090,6 +4098,53 @@ def _with_values_file(steps, path):
     return [dict(s, cmd=s["cmd"] + ["--values-from", path]) if s.get("takes_values") else s for s in steps]
 
 
+def _move_request_error(data, photo_dir):
+    """Why a Move rejects request is invalid, or None. Each shot of ``move_shots``
+    is a list of its files, inside ``photo_dir``, no file twice; they become the
+    run's ``files`` (what it records and may touch)."""
+    shots = data.get("move_shots")
+    if not isinstance(shots, list) or not shots:
+        return "move_shots must list the shots to move"
+    if not photo_dir:
+        return "photo_dir is required"
+    root = os.path.realpath(photo_dir)
+    seen, clean = set(), []
+    for shot in shots:
+        if not isinstance(shot, list) or not shot or not all(
+                isinstance(p, str) and p and not any(c in p for c in "\n\r\t") for p in shot):
+            return "each shot of move_shots is a list of its files"
+        files = []
+        for path in shot:
+            canonical = run_recorder.canonical(_normalize_browser_path(path))
+            if not canonical.startswith(root + os.sep):
+                return "%s is outside %s" % (path, photo_dir)
+            if canonical in seen:
+                return "move_shots lists %s twice" % os.path.basename(canonical)
+            seen.add(canonical)
+            files.append(canonical)
+        clean.append(files)
+    data["move_shots"] = clean
+    data["files"] = {photo_dir: [f for shot in clean for f in shot]}
+    return None
+
+
+def _write_shots_file(shots, run=None):
+    """Write Move rejects' --shots-from list: one shot per line, its files TAB-separated
+    (into the run's folder when there is a record, so it stays with the run)."""
+    if run is not None:
+        path = os.path.join(runs.run_dir(run), "shots.tsv")
+    else:
+        fd, path = tempfile.mkstemp(prefix="photoshell-shots-", suffix=".tsv")
+        os.close(fd)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write("".join("\t".join(shot) + "\n" for shot in shots))
+    return path
+
+
+def _with_shots_file(steps, path):
+    return [dict(s, cmd=s["cmd"] + ["--shots-from", path]) if s.get("takes_shots") else s for s in steps]
+
+
 class _TempFiles(list):
     """Temporary files a request makes for its job: removed when the job ends,
     or when the request ends without starting one."""
@@ -4160,9 +4215,15 @@ def _api_run(temp):
                             "changed_since": changed_since})
         if data.get("with_copies") is True:
             photo_dir = _add_copies(data)
+    if data.get("enable_move_rejects"):
+        problem = _move_request_error(data, photo_dir)
+        if problem:
+            return jsonify({"error": problem}), 400
     steps = build_pipeline(data)
     if not steps:
         return jsonify({"error": "No steps selected"}), 400
+    if any(s.get("takes_shots") for s in steps) and (len(steps) > 1 or data.get("project_folders")):
+        return jsonify({"error": "Move rejects runs on its own"}), 400
     problem = _originals_error(data, photo_dir)
     if problem:
         return jsonify({"error": problem}), 400
@@ -4292,8 +4353,9 @@ def _api_run(temp):
                     job_manager.finish(job_id, "failed")
                     return _needs_confirm_response([photo_dir])
             if run is not None:
-                if kind == "edit" and ticked:
-                    # which folders its photos are in: a shoot-level edit (copies) is listed there too
+                if ticked and (kind == "edit" or any(s.get("takes_shots") for s in steps)):
+                    # which folders its photos are in: a shoot-level edit (copies) or a move of
+                    # rejects is listed there too, where its Undo is wanted
                     run["file_dirs"] = sorted({os.path.dirname(f) for f in ticked})
                     runs.save_run(run)
                 runs.prune_runs(photo_dir)
@@ -4305,6 +4367,11 @@ def _api_run(temp):
             job_manager.append(job_id, "Only the %d ticked photo(s)\n" % len(ticked))
         if any(s.get("takes_values") for s in steps):
             steps = _with_values_file(steps, _write_values_file(data["edit_values"], run))
+        if any(s.get("takes_shots") for s in steps):
+            shots_path = _write_shots_file(data["move_shots"], run)
+            if run is None:
+                temp.append(shots_path)
+            steps = _with_shots_file(steps, shots_path)
         if run is not None:
             recorder = _new_recorder(job_id, run, photo_dir, steps, ticked, file_list)
         elif file_list is not None:
@@ -5626,12 +5693,13 @@ def api_runs():
         return jsonify({"error": str(exc)}), 400
     subfolders = [] if _count_photos_in_directory(folder) else _project_subfolders(folder)
     listed = runs.list_runs(folder, subfolders, is_live=lambda rid: _live_job_for_run(rid) is not None)
-    # an edit of a full export and its copies is recorded at the shoot: list it inside the shoot too
+    # an edit of a full export and its copies, or the Cull's move of rejects, is recorded at
+    # the shoot: list it inside the shoot too, in the folders whose photos it changed
     import copies
     shoot = copies.shoot_root(folder)
     if shoot and os.path.realpath(shoot) != os.path.realpath(folder):
         listed += [r for r in runs.list_runs(shoot, is_live=lambda rid: _live_job_for_run(rid) is not None)
-                   if r.get("kind") == "edit" and _edit_touches(r, folder)]
+                   if r.get("kind") in ("edit", "run") and _edit_touches(r, folder)]
         listed.sort(key=lambda r: (r.get("created_at") or 0, r["id"]), reverse=True)
     for run in listed:
         if run.get("status") == "interrupted" and os.path.exists(
@@ -5641,7 +5709,7 @@ def api_runs():
 
 
 def _edit_touches(run, folder):
-    """Whether an edit run changed photos in ``folder`` or below (its ``file_dirs``)."""
+    """Whether a run changed photos in ``folder`` or below (its ``file_dirs``: edits and moves of rejects)."""
     real = os.path.realpath(folder)
     return any(d == real or d.startswith(real + os.sep) for d in run.get("file_dirs") or ())
 

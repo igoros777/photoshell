@@ -306,3 +306,35 @@ test("createSender: fields changed since the page looked come back as changedSin
   assert.deepEqual(await send({ kind: "values", root: "/p/s", library: "", paths: ["/p/s/a.jpg"], values }),
                    { ok: true, runId: null, dir: "/p/s", changedSince: changed });
 });
+
+test("createSender: a move is a Move rejects run of the shots, rooted at the shoot", async () => {
+  const runs = [];
+  const postRun = async (body) => { runs.push(body); return { status: 200, data: { job_id: "j1", run_id: "r1", photo_dir: "/lib/s" } }; };
+  const { fetchFn } = fakeServer(() => [200, { status: "done", log: "Run r1\n" }]);
+  const send = createSender({ postRun, fetchFn, sleep: async () => {} });
+  const shots = [["/lib/s/o/jpg/a.JPG", "/lib/s/o/raw/a.NEF"], ["/lib/s/o/jpg/b.JPG"]];
+  const reply = await send({ kind: "move", root: "/lib/s", library: "/lib", shots, paths: shots.flat() });
+  assert.deepEqual(reply, { ok: true, runId: "r1", dir: "/lib/s" });
+  assert.deepEqual(runs[0], { enable_move_rejects: true, photo_dir: "/lib/s", move_shots: shots, include_originals: true,
+                              library: "/lib" });
+  const partly = createSender({ postRun, fetchFn: fakeServer(() => [200, { status: "done", warnings: 1, log: "" }]).fetchFn,
+                                sleep: async () => {} });
+  assert.match((await partly({ kind: "move", root: "/lib/s", shots, paths: shots.flat() })).warning, /weren't moved/);
+  const refused = createSender({ postRun: async () => ({ status: 400, data: { error: "x is outside /lib/s" } }) });
+  assert.deepEqual(await refused({ kind: "move", root: "/lib/s", shots, paths: shots.flat() }), { error: "x is outside /lib/s" });
+});
+
+test("a waiting move follows renames", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const sent = [];
+  const q = createEditQueue({ send: async (edit) => { sent.push(edit); if (sent.length === 1) await gate; return { ok: true }; },
+                              wait: instant });
+  const first = q.push({ kind: "rating", paths: ["/p/x.jpg"], fields: { rating: 1 } });
+  const move = q.push({ kind: "move", root: "/p", shots: [["/p/a.jpg", "/p/a.nef"]], paths: ["/p/a.jpg", "/p/a.nef"] });
+  q.remap([["/p/a.jpg", "/p/b.jpg"]]);
+  release();
+  await first;
+  await move;
+  assert.deepEqual(sent[1].shots, [["/p/b.jpg", "/p/a.nef"]]);
+});

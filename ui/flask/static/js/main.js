@@ -145,7 +145,7 @@ legacy().then((bridge) => {
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),
-    cull: initCull({ store, legacy: bridge, viewer, edits }),
+    cull: initCull({ store, legacy: bridge, grid, viewer, edits }),
     inbox: initInbox({ store, legacy: bridge, edits }),
     ingest: initIngest({ store, legacy: bridge, settings }),
     inspector: initInspector({ store, legacy: bridge, viewer }),

@@ -62,6 +62,24 @@ export function cropUrl(shot, size = 800) {
   return `/api/cull/crop?path=${encodeURIComponent(shot.show)}&x=${x}&y=${y}&size=${size}`;
 }
 
+// "Pick suggested best": a pick of the best shots' files (with a library), else 5 stars.
+export function pickBestEdit(best, library) {
+  if (!best.length) return null;
+  const paths = best.flatMap((s) => s.files);
+  return library ? { kind: "pick", pick: true, paths } : { kind: "rating", fields: { rating: 5 }, paths };
+}
+
+// "Move rejects": one move of every rejected shot (each moves whole), rooted at the shoot.
+export function moveEdit(rejects, root) {
+  return { kind: "move", root, shots: rejects.map((s) => s.files), paths: rejects.flatMap((s) => s.files) };
+}
+
+export function moveConfirmText(rejects, root) {
+  const files = rejects.reduce((n, s) => n + s.files.length, 0);
+  return `Move ${plural(rejects.length, "rejected shot")} (${plural(files, "file")}) to ${root}/_rejects/? ` +
+    "You can undo it in Runs.";
+}
+
 export function elsewhereText(n) {
   return `\u2248 ${formatCount(n)} elsewhere`;
 }
@@ -77,7 +95,7 @@ function stars(rating) {
   return "\u2605".repeat(rating) + "\u2606".repeat(5 - rating);
 }
 
-export function initCull({ store, legacy, viewer, edits, doc = document, win = window }) {
+export function initCull({ store, legacy, grid = null, viewer, edits, doc = document, win = window }) {
   const $ = (id) => doc.getElementById(id);
   const view = $("cull-view");
   const summary = $("ps-cull-summary");
@@ -510,6 +528,64 @@ export function initCull({ store, legacy, viewer, edits, doc = document, win = w
     legacy.refreshRuns();
   }
 
+  // ---- Pick suggested best, Move rejects ----
+
+  pickBest.addEventListener("click", async () => {
+    const lib = library();
+    const best = bestToPick(scenes, { library: lib });
+    const edit = pickBestEdit(best, lib);
+    if (!edit) return;
+    const before = best.map((s) => ({ rating: s.rating ?? null, pick: s.pick ?? null }));
+    best.forEach((s) => Object.assign(s, applyEdit(s, edit)));
+    edited(edit.paths, lib ? { pick: true } : { rating: 5 });
+    render();
+    pickBest.disabled = true;
+    const result = await pushEdit(edit);
+    if (!result.ok) {
+      best.forEach((s, i) => Object.assign(s, before[i]));
+      edited(edit.paths, null);
+      legacy.showToast(result.error || "Couldn't pick the best shots", "danger");
+    } else if (lib) {
+      legacy.showToast(`Picked ${plural(best.length, "best shot")} \u00b7 undo it in Runs`, "success");
+    } else {
+      legacy.showToast(`No library: the best got 5 stars instead of a pick (${plural(best.length, "shot")})`, "info");
+    }
+    render();
+    legacy.refreshRuns();
+  });
+
+  moveRejects.addEventListener("click", async () => {
+    const rejects = rejectsOf(shots);
+    if (!rejects.length || !data) return;
+    const root = data.rejects_root;
+    if (!win.confirm(moveConfirmText(rejects, root))) return;
+    moveRejects.disabled = true;
+    legacy.showToast(`Moving ${plural(rejects.length, "rejected shot")} to _rejects/\u2026`, "info");
+    const result = await edits.push({ ...moveEdit(rejects, root), library: library() || "" });
+    if (!result.ok) {
+      legacy.showToast(result.error || "Couldn't move the rejects", "danger");
+      render();
+      return;
+    }
+    const undo = { label: "Undo", onClick: () => undoMove(result, rejects) };
+    legacy.showToast(result.warning || `Moved ${plural(rejects.length, "rejected shot")} to _rejects/`,
+                     result.warning ? "warning" : "success", undo);
+    afterMove();
+  });
+
+  async function undoMove(result, rejects) {
+    const reply = await edits.push({ kind: "undo", runId: result.runId, dir: result.dir, library: library() || "",
+                                     paths: rejects.flatMap((s) => s.files) });
+    legacy.showToast(reply.ok ? "The rejects are back" : reply.error || "Couldn't undo", reply.ok ? "success" : "danger");
+    afterMove();
+  }
+
+  function afterMove() {
+    legacy.refreshRuns();
+    if (grid && grid.refresh) grid.refresh();            // (fires ps:content-changed: the map, the chips)
+    load({ prepare: false });
+  }
+
   function openViewer() {
     const s = current();
     if (!s) return;
@@ -565,7 +641,6 @@ export function initCull({ store, legacy, viewer, edits, doc = document, win = w
 
   return {
     load, current, scenes: () => scenes, shots: () => shots, position: () => ({ ...pos }),
-    // (Task 7 wires these buttons)
-    buttons: { pickBest, moveRejects }, pushEdit, edited, render, data: () => data,
+    data: () => data,
   };
 }

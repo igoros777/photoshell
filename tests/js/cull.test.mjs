@@ -41,3 +41,21 @@ test("cropUrl and elsewhereText", () => {
   assert.equal(cropUrl({ show: "/a.jpg", focus: null }), "/api/cull/crop?path=%2Fa.jpg&x=0.5&y=0.5&size=800");
   assert.equal(elsewhereText(3), "\u2248 3 elsewhere");
 });
+
+import { pickBestEdit, moveConfirmText, moveEdit } from "../../ui/flask/static/js/modules/cull.js";
+
+test("pickBestEdit: a pick with a library, else 5 stars", () => {
+  const best = [{ files: ["/s/jpg/a.JPG", "/s/raw/a.NEF"] }, { files: ["/s/jpg/b.JPG"] }];
+  assert.deepEqual(pickBestEdit(best, "/lib"), { kind: "pick", pick: true, paths: ["/s/jpg/a.JPG", "/s/raw/a.NEF", "/s/jpg/b.JPG"] });
+  assert.deepEqual(pickBestEdit(best, null), { kind: "rating", fields: { rating: 5 },
+                                               paths: ["/s/jpg/a.JPG", "/s/raw/a.NEF", "/s/jpg/b.JPG"] });
+  assert.equal(pickBestEdit([], "/lib"), null);
+});
+
+test("moveEdit and its confirmation", () => {
+  const rejects = [{ files: ["/s/o/jpg/a.JPG", "/s/o/raw/a.NEF"] }, { files: ["/s/o/jpg/b.JPG"] }];
+  assert.deepEqual(moveEdit(rejects, "/s"), { kind: "move", root: "/s", shots: [["/s/o/jpg/a.JPG", "/s/o/raw/a.NEF"], ["/s/o/jpg/b.JPG"]],
+                                             paths: ["/s/o/jpg/a.JPG", "/s/o/raw/a.NEF", "/s/o/jpg/b.JPG"] });
+  assert.equal(moveConfirmText(rejects, "/s"), "Move 2 rejected shots (3 files) to /s/_rejects/? You can undo it in Runs.");
+  assert.equal(moveConfirmText([rejects[1]], "/s"), "Move 1 rejected shot (1 file) to /s/_rejects/? You can undo it in Runs.");
+});
