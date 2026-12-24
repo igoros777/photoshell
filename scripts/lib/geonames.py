@@ -164,11 +164,17 @@ def download(folder):
         count = build(work)
         for name in FILES:
             os.unlink(os.path.join(work, name))
-        # the new folder replaces the old one whole
+        # the new folder replaces the old one whole; if that fails, the old one goes back
         if os.path.isdir(folder):
             old = folder + ".old-%d" % os.getpid()
             os.rename(folder, old)
-        os.rename(work, folder)
+        try:
+            os.rename(work, folder)
+        except OSError:
+            if old:
+                os.rename(old, folder)
+                old = None
+            raise
         work = None
         print("Offline places: %d places from %s" % (count, base))
     finally:

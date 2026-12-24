@@ -175,3 +175,19 @@ def test_copy_job_crash_is_failed(client, tmp_path, monkeypatch):
     assert job["status"] == "failed", job["status"]
     result = client.get("/api/status/" + job["id"]).get_json()["result"]
     assert result["copied"] == 1
+
+
+def test_copy_files_brings_a_raws_sidecar(client, tmp_path):
+    src = tmp_path / "raw"
+    nef = _jpeg(src / "DSC_0001.NEF")
+    (src / "DSC_0001.xmp").write_text("<x:xmpmeta/>")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    result = _copy(client, [nef], dest)
+    assert sorted(p.name for p in dest.iterdir()) == ["DSC_0001.NEF", "DSC_0001.xmp"], result
+    # a clash: both get the same number, and a sidecar name already taken counts too
+    (dest / "DSC_0001 (2).xmp").write_text("someone else's")
+    _copy(client, [nef], dest)
+    assert sorted(p.name for p in dest.iterdir()) == ["DSC_0001 (2).xmp", "DSC_0001 (3).NEF", "DSC_0001 (3).xmp",
+                                                       "DSC_0001.NEF", "DSC_0001.xmp"]
+    assert (dest / "DSC_0001 (2).xmp").read_text() == "someone else's"

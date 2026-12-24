@@ -160,3 +160,25 @@ def test_ingest_from_a_folder_inside_the_library(client, tmp_path, card):  # noq
     r = _post(client, {"source": str(lib / "card dump"), "library": str(lib), "name": "W", "dry_run": True})
     assert r.status_code == 200, r.get_json()
     assert _wait(r.get_json()["job_id"])["status"] == "done"
+
+
+def test_failed_ingest_removes_the_empty_shoot_folder(client, tmp_path, card, monkeypatch):  # noqa: F811
+    import shutil
+    from script_helpers import write_stub
+    bin_dir = tmp_path / "bin"
+    write_stub(bin_dir, "sha256sum", 'printf "%064d  a\\n%064d  b\\n" 0 1')      # every check fails
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    r = _post(client, {"source": str(card), "library": str(lib), "name": "Winterthur", "date": "2026-10-10"})
+    assert r.status_code == 200, r.get_json()
+    job = _wait(r.get_json()["job_id"])
+    assert _status(client, job["id"])["result"]["copied"] == 0
+    assert os.listdir(lib) == []
+    # an existing shoot is never removed
+    shoot = lib / "2026-10-10 Mine"
+    (shoot / "notes").mkdir(parents=True)
+    r = _post(client, {"source": str(card), "shoot": str(shoot)})
+    _wait(r.get_json()["job_id"])
+    assert shoot.is_dir() and (shoot / "notes").is_dir()
+    shutil.rmtree(shoot)

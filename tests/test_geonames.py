@@ -136,3 +136,25 @@ def test_foreign(places):
                         ("Austin, TX, USA", 1), ("Bern, CH", 0), ("Seattle, Washington", 1), ("Quebec City, QC", 1)):
         proc = geonames("foreign", query, places)
         assert proc.returncode == want, (query, proc.returncode, proc.stderr)
+
+
+def test_failed_download_keeps_the_old_places(tmp_path, places, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("geonames_mod", GEONAMES)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setenv("PHOTOSHELL_GEONAMES_URL", make_source(tmp_path / "source"))
+    real = os.rename
+    calls = []
+
+    def flaky(a, b):
+        calls.append((a, b))
+        if len(calls) == 2:                   # the new folder into place
+            raise OSError(28, "No space left on device")
+        return real(a, b)
+    monkeypatch.setattr(mod.os, "rename", flaky)
+    with pytest.raises(OSError):
+        mod.download(str(places))
+    monkeypatch.setattr(mod.os, "rename", real)
+    assert json.loads((places / "info.json").read_text())["count"] == len(CITIES)
+    assert sorted(p.name for p in places.parent.iterdir()) == ["geonames"]

@@ -406,3 +406,13 @@ def test_ingest_from_a_folder_inside_the_library_is_fine(tmp_path, card):
     proc = ingest(dump, "--library", lib, "--name", "Winterthur", "-n")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert lines(proc, "ingest-summary")[0]["shoot"] == str(lib / "2026-10-10 Winterthur")
+
+
+def test_ingest_sweeps_stale_temp_files(tmp_path, card):
+    assert _run(tmp_path, card).returncode == 0
+    shoot = _shoot(tmp_path)
+    stale = shoot / Z9_DIR / "photos/raw/.DSC_0001.NEF.ps-ingest"
+    stale.write_bytes(b"half a copy")                       # left by a run killed mid-copy
+    proc = _run(tmp_path, card)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not stale.exists() and _temps(shoot) == []

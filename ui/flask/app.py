@@ -3949,8 +3949,10 @@ def api_search_meta():
         logger.error("search_meta exiftool failed: %s", exc)
         return jsonify({"results": []})
 
+    import sidecars
+    overlaid = sidecars.with_sidecars({rec.get("SourceFile", ""): rec for rec in exif_data})   # a RAW's sidecar wins
     results = []
-    for rec in exif_data:
+    for rec in overlaid.values():
         src = rec.get("SourceFile", "")
         comment = rec.get("UserComment") or ""
         caption = rec.get("Caption-Abstract") or ""
@@ -5056,19 +5058,28 @@ def api_picks():
 # Copy selected photos (creates new files only; never overwrites)
 # ---------------------------------------------------------------------------
 
-def _free_name(dest, name):
-    """Reserve and return a path in ``dest`` for ``name``: "a.jpg", then "a (2).jpg", "a (3).jpg"…"""
+def _free_name(dest, name, also=()):
+    """Reserve and return a path in ``dest`` for ``name``: "a.jpg", then "a (2).jpg", "a (3).jpg"…
+
+    ``also``: other extensions (e.g. ".xmp", a RAW's sidecar) that get the same
+    name and number; they are reserved too, and all the paths are returned (the main one first)."""
     stem, ext = os.path.splitext(name)
     n = 1
     while True:
-        candidate = os.path.join(dest, name if n == 1 else "%s (%d)%s" % (stem, n, ext))
+        base = stem if n == 1 else "%s (%d)" % (stem, n)
+        candidates = [os.path.join(dest, base + e) for e in (ext,) + tuple(also)]
+        made = []
         try:
-            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            for candidate in candidates:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                os.close(fd)
+                made.append(candidate)
         except FileExistsError:
+            for path in made:
+                os.unlink(path)
             n += 1
             continue
-        os.close(fd)
-        return candidate
+        return candidates[0] if not also else candidates
 
 
 @app.route("/api/copy_files", methods=["POST"])
@@ -5103,17 +5114,26 @@ def _copy_one(raw, dest):
         return None, "not a photo"
     if not os.path.isfile(src):
         return None, "not found"
+    import sidecars
+    side = sidecars.sidecar_of(src)          # a RAW's sidecar comes along, with the same name
     try:
-        target = _free_name(dest, os.path.basename(src))
+        if side:
+            target, side_target = _free_name(dest, os.path.basename(src), also=(".xmp",))
+        else:
+            target, side_target = _free_name(dest, os.path.basename(src)), None
     except OSError as exc:                        # e.g. a read-only destination
         return None, exc.strerror or str(exc)
     try:
         shutil.copy2(src, target)
+        if side_target:
+            shutil.copy2(side, side_target)
     except OSError as exc:
-        try:
-            os.unlink(target)
-        except OSError:
-            pass
+        for path in (target, side_target):
+            try:
+                if path:
+                    os.unlink(path)
+            except OSError:
+                pass
         return None, exc.strerror or str(exc)
     return target, None
 
@@ -5187,7 +5207,20 @@ def _ingest_hook(job_id, run):
     return hook
 
 
-def _run_ingest(job_id, cmd, run, shoot, library, dry):
+def _holds_files(folder, but=None):
+    """Whether ``folder`` holds any file (outside ``but``, a folder below it)."""
+    skip = os.path.realpath(but) if but else None
+    for path, dirs, files in os.walk(folder):
+        real = os.path.realpath(path)
+        if skip and (real == skip or real.startswith(skip + os.sep)):
+            dirs[:] = []
+            continue
+        if files:
+            return True
+    return False
+
+
+def _run_ingest(job_id, cmd, run, shoot, library, dry, created=False):
     rc = _run_step(job_id, 0, cmd, tempfile.gettempdir())
     with job_manager.edit(job_id) as job:
         job["result"]["files"] = job.pop("ingest_files", [])
@@ -5219,6 +5252,13 @@ def _run_ingest(job_id, cmd, run, shoot, library, dry):
             job_manager.append(job_id, "[WARN] could not save the run record: %s\n" % exc)
     if not dry and copied and library:
         _queue_catalog_update(library, shoot)
+    if not dry and not copied and created and not _holds_files(shoot, but=os.path.join(shoot, ".photoshell", "runs")):
+        # a new shoot that got nothing (failed or cancelled): no empty folder is left in the library
+        try:
+            shutil.rmtree(shoot)
+            job_manager.append(job_id, "Nothing was copied: the new shoot's empty folder was removed\n")
+        except OSError:
+            pass
 
 
 @app.route("/api/ingest", methods=["POST"])
@@ -5316,7 +5356,8 @@ def api_ingest():
             except (OSError, ValueError) as exc:
                 job_manager.append(job_id, "[WARN] could not remember the camera folders: %s\n" % exc)
     job_manager.update(job_id, on_ingest=_ingest_hook(job_id, run))
-    job_manager.start_thread(job_id, _run_ingest, job_id, cmd, run, shoot, library, dry)
+    job_manager.start_thread(job_id, _run_ingest, job_id, cmd, run, shoot, library, dry,
+                             not dry and created)
     return jsonify({"job_id": job_id, "run_id": run["id"] if run else None, "shoot": shoot, "source": source})
 
 

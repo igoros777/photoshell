@@ -718,7 +718,11 @@ ps_geocode_reverse() {
     printf '%s\n' "${address}"
     return 0
   fi
-  [[ "${orc}" -eq 1 ]] && return 1
+  # nothing offline: "nothing there", unless Geocod.io couldn't be asked (a retry may find it)
+  if [[ "${orc}" -eq 1 ]]; then
+    [[ "${rc}" -eq 2 ]] && return 2
+    return 1
+  fi
   return "${rc}"
 }
 

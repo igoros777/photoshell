@@ -617,6 +617,22 @@ def _cancel(signum, frame):
     raise Cancelled()
 
 
+def sweep_temps(entries):
+    """Remove temporary copies a run killed mid-copy left in the destination folders."""
+    folders = {os.path.dirname(e["dest"]) for e in entries if e.get("dest")}
+    for folder in sorted(folders):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            if name.startswith(".") and name.endswith(".ps-ingest"):
+                try:
+                    os.unlink(os.path.join(folder, name))
+                except OSError:
+                    pass
+
+
 def copy_all(entries, summary, args):
     """Copy the plan's new files; returns the exit code."""
     todo = [e for e in entries if e["action"] in ("copy", "clash")]
@@ -723,6 +739,7 @@ def main(argv):
         say("Dry run: nothing copied")
         return 0
     try:
+        sweep_temps(entries)
         return copy_all(entries, summary, args)
     except UsageError as exc:
         print("Error: %s" % exc, file=sys.stderr)

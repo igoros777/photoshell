@@ -128,3 +128,17 @@ def test_env_check_reports_offline_places(client, tmp_path, monkeypatch):
     shutil.rmtree(data)
     client.post("/api/user_settings", data=json.dumps({"places": "auto"}), content_type="application/json")
     assert client.get("/api/env_check").get_json()["places_source"] == "Geocod.io"
+
+
+def test_reverse_keeps_request_failed_when_offline_has_nothing(tmp_path, setup):
+    env, calls, bin_dir = setup
+    write_stub(bin_dir, "curl", 'echo "$*" >> "$CURL_LOG"; exit 7')          # no network
+    env = dict(env, GEOCODIO_API_KEY="k")
+    assert run_probe(tmp_path, 'ps_geocode_reverse 30 -40', env=env).returncode == 2   # the open Atlantic
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "DSCF0001.jpg", {"DateTimeOriginal": "2024:04:30 07:00:00", "Model": "X-T3",
+                                        "GPSLatitude": "30", "GPSLatitudeRef": "N", "GPSLongitude": "40",
+                                        "GPSLongitudeRef": "W"})
+    proc = run_script("geo_rename_photos.sh", [], cwd=photos, env=env)
+    assert proc.returncode == 3 and "geocoding failed" in proc.stdout, proc.stdout + proc.stderr
+    assert sorted(p.name for p in photos.glob("*.jpg")) == ["DSCF0001.jpg"]

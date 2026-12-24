@@ -126,3 +126,11 @@ def test_field_missing_from_the_sidecar_falls_back_to_the_raw(client, lib):
     fields = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fields)
     assert fields.MAPPING == sidecars.MAPPING and fields.READ_ARGS == sidecars.READ_ARGS
+
+
+def test_search_meta_overlays_sidecars(client, lib):
+    root, folder = lib
+    r = client.post("/api/search_meta", data=json.dumps({"files": [str(folder / "DSC_0001.NEF")]}),
+                    content_type="application/json")
+    result = r.get_json()["results"][0]
+    assert result["caption"] == "S" and result["keywords"] == "rawkw"
