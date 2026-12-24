@@ -461,6 +461,98 @@ ps_edit_target() {
   printf '%s' "${file}"
 }
 
+# ps_move_with_sidecar SRC DST: rename the file SRC to DST and, for a RAW, its
+# sidecar to DST's name with .xmp; one @@rename line each. Refuses (returns 1,
+# moving nothing) when that sidecar name is taken by another file, so a RAW
+# and its sidecar are never parted.
+ps_move_with_sidecar() {
+  local src="$1" dst="$2" side="" side_dst=""
+  if ps_is_raw "${src}" && side="$(ps_sidecar_of "${src}")"; then
+    side_dst="${dst%.*}.xmp"
+    if [[ -e "${side_dst}" && ! "${side_dst}" -ef "${side}" ]]; then
+      ps_warn "${src##*/} not moved: ${side_dst##*/} (its sidecar's new name) is taken"
+      return 1
+    fi
+  fi
+  mv -- "${src}" "${dst}" || return 1
+  ps_renamed "${src}" "${dst}"
+  if [[ -n "${side}" ]]; then
+    if ! mv -- "${side}" "${side_dst}"; then
+      ps_warn "${src##*/} was moved but its sidecar ${side##*/} wasn't"
+      return 1
+    fi
+    ps_renamed "${side}" "${side_dst}"
+  fi
+  return 0
+}
+
+# ps_plan_move_with_sidecar SRC DST: the @@rename lines of a dry run's move
+ps_plan_move_with_sidecar() {
+  local side
+  ps_renamed "$1" "$2"
+  if ps_is_raw "$1" && side="$(ps_sidecar_of "$1")"; then
+    ps_renamed "${side}" "${2%.*}.xmp"
+  fi
+}
+
+# ps_gps_of FILE: "LAT,LON" (signed decimal degrees) of FILE, its sidecar's
+# position winning for a RAW that has one; nothing when there is none.
+ps_gps_of() {
+  local file="$1" side out=""
+  if ps_is_raw "${file}" && side="$(ps_sidecar_of "${file}")"; then
+    out="$(exiftool -q -m -n -p '$XMP-exif:GPSLatitude,$XMP-exif:GPSLongitude' "${side}" 2>/dev/null || true)"
+    if [[ "${out}" =~ ^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$ ]]; then
+      printf '%s' "${out}"
+      return 0
+    fi
+  fi
+  exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${file}" 2>/dev/null || true
+}
+
+# A field's tags: "SIDECAR_TAG SOURCE_TAG..." (the last source the RAW has wins)
+_ps_sidecar_twins() {
+  case "$1" in
+    caption) echo "XMP-dc:Description XMP-dc:Description IPTC:Caption-Abstract" ;;
+    headline) echo "XMP-photoshop:Headline XMP-photoshop:Headline IPTC:Headline" ;;
+    keywords) echo "XMP-dc:Subject XMP-dc:Subject IPTC:Keywords" ;;
+    rating) echo "XMP-xmp:Rating XMP-xmp:Rating" ;;
+    gps) echo "XMP-exif:GPSLatitude XMP-exif:GPSLatitude Composite:GPSLatitude"
+         echo "XMP-exif:GPSLongitude XMP-exif:GPSLongitude Composite:GPSLongitude" ;;
+    city) echo "XMP-photoshop:City XMP-photoshop:City IPTC:City" ;;
+    state) echo "XMP-photoshop:State XMP-photoshop:State IPTC:Province-State" ;;
+    country) echo "XMP-photoshop:Country XMP-photoshop:Country IPTC:Country-PrimaryLocationName" ;;
+    copyright) echo "XMP-dc:Rights XMP-dc:Rights EXIF:Copyright IPTC:CopyrightNotice" ;;
+    creator) echo "XMP-dc:Creator XMP-dc:Creator EXIF:Artist IPTC:By-line" ;;
+    credit) echo "XMP-photoshop:Credit XMP-photoshop:Credit IPTC:Credit" ;;
+  esac
+}
+
+# ps_sidecar_sync FILE FIELD...: after a step wrote FIELDs of the RAW FILE in
+# place, its existing sidecar gets the same values (a field the RAW no longer
+# has is removed there), so what PhotoShell shows, what Lightroom imports and
+# what the step did agree. Fields: caption headline keywords rating gps city
+# state country copyright creator credit. No sidecar, or not a RAW: nothing
+# (steps never create one). Everything else in the sidecar is kept.
+ps_sidecar_sync() {
+  local file="$1" side field dst src srcs_line
+  shift
+  ps_is_raw "${file}" || return 0
+  side="$(ps_sidecar_of "${file}")" || return 0
+  local -a clear=() copy=() srcs=()
+  for field in "$@"; do
+    while read -r dst srcs_line; do
+      [[ -n "${dst}" ]] || continue
+      clear+=("-${dst}=")
+      read -r -a srcs <<< "${srcs_line}"
+      for src in "${srcs[@]}"; do
+        copy+=("-${dst}<${src}")
+      done
+    done < <(_ps_sidecar_twins "${field}")
+  done
+  [[ "${#copy[@]}" -gt 0 ]] || return 0
+  exiftool -q -q -overwrite_original "${clear[@]}" -tagsFromFile "${file}" "${copy[@]}" "${side}" >/dev/null 2>&1
+}
+
 # ps_clear_gps FILE: remove FILE's GPS coordinates (EXIF and XMP).
 ps_clear_gps() {
   exiftool -q -q -overwrite_original -GPS:GPSLatitude= -GPS:GPSLatitudeRef= -GPS:GPSLongitude= \

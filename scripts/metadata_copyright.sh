@@ -105,7 +105,7 @@ process_file() {
   local fname
   fname="$(basename "${file}")"
 
-  local -a exif_args=()
+  local -a exif_args=() sync=()
   local fields_written=0
   local fields_skipped=0
 
@@ -113,6 +113,7 @@ process_file() {
   if [[ -n "${AUTHOR}" ]]; then
     if [[ "${FORCE}" -eq 1 ]] || field_is_empty "${file}" "IPTC:By-line"; then
       exif_args+=("-IPTC:By-line=${AUTHOR}" "-EXIF:Artist=${AUTHOR}")
+      sync+=(creator)
       fields_written=$((fields_written + 1))
     else
       fields_skipped=$((fields_skipped + 1))
@@ -123,6 +124,7 @@ process_file() {
   if [[ -n "${COPYRIGHT}" ]]; then
     if [[ "${FORCE}" -eq 1 ]] || field_is_empty "${file}" "IPTC:CopyrightNotice"; then
       exif_args+=("-IPTC:CopyrightNotice=${COPYRIGHT}" "-EXIF:Copyright=${COPYRIGHT}")
+      sync+=(copyright)
       fields_written=$((fields_written + 1))
     else
       fields_skipped=$((fields_skipped + 1))
@@ -153,6 +155,7 @@ process_file() {
   if [[ -n "${CREDIT}" ]]; then
     if [[ "${FORCE}" -eq 1 ]] || field_is_empty "${file}" "IPTC:Credit"; then
       exif_args+=("-IPTC:Credit=${CREDIT}")
+      sync+=(credit)
       fields_written=$((fields_written + 1))
     else
       fields_skipped=$((fields_skipped + 1))
@@ -182,6 +185,8 @@ process_file() {
 
   if ps_exiftool_write "${file}" "${exif_args[@]}"; then
     echo "  SET    ${fname}  (${fields_written} field(s) written)"
+    # a RAW's sidecar gets the same values (common.sh)
+    [[ "${#sync[@]}" -gt 0 ]] && { ps_sidecar_sync "${file}" "${sync[@]}" || true; }
     return 0
   else
     echo "  FAIL   ${fname}  (exiftool error)"

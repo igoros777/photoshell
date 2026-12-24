@@ -254,6 +254,23 @@ if [[ "${#TAG_ARGS[@]}" -le 1 ]]; then
   die "No tags selected to scrub. Use --exif and/or --iptc with at least one tag."
 fi
 
+# The sidecar fields those tags stand for (a RAW's sidecar loses them too)
+SYNC_FIELDS=()
+for tag in "${SELECTED_EXIF_FIELDS[@]}" "${SELECTED_IPTC_FIELDS[@]}"; do
+  case "${tag,,}" in
+    caption*) SYNC_FIELDS+=(caption) ;;
+    keyword*) SYNC_FIELDS+=(keywords) ;;
+    headline*) SYNC_FIELDS+=(headline) ;;
+    city*) SYNC_FIELDS+=(city) ;;
+    province*|state*) SYNC_FIELDS+=(state) ;;
+    country*) SYNC_FIELDS+=(country) ;;
+    copyright*) SYNC_FIELDS+=(copyright) ;;
+    by-line*|artist*) SYNC_FIELDS+=(creator) ;;
+    credit*) SYNC_FIELDS+=(credit) ;;
+    gps*) SYNC_FIELDS+=(gps) ;;
+  esac
+done
+
 if [[ "${DRY_RUN}" -eq 1 ]]; then
   echo "[DRY-RUN] Files to scrub: ${#FILES[@]}"
   echo "[DRY-RUN] EXIF tags: ${SELECTED_EXIF_FIELDS[*]:-(none)}"
@@ -272,6 +289,7 @@ for file in "${FILES[@]}"; do
   ps_progress "${idx}" "${#FILES[@]}" "${file}"
   if exiftool -q -q "${TAG_ARGS[@]}" "${file}"; then
     echo "Scrubbed: ${file}"
+    [[ "${#SYNC_FIELDS[@]}" -gt 0 ]] && { ps_sidecar_sync "${file}" "${SYNC_FIELDS[@]}" || true; }
     ps_ok
   else
     echo "FAIL: ${file}"

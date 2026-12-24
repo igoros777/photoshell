@@ -326,7 +326,7 @@ process_photo() {
   model="$(sanitize_model "${model_raw}")"
   [[ -z "${model}" ]] && model="unknowncamera"
 
-  coordinates="$(exiftool -q -m -n -p '$GPSLatitude,$GPSLongitude' "${file}" 2>/dev/null || true)"
+  coordinates="$(ps_gps_of "${file}")"
   if ! echo "${coordinates}" | grep -qE '^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$'; then
     coordinates=""
   fi
@@ -355,7 +355,7 @@ process_photo() {
 
   if [[ ${DRY_RUN} -eq 1 ]]; then
     echo "PLAN ${file} -> ${final_target}"
-    ps_renamed "${file}" "${final_target}"
+    ps_plan_move_with_sidecar "${file}" "${final_target}"
     ((PLANNED+=1))
     return
   fi
@@ -368,8 +368,12 @@ process_photo() {
     mkdir -p "${target_dir}"
   fi
 
-  mv -- "${file}" "${final_target}"
-  ps_renamed "${file}" "${final_target}"
+  # (a RAW's sidecar goes with it, or neither moves)
+  if ! ps_move_with_sidecar "${file}" "${final_target}"; then
+    echo "FAIL $(basename "${file}"): not renamed (its sidecar's new name is taken)"
+    ((FAILED+=1))
+    return
+  fi
   echo "DONE ${file} -> ${final_target}"
   ((RENAMED+=1))
 }

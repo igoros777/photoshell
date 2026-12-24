@@ -538,6 +538,7 @@ append_description_metadata() {
       "-IPTC:Caption-Abstract=${description}" \
       "${file}" >/dev/null 2>&1 || return 1
   fi
+  ps_sidecar_sync "${file}" caption || true
 }
 
 read_existing_iptc_caption() {
@@ -619,6 +620,7 @@ append_keywords_metadata() {
     exif_args[0]="-m"
     exiftool -overwrite_original "${exif_args[@]}" >/dev/null 2>&1 || return 1
   fi
+  ps_sidecar_sync "${file}" keywords || true
 }
 
 # The tag each workflow writes (for the UI preview's @@plan lines)
@@ -788,6 +790,7 @@ append_headline_metadata() {
       "-XMP:Headline=${headline}" \
       "${file}" >/dev/null 2>&1 || return 1
   fi
+  ps_sidecar_sync "${file}" headline || true
 }
 
 process_headline_workflow() {

@@ -336,6 +336,7 @@ while IFS= read -r file; do
 
   # Write GPS
   if write_gps "${file}" "${FILE_LAT}" "${FILE_LNG}"; then
+    ps_sidecar_sync "${file}" gps || true
     tagged=$((tagged + 1))
     log "  TAG   ${fname} -> ${FILE_LAT}, ${FILE_LNG}"
   else

@@ -307,6 +307,7 @@ fill_missing_gps() {
             continue
           fi
         fi
+        ps_sidecar_sync "${FNAMES[j]}" gps || true
       fi
 
       ((tagged++)) || true

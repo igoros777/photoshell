@@ -248,6 +248,14 @@ except Exception as e:
     print(f'  FAIL   {fname}  {e}', flush=True)
     sys.exit(2)
 
+# the sidecar fields changed (the bash side keeps a RAW's sidecar in agreement)
+SIDECAR_FIELD = {'keywords': 'keywords', 'xmp-dc:subject': 'keywords', 'subject': 'keywords',
+                 'caption-abstract': 'caption', 'xmp-dc:description': 'caption', 'headline': 'headline',
+                 'copyright': 'copyright', 'xmp-dc:rights': 'copyright', 'credit': 'credit', 'city': 'city',
+                 'province-state': 'state', 'country-primarylocationname': 'country', 'xmp-dc:creator': 'creator'}
+synced = sorted({SIDECAR_FIELD[f.lower()] for f, _o, _n in changes if f.lower() in SIDECAR_FIELD})
+if synced:
+    print('\x1esync ' + ' '.join(synced), flush=True)
 sys.exit(0)
 " "${file}" "${SEARCH}" "${REPLACE}" "${FIELDS:-${ALL_FIELDS}}" \
   "${IGNORE_CASE}" "${WHOLE_WORD}" "${USE_REGEX}" "${DRY_RUN}"
@@ -340,6 +348,12 @@ while IFS= read -r file; do
   ps_progress "${idx}" "${total}" "${file}"
   rc=0
   output="$(process_file "${file}" 2>&1)" || rc=$?
+  sync_line="$(grep -a $'^\x1esync ' <<< "${output}" || true)"
+  if [[ -n "${sync_line}" ]]; then
+    output="$(grep -av $'^\x1esync ' <<< "${output}" || true)"
+    read -r -a sync_fields <<< "${sync_line#*sync }"
+    ps_sidecar_sync "${file}" "${sync_fields[@]}" || true
+  fi
   if [[ -n "${output}" ]]; then
     echo "${output}"
     matched=$((matched + 1))
