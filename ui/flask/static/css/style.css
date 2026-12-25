@@ -3673,3 +3673,13 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-ingest-status[data-kind="ok"] { color: var(--ps-success); }
 .ps-ingest .ps-dialog-footer { gap: var(--ps-space-sm); }
 .ps-ingest .ps-dialog-footer { position: sticky; bottom: 0; background: var(--ps-surface); z-index: 1; }
+
+/* Settings › AI: a key per provider */
+.ps-ai-key { margin-bottom: var(--ps-space-sm); }
+.ps-ai-key-name { font-size: 12px; margin-bottom: 2px; }
+.ps-ai-key-row { display: flex; gap: 6px; align-items: center; }
+.ps-ai-key-row input { flex: 1; min-width: 0; font-family: var(--ps-font-mono, monospace); }
+.ps-ai-key-status { display: block; font-size: 11px; color: var(--ps-text-muted); margin-top: 2px; min-height: 1em; }
+.ps-ai-note { font-size: 11px; }
+.ps-ai-choices { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: var(--ps-space-sm); }
+.ps-ai-choices .form-label { margin: 0; font-size: 12px; }

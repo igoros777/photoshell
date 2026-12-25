@@ -47,6 +47,7 @@ from jobs import FolderBusy, JobManager
 import run_recorder
 import listing
 import picks
+import ai_keys
 import runs
 import user_settings
 import mounts
@@ -1674,6 +1675,76 @@ def api_prompts_save(workflow):
 
     logger.info("Saved prompt ID %d for %s workflow", prompt_id, workflow)
     return jsonify({"ok": True, "id": prompt_id, "workflow": workflow})
+
+
+# ---------------------------------------------------------------------------
+# Cloud models: keys (Settings › AI) and the models they open
+# ---------------------------------------------------------------------------
+
+@app.route("/api/ai/keys")
+def api_ai_keys():
+    """Which providers have a key, and where it comes from: never a key (its last four characters)."""
+    return jsonify(ai_keys.status())
+
+
+@app.route("/api/ai/keys/<provider>", methods=["PUT", "DELETE"])
+def api_ai_key(provider):
+    if provider not in ai_keys.PROVIDERS:
+        return jsonify({"error": "Unknown provider: %s" % provider}), 400
+    if request.method == "DELETE":
+        ai_keys.remove(provider)
+        return jsonify(ai_keys.status())
+    body = request.get_json(silent=True) or {}
+    try:
+        ai_keys.save(provider, body.get("key") if isinstance(body, dict) else None)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except ai_keys.KeysUnavailable as exc:
+        return jsonify({"error": str(exc)}), 503
+    return jsonify(ai_keys.status())
+
+
+@app.route("/api/ai/keys/<provider>/test", methods=["POST"])
+def api_ai_key_test(provider):
+    """A cheap call with the key (the provider's model list): {ok, models} or {ok: false, error}."""
+    if provider not in ai_keys.PROVIDERS:
+        return jsonify({"ok": False, "error": "Unknown provider: %s" % provider}), 400
+    key = ai_keys.get(provider)
+    if not key:
+        return jsonify({"ok": False, "error": "No key to test"}), 400
+    lib = ai_keys.cloud_lib()
+    try:
+        names = lib.list_models(provider, key)
+    except lib.CloudError as exc:
+        return jsonify({"ok": False, "error": lib.scrub(str(exc), key)})
+    return jsonify({"ok": True, "models": len(names)})
+
+
+def _rank_default(keys):
+    """The best model of the first provider with a key (Claude Opus, then GPT-5.5, then Gemini Pro)."""
+    lib = ai_keys.cloud_lib()
+    for provider in ai_keys.PROVIDERS:
+        if keys.get(provider):
+            for model_id, model in lib.MODELS.items():
+                if model["tier"] == "best" and lib.parse_id(model_id)[0] == provider:
+                    return model_id
+    return None
+
+
+@app.route("/api/ai/models")
+def api_ai_models():
+    """The cloud models of the providers with a key, with today's prices and per-photo image tokens."""
+    lib = ai_keys.cloud_lib()
+    keys = {p: bool(ai_keys.get(p)) for p in ai_keys.PROVIDERS}
+    cloud = []
+    for model_id, model in lib.MODELS.items():
+        provider = lib.parse_id(model_id)[0]
+        if keys[provider]:
+            price_in, price_out = lib.price_on(model_id)
+            cloud.append({"id": model_id, "label": model["label"], "provider": provider, "tier": model["tier"],
+                          "image_tokens": model["image_tokens"], "price": {"in": price_in, "out": price_out}})
+    return jsonify({"cloud": cloud, "keys": keys, "rank_default": _rank_default(keys),
+                    "providers": {p: lib.PROVIDER_LABELS[p] for p in ai_keys.PROVIDERS}})
 
 
 @app.route("/api/user_settings", methods=["GET", "POST"])

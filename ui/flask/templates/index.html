@@ -1792,6 +1792,58 @@
         <p class="ps-dialog-help" id="ps-places-source"></p>
         <p class="ps-dialog-help ps-attribution">Offline places: <a href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>, licensed CC BY 4.0.</p>
     </section>
+    <section class="ps-dialog-section" id="ps-ai" aria-labelledby="ps-ai-title">
+        <h3 class="ps-dialog-subtitle" id="ps-ai-title">AI models in the cloud</h3>
+        <p class="ps-dialog-help">Optional. With a provider's key, the Annotate steps, AI search and Rank with AI
+            can use its models instead of your local ones. Each photo is sent resized (1,568 px on the long side),
+            without its metadata, with its place (from Geocod.io or the offline places) and camera settings as text.
+            Keys are stored encrypted; they never come back to this page.</p>
+        <div class="ps-ai-key" data-provider="anthropic">
+            <label class="form-label ps-ai-key-name" for="ps-ai-key-anthropic">Anthropic (Claude)</label>
+            <div class="ps-ai-key-row">
+                <input type="password" class="form-control form-control-sm" id="ps-ai-key-anthropic" autocomplete="off"
+                       spellcheck="false" placeholder="Paste a key (sk-ant-…)" aria-describedby="ps-ai-key-status-anthropic">
+                <button type="button" class="btn btn-sm btn-photoshell" data-ai-action="save">Save</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-action="test">Test</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-action="remove">Remove</button>
+            </div>
+            <span class="ps-ai-key-status" id="ps-ai-key-status-anthropic" role="status" aria-live="polite"></span>
+        </div>
+        <div class="ps-ai-key" data-provider="openai">
+            <label class="form-label ps-ai-key-name" for="ps-ai-key-openai">OpenAI (GPT)</label>
+            <div class="ps-ai-key-row">
+                <input type="password" class="form-control form-control-sm" id="ps-ai-key-openai" autocomplete="off"
+                       spellcheck="false" placeholder="Paste a key (sk-…)" aria-describedby="ps-ai-key-status-openai">
+                <button type="button" class="btn btn-sm btn-photoshell" data-ai-action="save">Save</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-action="test">Test</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-action="remove">Remove</button>
+            </div>
+            <span class="ps-ai-key-status" id="ps-ai-key-status-openai" role="status" aria-live="polite"></span>
+        </div>
+        <div class="ps-ai-key" data-provider="google">
+            <label class="form-label ps-ai-key-name" for="ps-ai-key-google">Google (Gemini)</label>
+            <div class="ps-ai-key-row">
+                <input type="password" class="form-control form-control-sm" id="ps-ai-key-google" autocomplete="off"
+                       spellcheck="false" placeholder="Paste a key (AI… or AQ.…)" aria-describedby="ps-ai-key-status-google">
+                <button type="button" class="btn btn-sm btn-photoshell" data-ai-action="save">Save</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-action="test">Test</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-ai-action="remove">Remove</button>
+            </div>
+            <span class="ps-ai-key-status" id="ps-ai-key-status-google" role="status" aria-live="polite"></span>
+        </div>
+        <p class="ps-dialog-help ps-ai-note">On Google's free tier, Google may use what you send to improve its
+            products; on a paid tier it doesn't.</p>
+        <div class="ps-ai-choices">
+            <label class="form-label" for="ps-ai-search-model">AI search uses</label>
+            <select class="form-select form-select-sm" id="ps-ai-search-model">
+                <option value="">The local model (Ollama)</option>
+            </select>
+            <label class="form-label" for="ps-ai-rank-model">Rank with AI uses</label>
+            <select class="form-select form-select-sm" id="ps-ai-rank-model">
+                <option value="">The best model of a provider with a key</option>
+            </select>
+        </div>
+    </section>
     <div class="ps-dialog-footer">
         <button type="button" class="btn btn-primary-ps" id="ps-settings-done">Done</button>
     </div>

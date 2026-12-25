@@ -3,7 +3,9 @@
 ``<data folder>/settings.json`` holds what the user chose once for every
 folder: where PhotoShell's edits of a proprietary RAW go (``raw_edits``),
 where place names come from (``places``), and which equipment folder an
-unknown camera goes to on ingest (``cameras``, model -> "category/equipment").
+unknown camera goes to on ingest (``cameras``, model -> "category/equipment"),
+and the cloud models AI search and Rank with AI use (``ai_search_model``:
+"" for the local model; ``ai_rank_model``: "" for the best model with a key).
 
 The data folder is ``$PHOTOSHELL_DATA_DIR``, else ``~/.local/share/photoshell``
 (the offline places live there too). Every pipeline step gets the settings
@@ -16,10 +18,12 @@ import re
 import tempfile
 import threading
 
-DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}}
+DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": ""}
 RAW_EDITS = ("sidecar", "inside")
 PLACES = ("auto", "offline")
 _SEGMENT = re.compile(r"^[A-Za-z0-9 ._-]+$")
+_CLOUD_MODEL = re.compile(r"^cloud:(anthropic|openai|google)/[A-Za-z0-9._-]+$")
+AI_MODELS = ("ai_search_model", "ai_rank_model")
 _lock = threading.Lock()
 
 
@@ -46,13 +50,17 @@ def _camera_error(model, target):
 
 def _clean(data):
     """``data``'s valid settings over the defaults (anything else is ignored)."""
-    out = {"raw_edits": DEFAULTS["raw_edits"], "places": DEFAULTS["places"], "cameras": {}}
+    out = {"raw_edits": DEFAULTS["raw_edits"], "places": DEFAULTS["places"], "cameras": {},
+           "ai_search_model": "", "ai_rank_model": ""}
     if not isinstance(data, dict):
         return out
     if data.get("raw_edits") in RAW_EDITS:
         out["raw_edits"] = data["raw_edits"]
     if data.get("places") in PLACES:
         out["places"] = data["places"]
+    for key in AI_MODELS:
+        if isinstance(data.get(key), str) and (not data[key] or _CLOUD_MODEL.match(data[key])):
+            out[key] = data[key]
     cameras = data.get("cameras")
     if isinstance(cameras, dict):
         out["cameras"] = {m: t for m, t in cameras.items() if t is not None and _camera_error(m, t) is None}
@@ -79,6 +87,9 @@ def save(patch):
         raise ValueError("raw_edits is sidecar or inside")
     if "places" in patch and patch["places"] not in PLACES:
         raise ValueError("places is auto or offline")
+    for key in AI_MODELS:
+        if key in patch and not (isinstance(patch[key], str) and (not patch[key] or _CLOUD_MODEL.match(patch[key]))):
+            raise ValueError("%s is a cloud model (cloud:<provider>/<model>) or empty" % key)
     if "cameras" in patch:
         if not isinstance(patch["cameras"], dict):
             raise ValueError("cameras maps a camera model to category/equipment")
@@ -88,7 +99,7 @@ def save(patch):
                 raise ValueError(problem)
     with _lock:
         current = load()
-        for key in ("raw_edits", "places"):
+        for key in ("raw_edits", "places") + AI_MODELS:
             if key in patch:
                 current[key] = patch[key]
         for model, target in (patch.get("cameras") or {}).items():

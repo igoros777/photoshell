@@ -11,3 +11,13 @@ test("placesStatusText: what's installed, and where place names come from withou
                "Not downloaded, and there's no GEOCODIO_API_KEY: the geo steps are off until you download them.");
   assert.equal(placesStatusText(null), "");
 });
+
+import { keyStatusText } from "../../ui/flask/static/js/modules/settings.js";
+
+test("keyStatusText: what a provider's key row says", () => {
+  assert.equal(keyStatusText({ set: true, source: "stored", hint: "\u2022\u2022\u2022\u2022WXYZ" }), "Saved \u2022\u2022\u2022\u2022WXYZ");
+  assert.equal(keyStatusText({ set: true, source: "env", hint: "\u2022\u2022\u2022\u20221234" }),
+               "From the environment \u2022\u2022\u2022\u20221234 (a saved key would be used instead)");
+  assert.equal(keyStatusText({ set: false, source: null, hint: null }), "No key");
+  assert.equal(keyStatusText(null), "No key");
+});

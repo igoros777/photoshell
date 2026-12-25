@@ -117,6 +117,111 @@ function initRawEdits({ doc, legacy }) {
   return { refresh };
 }
 
+// What a provider's key row says (status from /api/ai/keys; never the key itself)
+export function keyStatusText(status) {
+  if (!status || !status.set) return "No key";
+  if (status.source === "env") return `From the environment ${status.hint} (a saved key would be used instead)`;
+  return `Saved ${status.hint}`;
+}
+
+// Settings › AI: a key per provider (Save, Test, Remove), and the models AI search and Rank with AI use.
+// A change of keys is announced as ps:ai-keys (the model menus list the cloud models of the providers with a key).
+function initAi({ doc, legacy }) {
+  const $ = (id) => doc.getElementById(id);
+  const rows = [...doc.querySelectorAll(".ps-ai-key")];
+  const searchModel = $("ps-ai-search-model");
+  const rankModel = $("ps-ai-rank-model");
+  const changed = () => doc.dispatchEvent(new CustomEvent("ps:ai-keys"));
+
+  function fillSelect(select, models, value, firstLabel) {
+    select.textContent = "";
+    const first = doc.createElement("option");
+    first.value = "";
+    first.textContent = firstLabel;
+    select.appendChild(first);
+    for (const m of models) {
+      const option = doc.createElement("option");
+      option.value = m.id;
+      option.textContent = `${m.label} (${m.tier})`;
+      select.appendChild(option);
+    }
+    select.value = models.some((m) => m.id === value) ? value : "";
+  }
+
+  async function refresh() {
+    let keys = {};
+    let models = { cloud: [] };
+    let settings = {};
+    try {
+      [keys, models, settings] = await Promise.all(["/api/ai/keys", "/api/ai/models", "/api/user_settings"]
+        .map(async (url) => (await fetch(url)).json()));
+    } catch (e) {
+      return;
+    }
+    for (const row of rows) {
+      $("ps-ai-key-status-" + row.dataset.provider).textContent = keyStatusText(keys[row.dataset.provider]);
+      row.querySelector('[data-ai-action="remove"]').disabled = !(keys[row.dataset.provider] || {}).source
+        || keys[row.dataset.provider].source !== "stored";
+    }
+    fillSelect(searchModel, models.cloud || [], settings.ai_search_model || "", "The local model (Ollama)");
+    fillSelect(rankModel, models.cloud || [], settings.ai_rank_model || "", "The best model of a provider with a key");
+  }
+
+  async function saveSetting(patch) {
+    const res = await fetch("/api/user_settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
+    });
+    if (!res.ok) legacy.showToast((await res.json()).error || "Couldn't save the setting", "danger");
+  }
+  searchModel.addEventListener("change", () => saveSetting({ ai_search_model: searchModel.value }));
+  rankModel.addEventListener("change", () => saveSetting({ ai_rank_model: rankModel.value }));
+
+  for (const row of rows) {
+    const provider = row.dataset.provider;
+    const input = $("ps-ai-key-" + provider);
+    const status = $("ps-ai-key-status-" + provider);
+    row.addEventListener("click", async (e) => {
+      const button = e.target.closest("button[data-ai-action]");
+      if (!button) return;
+      const action = button.dataset.aiAction;
+      button.disabled = true;
+      try {
+        if (action === "save") {
+          const res = await fetch("/api/ai/keys/" + provider, {
+            method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: input.value }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "Couldn't save the key");
+          input.value = "";
+          changed();
+        } else if (action === "remove") {
+          if (!doc.defaultView.confirm("Remove the saved key?")) return;
+          await fetch("/api/ai/keys/" + provider, { method: "DELETE" });
+          changed();
+        } else if (action === "test") {
+          status.textContent = "Testing\u2026";
+          const data = await (await fetch("/api/ai/keys/" + provider + "/test", { method: "POST" })).json();
+          await refresh();
+          status.textContent = data.ok ? `Works: ${formatCount(data.models)} models` : `Doesn't work: ${data.error}`;
+          return;
+        }
+        await refresh();
+      } catch (err) {
+        legacy.showToast(err.message, "danger");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        row.querySelector('[data-ai-action="save"]').click();
+      }
+    });
+  }
+  return { refresh };
+}
+
 export function initSettings({ store, legacy, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const dialog = $("ps-settings");
@@ -129,6 +234,7 @@ export function initSettings({ store, legacy, doc = document }) {
   let onClose = null;
   const places = initPlaces({ doc, legacy });
   const rawEdits = initRawEdits({ doc, legacy });
+  const ai = initAi({ doc, legacy });
 
   function open(callback) {
     onClose = callback || null;
@@ -136,6 +242,7 @@ export function initSettings({ store, legacy, doc = document }) {
     legacy.checkCatalogStatus();
     places.refresh();
     rawEdits.refresh();
+    ai.refresh();
     backdrop.hidden = false;
     dialog.show();
     field.focus();
