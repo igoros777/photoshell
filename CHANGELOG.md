@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.2 — 2026-12-25
+
+### Inbox
+- **Approving shows how the save is going.** Approve and Approve all used to show a short "Saving…" message and then nothing until the run finished, a minute or more for a large inbox. The Inbox's toolbar now says where the run is ("recording them for undo", "writing 12 of 80", "finishing up"), with a bar, and stays in view as the list scrolls; the cards being saved are dimmed, their Approve reads "Saving…", and they can't be edited until they're done. Approve all stays off while a save runs (a reload meanwhile used to turn it back on).
+
 ## 2.4.1 — 2026-12-24
 
 Fifteen small fixes left over from 2.3 and 2.4.

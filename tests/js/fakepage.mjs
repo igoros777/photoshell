@@ -2,8 +2,18 @@
 // window bits the modules touch. Enough to drive a module's init function and check its wiring.
 
 export function fakeElement(id) {
+  let text = "";
   const el = {
-    id, style: {}, hidden: false, textContent: "", innerHTML: "", value: "", disabled: false, dataset: {},
+    id, style: {}, hidden: false, innerHTML: "", value: "", disabled: false, dataset: {}, className: "", children: [],
+    // (setting the text replaces the children, as in a page)
+    get textContent() { return text; },
+    set textContent(v) { text = String(v); this.children = []; },
+    appendChild(child) {
+      if (child && child.isFragment) this.children.push(...child.children.splice(0));
+      else this.children.push(child);
+      return child;
+    },
+    querySelectorAll() { return []; },
     attrs: {}, listeners: {}, clientWidth: 800, clientHeight: 600, naturalWidth: 0, naturalHeight: 0,
     classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
     setAttribute(k, v) { this.attrs[k] = String(v); },
@@ -27,6 +37,8 @@ export function fakePage() {
     dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn(ev)); return true; },
     querySelector: () => null,
     querySelectorAll: () => [],
+    createElement: (tag) => Object.assign(fakeElement(null), { tagName: String(tag).toUpperCase() }),
+    createDocumentFragment: () => Object.assign(fakeElement(null), { isFragment: true }),
     body: { classList: { contains: () => false, add() {}, remove() {} } },
   };
   const storage = new Map();

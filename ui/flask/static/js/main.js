@@ -16,7 +16,7 @@ import { initMap } from "./modules/map.js";
 import { initInbox } from "./modules/inbox.js";
 import { initIngest } from "./modules/ingest.js";
 import { initCull } from "./modules/cull.js";
-import { createEditQueue, createSender, selectionEdits } from "./modules/editqueue.js";
+import { createEditQueue, createSender, editStateEvents, selectionEdits } from "./modules/editqueue.js";
 import { busyFolder, foldEdits } from "./modules/runlist.js";
 
 // app.js (a classic script) renders the Runs tab with this
@@ -119,7 +119,7 @@ legacy().then((bridge) => {
   // One queue for every edit on the page (the viewer and the grid)
   const edits = createEditQueue({
     send: createSender({ postRun: bridge.postRun }),
-    onState: ({ state, edit }) => document.dispatchEvent(new CustomEvent("ps:edit-state", { detail: { state, edit } })),
+    onState: editStateEvents(document),
   });
   const viewer = initViewer({ store, legacy: bridge, grid, edits });
   // a finished run renamed photos: edits still waiting go to the new names

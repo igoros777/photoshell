@@ -89,3 +89,107 @@ test("keyword chips: a list becomes chips and back, without blanks or repeats", 
   assert.deepEqual(chipsToList(listToChips([])), []);
   assert.deepEqual(chipsToList([{ word: "a" }, { word: "A" }, { word: "b" }]), ["a", "b"]);
 });
+
+// ---- 2.4.2: approving shows how the save is going ----
+
+import { savingStatus, initInbox } from "../../ui/flask/static/js/modules/inbox.js";
+import { fakePage, settle } from "./fakepage.mjs";
+
+test("savingStatus: what the inbox says while its approval saves", () => {
+  assert.deepEqual(savingStatus({ photos: 40 }), { text: "Saving 40 photos: recording them for undo\u2026", value: null });
+  assert.deepEqual(savingStatus({ photos: 40, waiting: true }),
+                   { text: "Saving 40 photos: waiting for the run in this folder to finish\u2026", value: null });
+  assert.deepEqual(savingStatus({ photos: 40, progress: { i: 3, n: 40, file: "a.jpg" } }),
+                   { text: "Saving 40 photos: writing 3 of 40", value: 2 / 40 });
+  // a run with copies writes more files than the photos approved
+  assert.deepEqual(savingStatus({ photos: 40, progress: { i: 11, n: 80, file: "a.jpg" } }),
+                   { text: "Saving 40 photos and their copies: writing 11 of 80", value: 10 / 80 });
+  assert.equal(savingStatus({ photos: 1, progress: { i: 1, n: 2, file: "a.jpg" } }).text, "Saving 1 photo and its copy: writing 1 of 2");
+  assert.equal(savingStatus({ photos: 1, progress: { i: 1, n: 3, file: "a.jpg" } }).text, "Saving 1 photo and its copies: writing 1 of 3");
+  assert.deepEqual(savingStatus({ photos: 1, progress: { i: 2, n: 2, file: "a.jpg" } }),
+                   { text: "Saving 1 photo: finishing up\u2026", value: null });
+  assert.deepEqual(savingStatus({ photos: 1, progress: { i: 0, n: 0, file: "" } }),
+                   { text: "Saving 1 photo: recording it for undo\u2026", value: null });
+});
+
+function suggestion(name) {
+  const f = (value, now) => ({ value, current: now, now, changed_since: false, created_at: "t1" });
+  return { path: `/s/full/${name}`, name, folder: "", missing: false,
+           fields: { caption: f(`About ${name}`, ""), keywords: f(["winter"], []) } };
+}
+
+function startInbox(items) {
+  const page = fakePage();
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url, body: opts.body ? JSON.parse(opts.body) : null });
+    const reply = url.startsWith("/api/inbox?") ? { items: JSON.parse(JSON.stringify(items)) } : {};
+    return { ok: true, status: 200, json: async () => reply };
+  };
+  const pushes = [];
+  const edits = { push: (edit) => new Promise((resolve) => pushes.push({ edit, resolve })) };
+  const toasts = [];
+  const legacy = { currentFolder: () => "/s/full", showToast: (t, kind) => toasts.push([t, kind]), refreshRuns() {} };
+  const store = { get: () => ({ scope: "folder", library: "", showOriginals: false, thisLevelOnly: false, drawerTab: "inbox" }),
+                  subscribe() {} };
+  initInbox({ store, legacy, edits, doc: page.doc, win: page.win });
+  const cards = () => page.els["ps-inbox-list"].children;
+  const state = (detail) => page.doc.dispatchEvent({ type: "ps:edit-state", detail });
+  return { page, calls, pushes, toasts, cards, state };
+}
+
+test("Approve all: the inbox shows how the save is going, and the cards wait, until it's done", async () => {
+  const { page, pushes, toasts, cards, state } = startInbox([suggestion("A.JPG"), suggestion("B.JPG")]);
+  await settle();
+  const all = page.els["ps-inbox-approve-all"];
+  const status = page.els["ps-inbox-status"];
+  const text = page.els["ps-inbox-status-text"];
+  const bar = page.els["ps-inbox-bar"];
+  assert.equal(all.textContent, "Approve all (2)");
+  assert.equal(status.hidden, true);
+  all.click();
+  await settle();
+  assert.equal(pushes.length, 1);
+  const edit = pushes[0].edit;
+  assert.equal(status.hidden, false);
+  assert.equal(text.textContent, "Saving 2 photos: recording them for undo\u2026");
+  assert.equal(all.disabled, true);
+  assert.equal(all.textContent, "Saving\u2026");
+  assert.equal(cards().length, 2);
+  for (const li of cards()) {
+    assert.match(li.className, /ps-inbox-saving/);
+    assert.match(li.innerHTML, /data-action="approve" disabled>Saving\u2026</);
+  }
+  state({ state: "progress", edit, progress: { i: 3, n: 4, file: "A.JPG" } });
+  assert.equal(text.textContent, "Saving 2 photos and their copies: writing 3 of 4");
+  assert.equal(bar.value, 2 / 4);
+  // another edit on the page (the viewer's stars) doesn't move it
+  state({ state: "progress", edit: { kind: "rating", paths: ["/s/full/C.JPG"] }, progress: { i: 1, n: 1, file: "C.JPG" } });
+  assert.equal(text.textContent, "Saving 2 photos and their copies: writing 3 of 4");
+  // a reload meanwhile (another edit landed) keeps the cards waiting and Approve all off
+  page.doc.dispatchEvent({ type: "ps:inbox" });
+  await settle();
+  assert.equal(all.disabled, true);
+  assert.ok(cards().every((li) => /ps-inbox-saving/.test(li.className)));
+  pushes[0].resolve({ ok: true, runId: "r1", dir: "/s" });
+  await settle(12);
+  assert.equal(status.hidden, true);
+  assert.notEqual(all.textContent, "Saving\u2026");
+  assert.ok(cards().every((li) => !/ps-inbox-saving/.test(li.className)));
+  assert.deepEqual(toasts.map(([t]) => t), ["Approved 2 photos"]);
+});
+
+test("a save waiting behind a run in the folder says so; a failed save clears the status", async () => {
+  const { page, pushes, state } = startInbox([suggestion("A.JPG")]);
+  await settle();
+  page.els["ps-inbox-approve-all"].click();
+  await settle();
+  const edit = pushes[0].edit;
+  state({ state: "waiting", edit });
+  assert.equal(page.els["ps-inbox-status-text"].textContent,
+               "Saving 1 photo: waiting for the run in this folder to finish\u2026");
+  pushes[0].resolve({ error: "The folder is still busy; the edit wasn't saved" });
+  await settle(12);
+  assert.equal(page.els["ps-inbox-status"].hidden, true);
+  assert.equal(page.els["ps-inbox-approve-all"].disabled, false);
+});

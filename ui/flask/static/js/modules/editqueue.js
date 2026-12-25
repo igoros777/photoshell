@@ -7,11 +7,14 @@
 //
 // An edit: {kind: "fields"|"rating"|"pick"|"undo"|"values", paths, fields,
 // values ([{path, fields}]: each photo its own), withCopies, pick, root,
-// library, runId, dir}. ``send`` resolves {ok, runId, dir, warning,
-// changedSince}, {busy: true} or {error}. ``changedSince`` ([{file, fields}])
-// names the fields of a values edit the server left out because the photo
-// changed since the page looked (their ``expect``); runId is null when that
-// left nothing to write.
+// library, runId, dir}. ``send(edit, report)`` resolves {ok, runId, dir,
+// warning, changedSince}, {busy: true} or {error}. ``changedSince`` ([{file,
+// fields}]) names the fields of a values edit the server left out because the
+// photo changed since the page looked (their ``expect``); runId is null when
+// that left nothing to write. While the edit's run works, ``report(progress)``
+// passes on the job's progress ({i, n, file}, or null before the script's
+// first photo) as onState({state: "progress", edit, progress}); onState also
+// says "saving", "waiting" (the folder is busy) and "idle".
 //
 // createEditQueue() and editsForKey() are pure and unit-tested;
 // createSender() talks to the server.
@@ -37,7 +40,7 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
       onState({ state: "saving", edit });
       let reply;
       try {
-        reply = await send(edit);
+        reply = await send(edit, (progress) => onState({ state: "progress", edit, progress }));
       } catch (e) {
         return { error: (e && e.message) || "Couldn't save" };
       }
@@ -93,6 +96,12 @@ export function createEditQueue({ send, wait = (ms) => new Promise((r) => setTim
   return { push, pending: () => queue.length, remap };
 }
 
+// The queue's onState for the page: each state ({state, edit, progress})
+// becomes a "ps:edit-state" event on ``doc`` with the whole state as its detail.
+export function editStateEvents(doc) {
+  return (state) => doc.dispatchEvent(new CustomEvent("ps:edit-state", { detail: state }));
+}
+
 // What a Lightroom key does to a photo with this rating and pick (pick is
 // null when the photo has no library catalog): 0-5 stars, X rejects, P picks,
 // U unflags. Pick and reject exclude each other.
@@ -123,12 +132,13 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
 
-  async function finished(jobId) {
+  async function finished(jobId, report) {
     for (;;) {
       const res = await fetchFn("/api/status/" + encodeURIComponent(jobId));
       const data = await readJson(res);
       if (!res.ok) return { status: "failed" };
       if (data.status !== "running") return data;
+      report(data.progress || null);
       await sleep(pollMs);
     }
   }
@@ -139,7 +149,7 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
     return { error: data.error || `Couldn't ${what}` };
   }
 
-  return async function send(edit) {
+  return async function send(edit, report = () => {}) {
     if (edit.kind === "pick") {
       const res = await post("/api/picks", { library: edit.library, files: edit.paths, pick: edit.pick });
       const data = await readJson(res);
@@ -152,7 +162,7 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
       if (edit.library) body.library = edit.library;
       const { status, data } = await postRun(body);
       if (status >= 400) return refused(status, data, "move the rejects");
-      const job = await finished(data.job_id);
+      const job = await finished(data.job_id, report);
       if (job.status !== "done") return { error: "The move failed (see the Log)" };
       const done = { ok: true, runId: data.run_id, dir: data.photo_dir || edit.root };
       return job.warnings ? { ...done, warning: "Some shots weren't moved (see the Log)" } : done;
@@ -162,7 +172,7 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
                              { dir: edit.dir, library: edit.library || undefined });
       const data = await readJson(res);
       if (!res.ok) return refused(res.status, data, "undo");
-      const job = await finished(data.job_id);
+      const job = await finished(data.job_id, report);
       return job.status === "done" ? { ok: true, runId: data.run_id, dir: edit.dir } : { error: "The undo failed (see the Log)" };
     }
     const body = buildEditRequest({ root: edit.root, library: edit.library, paths: edit.paths, fields: edit.fields,
@@ -172,7 +182,7 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
     if (status >= 400) return refused(status, data, "save");
     const changedSince = data.changed_since || [];
     if (!data.job_id) return { ok: true, runId: null, dir: data.photo_dir || body.photo_dir, changedSince };
-    const job = await finished(data.job_id);
+    const job = await finished(data.job_id, report);
     if (job.status !== "done") return { error: "The edit failed (see the Log)" };
     const log = Array.isArray(job.log) ? job.log.join("\n") : String(job.log || "");
     // the run's folder: the server roots an edit with copies at the shoot

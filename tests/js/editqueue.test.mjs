@@ -338,3 +338,53 @@ test("a waiting move follows renames", async () => {
   await move;
   assert.deepEqual(sent[1].shots, [["/p/b.jpg", "/p/a.nef"]]);
 });
+
+// ---- 2.4.2: the page shows how a long edit is going ----
+
+test("createSender: while an edit's run works, each poll reports the job's progress", async () => {
+  let polls = 0;
+  const { fetchFn } = fakeServer((url) => {
+    if (!url.startsWith("/api/status/")) return [404, {}];
+    polls += 1;
+    if (polls === 1) return [200, { status: "running", progress: null, log: "" }];
+    if (polls === 2) return [200, { status: "running", progress: { i: 3, n: 80, file: "a.jpg" }, log: "" }];
+    return [200, { status: "done", progress: { i: 80, n: 80, file: "z.jpg" }, log: "" }];
+  });
+  const send = createSender({ postRun: postOk, fetchFn, sleep: async () => {} });
+  const seen = [];
+  const reply = await send({ kind: "values", root: "/p/s", library: "", paths: ["/p/s/a.jpg"],
+                             values: [{ path: "/p/s/a.jpg", fields: { caption: "c" } }] }, (p) => seen.push(p));
+  assert.equal(reply.ok, true);
+  assert.deepEqual(seen, [null, { i: 3, n: 80, file: "a.jpg" }]);
+});
+
+test("createEditQueue: the progress a send reports goes out as a progress state, with its edit", async () => {
+  const states = [];
+  const send = async (edit, report) => {
+    report({ i: 1, n: 2, file: "a.jpg" });
+    report({ i: 2, n: 2, file: "b.jpg" });
+    return { ok: true };
+  };
+  const q = createEditQueue({ send, wait: instant, onState: (s) => states.push(s) });
+  const edit = { kind: "values", paths: ["/a.jpg", "/b.jpg"] };
+  await q.push(edit);
+  assert.deepEqual(states.map((s) => [s.state, s.progress === undefined ? null : s.progress]),
+                   [["saving", null], ["progress", { i: 1, n: 2, file: "a.jpg" }], ["progress", { i: 2, n: 2, file: "b.jpg" }],
+                    ["idle", null]]);
+  assert.equal(states[1].edit, edit);
+});
+
+import { editStateEvents } from "../../ui/flask/static/js/modules/editqueue.js";
+
+test("editStateEvents: the queue's states reach the page as ps:edit-state, progress and all", () => {
+  const sent = [];
+  const doc = { dispatchEvent: (ev) => { sent.push(ev); return true; } };
+  const edit = { kind: "values", paths: ["/a.jpg"] };
+  const onState = editStateEvents(doc);
+  onState({ state: "progress", edit, progress: { i: 2, n: 5, file: "a.jpg" } });
+  onState({ state: "idle" });
+  assert.deepEqual(sent.map((ev) => ev.type), ["ps:edit-state", "ps:edit-state"]);
+  assert.deepEqual(sent[0].detail, { state: "progress", edit, progress: { i: 2, n: 5, file: "a.jpg" } });
+  assert.equal(sent[0].detail.edit, edit);
+  assert.deepEqual(sent[1].detail, { state: "idle" });
+});

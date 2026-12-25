@@ -1566,6 +1566,11 @@
                 <!-- The AI inbox: Annotate's suggestions waiting to be approved, edited or dismissed -->
                 <div class="ps-inbox-toolbar">
                     <span class="ps-inbox-summary" id="ps-inbox-summary" aria-live="polite"></span>
+                    <!-- how an approval's save is going (it can take a while: every photo and its copies are written) -->
+                    <span class="ps-inbox-status" id="ps-inbox-status" role="status" hidden>
+                        <span id="ps-inbox-status-text"></span>
+                        <progress id="ps-inbox-bar" max="1" aria-label="Saving the approved suggestions"></progress>
+                    </span>
                     <label class="ps-inbox-filter-label" for="ps-inbox-filter">Show</label>
                     <select class="form-select form-select-sm ps-inbox-filter" id="ps-inbox-filter">
                         <option value="">All fields</option>

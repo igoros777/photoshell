@@ -4,11 +4,13 @@
 // the page's edit queue (Edit metadata with each photo's own values, copies
 // following their full export), so it waits behind a run, folds into Runs
 // and can be undone; "Approve all" is one run. A field whose value changed
-// since the suggestion is marked and left out of "Approve all".
+// since the suggestion is marked and left out of "Approve all". While an
+// approval saves, the toolbar says how far its run has got (savingStatus) and
+// its cards wait, their controls off.
 //
 // mergeKeywords(), defaultApproval(), approvable(), approvalEdit(),
-// listToChips() and chipsToList() are pure and unit-tested; initInbox() wires
-// the page.
+// listToChips(), chipsToList() and savingStatus() are pure and unit-tested;
+// initInbox() wires the page.
 
 import { escapeHtml, formatCount } from "./util.js";
 
@@ -123,6 +125,22 @@ export function chipsToList(chips) {
 
 const plural = (n, word = "photo") => `${formatCount(n)} ${word}${n === 1 ? "" : "s"}`;
 
+// What the toolbar says while an approval of ``photos`` saves: {text, value}
+// (value: the bar's fraction, null when there's no count to show). progress is
+// the run's {i, n, file} (the script is on file i of n; with copies n counts
+// them too), null before its first photo, when the run records the photos for
+// undo. Past the last photo it works out what changed, for undo.
+export function savingStatus({ photos, progress = null, waiting = false }) {
+  const what = `Saving ${plural(photos)}`;
+  if (waiting) return { text: `${what}: waiting for the run in this folder to finish\u2026`, value: null };
+  const n = progress && progress.n > 0 ? progress.n : 0;
+  if (!n) return { text: `${what}: recording ${photos === 1 ? "it" : "them"} for undo\u2026`, value: null };
+  const i = Math.max(1, Math.min(progress.i, n));
+  if (i >= n) return { text: `${what}: finishing up\u2026`, value: null };
+  const copies = n <= photos ? "" : photos > 1 ? " and their copies" : n === 2 ? " and its copy" : " and its copies";
+  return { text: `${what}${copies}: writing ${formatCount(i)} of ${formatCount(n)}`, value: (i - 1) / n };
+}
+
 function shown(value) {
   if (Array.isArray(value)) return value.length ? value.join(", ") : "\u2014";
   return value ? String(value) : "\u2014";
@@ -136,8 +154,16 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
   const summary = $("ps-inbox-summary");
   const filter = $("ps-inbox-filter");
   const approveAll = $("ps-inbox-approve-all");
+  const status = $("ps-inbox-status");
+  const statusText = $("ps-inbox-status-text");
+  const bar = $("ps-inbox-bar");
 
   let items = [];
+  // approvals saving now, oldest first: {id, paths: Set, photos, progress, waiting}
+  const saving = [];
+  let saveId = 0;
+  let reporting = null;        // the approval the status is about (the last that reported)
+  const isSaving = (path) => saving.some((s) => s.paths.has(path));
   let request = 0;
   // each card's state (syncCard): the values it shows, as edited, and which fields are ticked
   const cards = new Map();
@@ -194,38 +220,55 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     list.textContent = "";
     const shownItems = items.filter((it) => visibleFields(it).length);
     const ready = shownItems.filter((it) => visibleFields(it).some((f) => approvable(it).includes(f)));
-    approveAll.disabled = !ready.length;
-    approveAll.textContent = ready.length ? `Approve all (${formatCount(ready.length)})` : "Approve all";
+    approveAll.disabled = saving.length > 0 || !ready.length;
+    approveAll.textContent = saving.length ? "Saving\u2026"
+      : ready.length ? `Approve all (${formatCount(ready.length)})` : "Approve all";
     summary.textContent = n ? `${plural(n)} with suggestions` : "";
     const frag = doc.createDocumentFragment();
     for (const item of shownItems) frag.appendChild(card(item));
     list.appendChild(frag);
   }
 
+  function renderSaving() {
+    const current = saving.includes(reporting) ? reporting : saving[0];
+    status.hidden = !current;
+    if (!current) {
+      statusText.textContent = "";
+      return;
+    }
+    const { text, value } = savingStatus(current);
+    statusText.textContent = text;
+    if (value === null) bar.removeAttribute("value");          // (a bar with no value just shows it's working)
+    else bar.value = value;
+  }
+
   function card(item) {
     const li = doc.createElement("li");
-    li.className = "ps-inbox-card" + (item.missing ? " ps-inbox-missing" : "");
+    const busy = isSaving(item.path);
+    li.className = "ps-inbox-card" + (item.missing ? " ps-inbox-missing" : "") + (busy ? " ps-inbox-saving" : "");
     li.dataset.path = item.path;
+    if (busy) li.setAttribute("aria-busy", "true");
+    const off = busy ? " disabled" : "";
     const draft = draftOf(item);
     const on = tickedOf(item);
     const rows = visibleFields(item).map((field) => {
       const f = item.fields[field];
       const id = `ps-inbox-${field}-${encodeURIComponent(item.path).replace(/%/g, "_")}`;
       const editor = field === "caption"
-        ? `<textarea class="form-control form-control-sm" id="${id}" data-field="caption" rows="2">${escapeHtml(draft.caption || "")}</textarea>`
+        ? `<textarea class="form-control form-control-sm" id="${id}" data-field="caption" rows="2"${off}>${escapeHtml(draft.caption || "")}</textarea>`
         : field === "headline"
-          ? `<input class="form-control form-control-sm" id="${id}" data-field="headline" value="${escapeHtml(draft.headline || "")}">`
+          ? `<input class="form-control form-control-sm" id="${id}" data-field="headline" value="${escapeHtml(draft.headline || "")}"${off}>`
           : `<div class="ps-keywords ps-inbox-keywords" role="group" aria-label="Suggested keywords">${
                 listToChips(draft.keywords).map(({ word }) => `<span class="ps-keyword">${escapeHtml(word)}<button type="button"
-                  class="ps-keyword-remove" data-remove-keyword="${escapeHtml(word)}" aria-label="Remove keyword ${escapeHtml(word)}">\u00d7</button></span>`).join("")}
+                  class="ps-keyword-remove" data-remove-keyword="${escapeHtml(word)}" aria-label="Remove keyword ${escapeHtml(word)}"${off}>\u00d7</button></span>`).join("")}
               <input type="text" class="ps-keyword-input" id="${id}" data-keyword-input placeholder="Add keyword" autocomplete="off"
-                     aria-describedby="${id}-help"></div>
+                     aria-describedby="${id}-help"${off}></div>
               <span class="ps-inbox-help" id="${id}-help">The photo's keywords and the new ones; Enter or comma adds</span>`;
       const changed = f.changed_since
         ? `<span class="ps-inbox-changed" title="The photo's ${LABELS[field].toLowerCase()} changed after this was suggested">changed since</span>` : "";
       return `<div class="ps-inbox-field">
           <label class="ps-inbox-tick"><input type="checkbox" data-tick="${field}" ${on.has(field) ? "checked" : ""}
-                 ${item.missing ? "disabled" : ""}> ${LABELS[field]}</label> ${changed}
+                 ${item.missing || busy ? "disabled" : ""}> ${LABELS[field]}</label> ${changed}
           <div class="ps-inbox-now">Now: ${escapeHtml(shown(f.now != null ? f.now : f.current))}</div>
           <label class="visually-hidden" for="${id}">Suggested ${LABELS[field].toLowerCase()}</label>${editor}
         </div>`;
@@ -238,8 +281,9 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
           ${item.missing ? '<span class="ps-inbox-missing-label">missing</span>' : ""}</div>
         ${rows}
         <div class="ps-inbox-actions">
-          <button type="button" class="btn btn-sm btn-photoshell" data-action="approve" ${item.missing ? "disabled" : ""}>Approve</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="discard">Discard</button>
+          <button type="button" class="btn btn-sm btn-photoshell" data-action="approve"${item.missing || busy ? " disabled" : ""}>${
+            busy ? "Saving\u2026" : "Approve"}</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="discard"${off}>Discard</button>
         </div>
       </div>`;
     return li;
@@ -313,7 +357,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     if (!button) return;
     const li = button.closest(".ps-inbox-card");
     const item = items.find((it) => it.path === li.dataset.path);
-    if (!item) return;
+    if (!item || isSaving(item.path)) return;
     commitTyped(item);
     if (button.dataset.action === "discard") discard([{ path: item.path, fields: visibleFields(item) }]);
     else {
@@ -347,7 +391,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     } catch (e) {
       legacy.showToast(e.message || "Couldn't discard", "danger");
     }
-    load();
+    return load();
   }
 
   async function approve(picked) {
@@ -363,16 +407,33 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     }).filter((a) => Object.keys(a.fields).length);
     if (!approvals.length) return;
     const n = approvals.length;
-    legacy.showToast(`Saving ${plural(n)}\u2026`, "info");
-    approveAll.disabled = true;
-    const edit = { ...approvalEdit(approvals, { root, library: library || "" }), includeOriginals: showOriginals };
-    const result = await edits.push(edit);
     const paths = approvals.map((a) => a.path);
+    // the status and the waiting cards stay until the approved fields have left the inbox
+    const mine = { id: ++saveId, paths: new Set(paths), photos: n, progress: null, waiting: false };
+    saving.push(mine);
+    reporting = mine;
+    render();
+    renderSaving();
+    try {
+      await save(mine, approvals, { root, library, showOriginals });
+    } finally {
+      saving.splice(saving.indexOf(mine), 1);
+      render();
+      renderSaving();
+    }
+  }
+
+  async function save(mine, approvals, { root, library, showOriginals }) {
+    const n = approvals.length;
+    const paths = approvals.map((a) => a.path);
+    const edit = { ...approvalEdit(approvals, { root, library: library || "" }), includeOriginals: showOriginals,
+                   inboxSave: mine.id };
+    const result = await edits.push(edit);
     const edited = () => doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths, change: null, copies: true } }));
     if (!result.ok) {
       legacy.showToast(result.error || "Couldn't save", "danger");
       edited();
-      load();
+      await load();
       return;
     }
     // fields that changed since the page looked weren't written: they stay in the inbox
@@ -386,7 +447,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
       return { path: a.path, fields, written: Object.fromEntries(fields.map((f) => [f, a.fields[f]])) };
     }).filter((a) => a.fields.length);
     if (landed.length) await discard(landed);
-    else load();
+    else await load();
     edited();
     const kept = nSkipped ? `${formatCount(nSkipped)} field${nSkipped === 1 ? "" : "s"} changed since this page looked: kept in the inbox` : "";
     if (!result.runId) {
@@ -407,6 +468,16 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
 
   // ---- What the tab covers follows the grid's folder ----
 
+  // how an approval's run is going (the page's edit queue; other edits are someone else's)
+  doc.addEventListener("ps:edit-state", (e) => {
+    const { state, edit, progress } = e.detail || {};
+    const mine = edit && saving.find((s) => s.id === edit.inboxSave);
+    if (!mine) return;
+    mine.waiting = state === "waiting";
+    if (state === "progress") mine.progress = progress;
+    reporting = mine;
+    renderSaving();
+  });
   doc.addEventListener("ps:folder", () => { cards.clear(); load(); });
   doc.addEventListener("ps:job-finished", load);          // a suggest run filled it
   doc.addEventListener("ps:inbox", load);                 // the viewer used or dismissed one
@@ -417,6 +488,7 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     editedTimer = setTimeout(load, 800);
   });
   store.subscribe(["drawerTab"], () => { if (store.get().drawerTab === "inbox") load(); });
+  renderSaving();
   load();
 
   return { load, items: () => items };
