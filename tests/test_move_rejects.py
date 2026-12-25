@@ -212,10 +212,23 @@ def test_the_catalog_follows_a_move_and_its_undo(client, shoot):
     assert _wait(r.get_json()["job_id"])["status"] == "done"
     _catalog_idle()
     moved = _catalog_paths(lib)
-    assert not any(p in moved for p in one) and sum("/_rejects/" in p for p in moved) == 2
+    assert not any(p in moved for p in one) and not any("/_rejects/" in p for p in moved)   # 2.4.1: not indexed
     import runs
     (run,) = runs.list_runs(str(shoot))
     u = _post(client, "/api/runs/%s/undo" % run["id"], {"dir": str(shoot), "library": str(lib)})
     assert _wait(u.get_json()["job_id"])["status"] == "done"
     _catalog_idle()
     assert _catalog_paths(lib) == before                 # no stale _rejects rows left behind
+
+
+def test_the_catalog_leaves_rejects_out(tmp_path):
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "shoot" / "a.jpg")
+    make_jpeg(lib / "shoot" / "_rejects" / "b.jpg")
+    make_jpeg(lib / "other" / "_Rejects" / "c.jpg")
+    db = lib / ".photoshell" / "catalog.db"
+    names = lambda: sorted(os.path.basename(p) for p in _catalog_paths(lib))
+    assert run_script("catalog_build.sh", ["-d", db, lib], cwd=lib).returncode == 0
+    assert names() == ["a.jpg", "c.jpg"]                  # the exact name (a case-sensitive volume)
+    proc = run_script("catalog_build.sh", ["-d", db, lib], cwd=lib, env={"PHOTOSHELL_SKIP_REJECTS": "ci"})
+    assert proc.returncode == 0 and names() == ["a.jpg"]  # any spelling where the volume folds case

@@ -248,8 +248,12 @@ discover_files_to_list() {
     find_cmd+=(-maxdepth "${MAX_DEPTH}")
   fi
 
-  # .photoshell holds run records and kept Sync exports: never catalogued
-  find_cmd+=(-name .photoshell -prune -o -type f)
+  # .photoshell holds run records and kept Sync exports, _rejects the Cull's rejected
+  # shots (hidden in the web UI): never catalogued. PHOTOSHELL_SKIP_REJECTS=ci (a volume
+  # that folds case): any spelling of _rejects.
+  local rejects_match=-name
+  [[ "${PHOTOSHELL_SKIP_REJECTS:-}" == "ci" ]] && rejects_match=-iname
+  find_cmd+=(-name .photoshell -prune -o -type d "${rejects_match}" _rejects -prune -o -type f)
 
   # File type extensions — build -iname clauses
   local -a ext_args=()

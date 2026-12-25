@@ -3114,7 +3114,7 @@ def api_catalog_build():
         return _busy_response(busy)
 
     def _run_catalog():
-        rc = _run_step(job_id, 0, cmd, target)
+        rc = _run_step(job_id, 0, cmd, target, _rejects_env(target))
         with job_manager.edit(job_id) as job:
             if job and job["status"] == "running":
                 if rc in (0, PARTIAL_FAILURE_EXIT):
@@ -4763,8 +4763,14 @@ def _inside_folder(path, folder):
     return real == root or real.startswith(root + os.sep)
 
 
+def _rejects_env(folder):
+    """The catalog script leaves _rejects out; on a case-insensitive volume, any spelling."""
+    from functions.constants import case_insensitive
+    return {"PHOTOSHELL_SKIP_REJECTS": "ci" if case_insensitive(folder) else "1"}
+
+
 def _run_catalog_update(job_id, cmd, cwd):
-    rc = _run_step(job_id, 0, cmd, cwd)
+    rc = _run_step(job_id, 0, cmd, cwd, _rejects_env(cwd))
     with job_manager.edit(job_id) as job:
         if job["status"] == "running":
             job["status"] = "done" if rc in (0, PARTIAL_FAILURE_EXIT) else "failed"
