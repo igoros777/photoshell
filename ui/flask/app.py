@@ -3591,6 +3591,10 @@ def api_ai_search():
     scope = body.get("scope")
     if not query:
         return jsonify({"error": "No search query"}), 400
+    # Settings › AI › "AI search uses": a cloud model there wins (only the query is sent)
+    cloud_model = user_settings.load().get("ai_search_model") or (model if _is_cloud_model(model) else "")
+    if cloud_model:
+        model = cloud_model
     if not model:
         return jsonify({"error": "No model specified"}), 400
 
@@ -3623,6 +3627,39 @@ def api_ai_search():
 
     full_prompt = "%s\n\nUser is searching for: %s" % (prompt_text, query)
 
+    if cloud_model:
+        raw_response, problem = _ai_search_cloud(cloud_model, full_prompt)
+        if problem:
+            return jsonify({"error": problem[0]}), problem[1]
+    else:
+        raw_response, problem = _ai_search_local(model, full_prompt)
+        if problem:
+            return jsonify({"error": problem[0]}), problem[1]
+    return _ai_search_finish(raw_response, query, model, scope, library, folder, in_terms, body)
+
+
+def _ai_search_cloud(model_id, full_prompt):
+    """AI search's keywords from a cloud model: (text, None) or (None, (error, status))."""
+    lib = ai_keys.cloud_lib()
+    try:
+        provider = lib.parse_id(model_id)[0]
+    except ValueError:
+        return None, ("Unknown cloud model: %s" % model_id, 400)
+    key = ai_keys.get(provider)
+    if not key:
+        label = (lib.MODELS.get(model_id) or {}).get("label", model_id)
+        return None, ("Add a %s key in Settings \u203a AI to search with %s" % (lib.PROVIDER_LABELS[provider], label),
+                      400)
+    try:
+        return lib.ask(model_id, key, [], full_prompt, max_tokens=600, purpose="text")["text"], None
+    except lib.CloudError as exc:
+        logger.warning("AI search keyword generation failed: %s", exc)
+        return None, ("The cloud model didn't answer: %s" % exc, 502)
+
+
+def _ai_search_local(model, full_prompt):
+    """AI search's keywords from the local Ollama model: (text, None) or (None, (error, status))."""
+    import urllib.request
     payload = json.dumps({
         "model": model,
         "prompt": full_prompt,
@@ -3638,11 +3675,14 @@ def api_ai_search():
         )
         resp = urllib.request.urlopen(req, timeout=60)
         resp_data = json.loads(resp.read().decode("utf-8"))
-        raw_response = resp_data.get("response", "")
+        return resp_data.get("response", ""), None
     except Exception as exc:
         logger.warning("AI search keyword generation failed: %s", exc)
-        return jsonify({"error": "Ollama request failed: %s" % str(exc)}), 502
+        return None, ("Ollama request failed: %s" % str(exc), 502)
 
+
+def _ai_search_finish(raw_response, query, model, scope, library, folder, in_terms, body):
+    """AI search's keywords parsed from the model's answer, and the catalog's photos ranked by them."""
     # Parse keywords from LLM response
     text = raw_response.strip()
     # Strip markdown fences
