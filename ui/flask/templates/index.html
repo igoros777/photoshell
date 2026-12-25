@@ -230,7 +230,7 @@
                             <span class="sidebar-step-actions">
                                 <i class="bi bi-info-circle step-tooltip" tabindex="0"
                                    data-bs-toggle="popover" data-bs-trigger="hover focus"
-                                   data-bs-content="Uses Ollama LLM (e.g. gemma3:27b) to analyze each photo and generate a natural-language description, which is written to EXIF/IPTC metadata fields."></i>
+                                   data-bs-content="Uses a local Ollama model (e.g. gemma3:27b) or a cloud model (Claude, GPT, Gemini; Settings › AI) to analyze each photo and generate a natural-language description, which is written to EXIF/IPTC metadata fields."></i>
                                 <i class="bi bi-book step-docs-link" data-doc="annotate_desc" title="Full documentation"></i>
                             </span>
                         </div>
@@ -243,7 +243,7 @@
                             <span class="sidebar-step-actions">
                                 <i class="bi bi-info-circle step-tooltip" tabindex="0"
                                    data-bs-toggle="popover" data-bs-trigger="hover focus"
-                                   data-bs-content="Uses Ollama LLM to analyze each photo and generate relevant keywords/tags, which are written to IPTC keyword metadata fields for cataloging and search."></i>
+                                   data-bs-content="Uses a local Ollama model or a cloud model (Settings › AI) to analyze each photo and generate relevant keywords/tags, which are written to IPTC keyword metadata fields for cataloging and search."></i>
                                 <i class="bi bi-book step-docs-link" data-doc="annotate_kw" title="Full documentation"></i>
                             </span>
                         </div>
@@ -256,7 +256,7 @@
                             <span class="sidebar-step-actions">
                                 <i class="bi bi-info-circle step-tooltip" tabindex="0"
                                    data-bs-toggle="popover" data-bs-trigger="hover focus"
-                                   data-bs-content="Uses Ollama LLM to generate a short, punchy headline for each photo and writes it to the IPTC Headline metadata field."></i>
+                                   data-bs-content="Uses a local Ollama model or a cloud model (Settings › AI) to generate a short, punchy headline for each photo and writes it to the IPTC Headline metadata field."></i>
                                 <i class="bi bi-book step-docs-link" data-doc="annotate_hl" title="Full documentation"></i>
                             </span>
                         </div>
@@ -616,15 +616,16 @@
             <!-- 4. Annotate - Description -->
             <div class="step-config" id="config-desc" style="display:none">
                 <p class="section-desc">
-                    Generates photo descriptions via Ollama LLM and writes them to EXIF/IPTC metadata.
+                    Generates photo descriptions with a local (Ollama) or cloud model and writes them to EXIF/IPTC metadata.
                 </p>
                 <div class="field-row">
                     <div>
-                        <label class="form-label">Ollama Model</label>
+                        <label class="form-label">Model</label>
                         <select class="form-select ollama-model-select" name="desc_model" id="desc-model-select">
                             <option value="gemma3:27b" selected>gemma3:27b</option>
                         </select>
                         <div class="field-help ollama-model-status" id="desc-model-status"></div>
+                        <div class="field-help ps-cloud-estimate" id="desc-cloud-estimate" hidden></div>
                     </div>
                     <div>
                         <label class="form-label">Prompt</label>
@@ -675,15 +676,16 @@
             <!-- 5. Annotate - Keywords -->
             <div class="step-config" id="config-kw" style="display:none">
                 <p class="section-desc">
-                    Generates photo keywords via Ollama LLM and writes them to IPTC keyword tags.
+                    Generates photo keywords with a local (Ollama) or cloud model and writes them to IPTC keyword tags.
                 </p>
                 <div class="field-row">
                     <div>
-                        <label class="form-label">Ollama Model</label>
+                        <label class="form-label">Model</label>
                         <select class="form-select ollama-model-select" name="kw_model" id="kw-model-select">
                             <option value="gemma3:27b" selected>gemma3:27b</option>
                         </select>
                         <div class="field-help ollama-model-status" id="kw-model-status"></div>
+                        <div class="field-help ps-cloud-estimate" id="kw-cloud-estimate" hidden></div>
                     </div>
                     <div>
                         <label class="form-label">Prompt</label>
@@ -729,16 +731,17 @@
             <!-- 5b. Annotate - Headline -->
             <div class="step-config" id="config-hl" style="display:none">
                 <p class="section-desc">
-                    Generates a short headline via Ollama LLM and writes it to the IPTC Headline field.
+                    Generates a short headline with a local (Ollama) or cloud model and writes it to the IPTC Headline field.
                     Skips files where the headline is already populated.
                 </p>
                 <div class="field-row">
                     <div>
-                        <label class="form-label">Ollama Model</label>
+                        <label class="form-label">Model</label>
                         <select class="form-select ollama-model-select" name="hl_model" id="hl-model-select">
                             <option value="gemma3:27b" selected>gemma3:27b</option>
                         </select>
                         <div class="field-help ollama-model-status" id="hl-model-status"></div>
+                        <div class="field-help ps-cloud-estimate" id="hl-cloud-estimate" hidden></div>
                     </div>
                     <div>
                         <label class="form-label">Prompt</label>

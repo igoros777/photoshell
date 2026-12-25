@@ -14,6 +14,7 @@ export function fakeElement(id) {
       return child;
     },
     querySelectorAll() { return []; },
+    removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
     attrs: {}, listeners: {}, clientWidth: 800, clientHeight: 600, naturalWidth: 0, naturalHeight: 0,
     classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
     setAttribute(k, v) { this.attrs[k] = String(v); },

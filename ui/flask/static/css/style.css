@@ -3683,3 +3683,5 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-ai-note { font-size: 11px; }
 .ps-ai-choices { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; margin-top: var(--ps-space-sm); }
 .ps-ai-choices .form-label { margin: 0; font-size: 12px; }
+.ps-cloud-estimate { color: var(--ps-text-muted); }
+.ps-cloud-estimate[hidden] { display: none; }

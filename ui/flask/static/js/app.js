@@ -2925,7 +2925,11 @@ document.addEventListener("DOMContentLoaded", function() {
 
                 selects.forEach(function(sel) {
                     var currentVal = sel.value;
-                    sel.innerHTML = "";
+                    // the local models are refilled; the cloud groups (cloudai.js) stay, after them
+                    Array.prototype.slice.call(sel.children).forEach(function(child) {
+                        if (!(child.dataset && child.dataset.cloud)) sel.removeChild(child);
+                    });
+                    var firstCloud = sel.querySelector("optgroup[data-cloud]");
 
                     // Vision models group
                     var visionModels = models.filter(function(m) { return m.vision; });
@@ -2940,7 +2944,7 @@ document.addEventListener("DOMContentLoaded", function() {
                             opt.textContent = m.name + " (" + m.size_gb + " GB)";
                             vGroup.appendChild(opt);
                         });
-                        sel.appendChild(vGroup);
+                        sel.insertBefore(vGroup, firstCloud);
                     }
 
                     if (otherModels.length > 0) {
@@ -2952,7 +2956,7 @@ document.addEventListener("DOMContentLoaded", function() {
                             opt.textContent = m.name + " (" + m.size_gb + " GB)";
                             oGroup.appendChild(opt);
                         });
-                        sel.appendChild(oGroup);
+                        sel.insertBefore(oGroup, firstCloud);
                     }
 
                     // Restore previous value if it exists, otherwise use server default
@@ -2977,6 +2981,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 statuses.forEach(function(s) {
                     s.innerHTML = '<span style="color:var(--ps-success)"><i class="bi bi-check-circle"></i> ' + summary + '</span>';
                 });
+                psEmit("ps:models-filled", {});
             })
             .catch(function(err) {
                 statuses.forEach(function(s) {
