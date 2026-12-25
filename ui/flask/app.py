@@ -1811,6 +1811,71 @@ def api_ai_models():
                     "providers": {p: lib.PROVIDER_LABELS[p] for p in ai_keys.PROVIDERS}})
 
 
+@app.route("/api/ai/rank", methods=["POST"])
+def api_ai_rank():
+    """Rank with AI: {paths: [2–10 photos]} or {shots: a Cull scene's [{show, sharpness, rating}]}
+    (its 10 sharpest not rejected), optional model. A job (no folder lock: nothing is written to the
+    photos); its result is kept beside them (GET /api/ai/rankings)."""
+    import ranking
+    body = request.get_json(silent=True) or {}
+    left_out, sharp = [], {}
+    if isinstance(body.get("shots"), list):
+        shots = []
+        for shot in body["shots"]:
+            if isinstance(shot, dict) and isinstance(shot.get("show"), str):
+                value = shot.get("sharpness")
+                shots.append({"show": _normalize_browser_path(shot["show"]), "rating": shot.get("rating"),
+                              "sharpness": value if isinstance(value, (int, float)) and not isinstance(value, bool)
+                              else None})
+        paths, left_out = ranking.pick_for_cull(shots)
+        sharp = {s["show"]: s["sharpness"] for s in shots if s["sharpness"] is not None}
+    else:
+        paths = [_normalize_browser_path(p) for p in body.get("paths") or [] if isinstance(p, str)]
+        if len(paths) > ranking.MAX_PHOTOS:
+            return jsonify({"error": "Pick %d or fewer" % ranking.MAX_PHOTOS}), 400
+        sharp = ranking.cull_sharpness(paths)
+    if len(paths) < 2:
+        return jsonify({"error": "Pick 2 to %d photos to rank" % ranking.MAX_PHOTOS}), 400
+    missing = [p for p in paths if not os.path.isfile(p)]
+    if missing:
+        return jsonify({"error": "Not found: %s" % ", ".join(os.path.basename(p) for p in missing[:3])}), 400
+    lib = ai_keys.cloud_lib()
+    keys = {p: bool(ai_keys.get(p)) for p in ai_keys.PROVIDERS}
+    model = body.get("model") or user_settings.load().get("ai_rank_model") or _rank_default(keys)
+    if not model:
+        return jsonify({"error": "Add a key in Settings \u203a AI to rank with a cloud model"}), 400
+    try:
+        provider = lib.parse_id(model)[0]
+    except ValueError:
+        return jsonify({"error": "Unknown cloud model: %s" % model}), 400
+    key = ai_keys.get(provider)
+    if not key:
+        label = (lib.MODELS.get(model) or {}).get("label", model)
+        return jsonify({"error": "Add a %s key in Settings \u203a AI to rank with %s"
+                        % (lib.PROVIDER_LABELS[provider], label)}), 400
+    job_id = job_manager.create("rank", ["Rank with AI"])
+
+    def run():
+        try:
+            result = ranking.rank_set(paths, model, key, sharp, left_out)
+            ranking.keep(result)
+            job_manager.update(job_id, result=result)
+            job_manager.finish(job_id, "done")
+        except ranking.RankError as exc:
+            job_manager.append(job_id, "Couldn't rank the photos: %s\n" % exc)
+            job_manager.finish(job_id, "failed")
+    job_manager.start_thread(job_id, run)
+    return jsonify({"job_id": job_id, "paths": paths, "left_out": left_out, "model": model})
+
+
+@app.route("/api/ai/rankings")
+def api_ai_rankings():
+    """The latest ranking of exactly these photos (?paths=…&paths=…), or {"result": null}."""
+    import ranking
+    paths = [_normalize_browser_path(p) for p in request.args.getlist("paths")]
+    return jsonify({"result": ranking.lookup(paths)})
+
+
 @app.route("/api/user_settings", methods=["GET", "POST"])
 def api_user_settings():
     """The user's settings (RAW edits, places, cameras); POST changes some of them."""
