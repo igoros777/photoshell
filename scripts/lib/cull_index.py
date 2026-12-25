@@ -97,6 +97,33 @@ def _open(source, reduce, mode):
     return img
 
 
+MIN_RAW_EDGE = 1000
+
+
+def _largest_image(path):
+    """A RAW without an embedded JPEG, read by Pillow: its largest image (the first is often a
+    thumbnail). ValueError when that is a thumbnail too (shorter than MIN_RAW_EDGE)."""
+    try:
+        img = Image.open(path)
+    except Exception as exc:              # noqa: BLE001 - Pillow raises many kinds
+        raise ValueError("can't read the image (%s)" % exc.__class__.__name__) from exc
+    best, best_area = None, -1
+    for i in range(getattr(img, "n_frames", 1)):
+        try:
+            img.seek(i)
+            area = img.size[0] * img.size[1]
+            if area > best_area:
+                frame = img.copy()           # decodes this page
+                best, best_area = frame, area
+        except Exception:                 # noqa: BLE001 - a page Pillow can't decode: the next
+            continue
+    if best is None:
+        raise ValueError("can't read the image")
+    if max(best.size) < MIN_RAW_EDGE:
+        raise ValueError("no usable preview (only a %dx%d thumbnail)" % best.size)
+    return best
+
+
 def open_upright(path, orientation=None, reduce=False, mode="RGB"):
     """The photo, turned upright; ``reduce``: decoded at the smallest JPEG scale still
     at least MAX_EDGE pixels on its long side.
@@ -119,6 +146,8 @@ def open_upright(path, orientation=None, reduce=False, mode="RGB"):
                     img = orient(img, orientation)
                     oriented = True
                 break
+    if img is None and os.path.splitext(path)[1].lower() in RAW_EXTENSIONS:
+        img = _largest_image(path)
     if img is None:
         try:
             img = _open(path, reduce, mode)
@@ -246,11 +275,13 @@ def load(folder):
     return entries if isinstance(entries, dict) else {}
 
 
-def save(folder, entries):
-    """Write the index whole: a temporary file in .photoshell/, then a rename."""
+def save(folder, entries, prune=False):
+    """Write the index whole: a temporary file in .photoshell/, then a rename.
+    ``prune``: drop the entries of files that are gone (a stat each: the last save only)."""
     side = os.path.join(folder, ".photoshell")
     os.makedirs(side, exist_ok=True)
-    kept = {rel: e for rel, e in entries.items() if os.path.isfile(os.path.join(folder, rel))}
+    kept = ({rel: e for rel, e in entries.items() if os.path.isfile(os.path.join(folder, rel))}
+            if prune else entries)
     fd, tmp = tempfile.mkstemp(dir=side, prefix=".cull-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -364,6 +395,7 @@ def run(folder, files, workers):
 
     previous = signal.signal(signal.SIGTERM, stop)
     pool = ThreadPoolExecutor(max_workers=max(1, workers))
+    futures = []
     try:
         futures = [pool.submit(work, item) for item in todo]
         for future in as_completed(futures):
@@ -377,6 +409,8 @@ def run(folder, files, workers):
                 print("[FAIL] %s: %s" % (rel[path], entry["error"]), flush=True)
             if done % SAVE_EVERY == 0:
                 save(folder, entries)
+        pool.shutdown(wait=True)
+        save(folder, entries, prune=True)     # (a stop here too: save removes its temporary file)
     except Stopped:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         for future in futures:
@@ -387,8 +421,6 @@ def run(folder, files, workers):
         os._exit(143)                        # running decodes are dropped, their files scored next time
     finally:
         signal.signal(signal.SIGTERM, previous)
-    pool.shutdown(wait=True)
-    save(folder, entries)
     print("Cull index: %d scored, %d failed, %d up to date" % (done - failed, failed, len(stats) - n), flush=True)
     return PARTIAL_FAILURE if failed else 0
 

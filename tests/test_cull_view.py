@@ -63,3 +63,34 @@ def test_crop_refuses_outside_paths(client, tmp_path):
     _crop(client, tmp_path / "notes.txt", status=400)
     photo = _gradient(tmp_path / "a.jpg", size=(100, 100))
     _crop(client, photo, x="left", status=400)
+
+
+def test_at_most_two_crops_are_cut_at_once(client, tmp_path, monkeypatch):
+    """2.4.1: each crop decodes the whole frame (~300 MB for 45 MP); holding an arrow with Z on
+    mustn't start one per key press."""
+    import threading
+    import time
+    import app as app_module
+    import cull
+    photo = _gradient(tmp_path / "a.jpg", size=(400, 300))
+    state = {"now": 0, "most": 0}
+    lock = threading.Lock()
+
+    def slow(path, fx, fy, size=800):
+        with lock:
+            state["now"] += 1
+            state["most"] = max(state["most"], state["now"])
+        time.sleep(0.3)
+        with lock:
+            state["now"] -= 1
+        return b"\xff\xd8" + b"x" * 10
+    monkeypatch.setattr(cull, "crop", slow)
+    codes = []
+
+    def get(i):
+        r = app_module.app.test_client().get("/api/cull/crop", query_string={"path": str(photo), "x": i / 10, "y": 0.5})
+        codes.append(r.status_code)
+    threads = [threading.Thread(target=get, args=(i,)) for i in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert codes == [200] * 6 and state["most"] <= 2, (codes, state)

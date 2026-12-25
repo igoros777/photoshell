@@ -27,6 +27,14 @@ def test_pairs_and_singles():
         ["/s/x/DSC_4.JPG"], ["/s/y/DSC_4.NEF"],
         ["/s/photos/jpg/DSC_5.jpg", "/s/photos/dng/DSC_5.dng"],
     ]
+    # 2.4.1: every file of a shot's name goes with it (a DNG beside NEF+JPG, a TIFF beside a NEF)
+    three = cull.pair_shots(["/t/photos/raw/DSC_7.NEF", "/t/photos/dng/DSC_7.dng", "/t/photos/jpg/DSC_7.JPG",
+                             "/t/a/DSC_8.NEF", "/t/a/DSC_8.tif", "/t/a/DSC_8-Edit.tif"])
+    assert [s["files"] for s in three] == [
+        ["/t/photos/jpg/DSC_7.JPG", "/t/photos/raw/DSC_7.NEF", "/t/photos/dng/DSC_7.dng"],
+        ["/t/a/DSC_8.tif", "/t/a/DSC_8.NEF"],
+        ["/t/a/DSC_8-Edit.tif"],
+    ]
     assert all(s["show"] == s["files"][0] for s in shots)
     assert cull.hamming("ffff000000000000", "fff0000000000001") == 5
 
@@ -51,7 +59,7 @@ def shoot(tmp_path):
     _photo(photos / "jpg" / "DSC_2.JPG", dict(z9, DateTimeOriginal="2026:10:10 16:30:47", SubSecTimeOriginal="70",
                                               Rating=2), look="rectangle 300,100 400,250")
     _photo(photos / "jpg" / "DSC_3.JPG")
-    make_nef(photos / "raw" / "DSC_4.NEF", dict(z9, DateTimeOriginal="2026:10:10 16:31:10"), size="120x80")
+    make_nef(photos / "raw" / "DSC_4.NEF", dict(z9, DateTimeOriginal="2026:10:10 16:31:10"), size="1200x800")
     return photos
 
 

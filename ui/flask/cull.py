@@ -43,33 +43,29 @@ def _kind(path):
     return None
 
 
-def _pairs(a, b):
-    """Whether two files of one key make a shot: a JPG/HEIC and a RAW, each in a folder that fits."""
-    if {_kind(a), _kind(b)} != {"shown", "raw"}:
-        return False
-    if os.path.dirname(a) == os.path.dirname(b):
-        return True
-    shown, raw = (a, b) if _kind(a) == "shown" else (b, a)
-    return (os.path.basename(os.path.dirname(shown)).casefold() in SHOWN_DIRS
-            and os.path.basename(os.path.dirname(raw)).casefold() in RAW_DIRS)
+def _rank(path):
+    """Which file of a shot is shown: a JPG/HEIC, else another non-RAW (a TIFF), else the RAW."""
+    kind = _kind(path)
+    return 0 if kind == "shown" else (2 if kind == "raw" else 1)
 
 
 def pair_shots(paths):
-    """[{"show", "files"}] for ``paths``, in their order; files[0] is the shown file."""
-    shots, open_by_key = [], {}
+    """[{"show", "files"}] for ``paths``, in their order; files[0] is the shown file.
+
+    Every file with a shot's name in its folder (or in the camera's sibling raw/, dng/ and
+    jpg/ folders) belongs to it, so the shot moves whole: a NEF, its JPG, a DNG made from it."""
+    shots, by_key = [], {}
     for path in paths:
         key = _key(path)
-        for shot in open_by_key.get(key, []):
-            if len(shot["files"]) == 1 and _pairs(shot["files"][0], path):
-                shot["files"].append(path)
-                if _kind(path) == "shown":
-                    shot["files"].reverse()
-                shot["show"] = shot["files"][0]
-                break
-        else:
-            shot = {"show": path, "files": [path]}
+        shot = by_key.get(key)
+        if shot is None:
+            shot = by_key[key] = {"show": path, "files": []}
             shots.append(shot)
-            open_by_key.setdefault(key, []).append(shot)
+        shot["files"].append(path)
+    for shot in shots:
+        best = min(range(len(shot["files"])), key=lambda i: (_rank(shot["files"][i]), i))
+        shot["files"].insert(0, shot["files"].pop(best))
+        shot["show"] = shot["files"][0]
     return shots
 
 

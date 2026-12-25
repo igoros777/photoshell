@@ -135,7 +135,7 @@ def test_files_from_and_skipped_folders(tmp_path):
 def test_raw_only_shot_is_scored(tmp_path):
     folder = tmp_path / "shoot"
     make_nef(folder / "raw" / "DSC_0001.NEF", {"DateTimeOriginal": "2026:10:10 16:30:47", "Model": "NIKON Z 9"},
-             size="300x200", color="gray")
+             size="1200x800", color="gray")          # (a RAW read by Pillow must be more than a thumbnail)
     proc = _run(folder)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     e = _index(folder)["entries"]["raw/DSC_0001.NEF"]
@@ -186,3 +186,64 @@ def test_index_never_writes_outside_its_folder(tmp_path):
     after = {p for p in tmp_path.rglob("*")}
     assert sorted(str(p.relative_to(tmp_path)) for p in after - before) == ["shoot/.photoshell",
                                                                              "shoot/.photoshell/cull.json"]
+
+
+def test_saves_prune_gone_files_only_at_the_end(tmp_path, monkeypatch):
+    """2.4.1: pruning stats every entry; the saves every 20 files don't, the last one does."""
+    mod = _mod()
+    folder = tmp_path / "shoot"
+    folder.mkdir()
+    mod.save(str(folder), {"gone.JPG": {"size": 1, "mtime_ns": 1, "error": "x"}}, prune=False)
+    assert "gone.JPG" in _index(folder)["entries"]
+    mod.save(str(folder), {"gone.JPG": {"size": 1, "mtime_ns": 1, "error": "x"}}, prune=True)
+    assert _index(folder)["entries"] == {}
+    for i in range(21):
+        _scene(folder / ("DSC_%04d.JPG" % i))
+    calls = []
+    real = mod.save
+    monkeypatch.setattr(mod, "save", lambda f, e, prune=False: (calls.append(prune), real(f, e, prune=prune)))
+    files = sorted(str(p) for p in folder.glob("*.JPG"))
+    assert mod.run(str(folder), files, 2) == 0
+    assert calls == [False, True]
+
+
+def test_a_stop_during_the_last_save_leaves_no_temp_file(tmp_path):
+    """2.4.1: SIGTERM while the final index is written: cull.json stays whole and no temp file is left."""
+    folder = tmp_path / "shoot"
+    _scene(folder / "DSC_0001.JPG")
+    probe = tmp_path / "probe.py"
+    probe.write_text("""
+import importlib.util, json, os, signal, sys
+spec = importlib.util.spec_from_file_location("e", %r)
+e = importlib.util.module_from_spec(spec); spec.loader.exec_module(e)
+real_dump = json.dump
+hit = []
+def dump(obj, fh, **kw):          # the final save: stopped half-way through writing (once)
+    if not hit:
+        hit.append(1)
+        fh.write('{"version": 1, "entr')
+        os.kill(os.getpid(), signal.SIGTERM)
+    real_dump(obj, fh, **kw)
+e.json.dump = dump
+sys.exit(e.main([%r, "--workers", "1"]))
+""" % (str(ENGINE), str(folder)))
+    proc = subprocess.run([sys.executable, str(probe)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 143, (proc.returncode, proc.stdout, proc.stderr)
+    side = folder / ".photoshell"
+    assert [p.name for p in side.iterdir() if p.name != "cull.json"] == [], list(side.iterdir())
+    assert "DSC_0001.JPG" in _index(folder)["entries"]             # and the index is whole
+
+
+def test_a_raw_without_a_preview_is_scored_from_its_largest_image(tmp_path):
+    """2.4.1: Pillow's first image of a RAW is often its thumbnail; the largest one is used, and
+    a RAW with nothing but a thumbnail is reported, not scored from it."""
+    mod = _mod()
+    small = _convert(tmp_path / "small.png", "-size", "160x120", "xc:gray50")
+    large = _convert(tmp_path / "large.png", "-size", "1200x800", "gradient:")
+    nef = tmp_path / "DSC_0001.NEF"
+    subprocess.run(["convert", str(small), str(large), "tiff:" + str(nef)], check=True)     # two pages
+    assert mod.decode(str(nef)).size == (1200, 800)
+    thumb_only = tmp_path / "DSC_0002.NEF"
+    subprocess.run(["convert", str(small), "tiff:" + str(thumb_only)], check=True)
+    with pytest.raises(ValueError, match="preview"):
+        mod.decode(str(thumb_only))

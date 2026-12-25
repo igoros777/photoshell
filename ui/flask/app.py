@@ -5427,6 +5427,9 @@ def api_cull():
                     "shots": shots})
 
 
+_CROP_SLOTS = threading.BoundedSemaphore(2)
+
+
 @app.route("/api/cull/crop")
 def api_cull_crop():
     """A 100% crop of a photo around (x, y) (0-1 of the upright photo), as JPEG: the Cull's Z.
@@ -5451,10 +5454,15 @@ def api_cull_crop():
     key = cache.key(filepath, st, "crop%d@%.4f,%.4f" % (size, fx, fy))
     source = cache.get(key)                  # a file in the thumbnail cache, or None
     if source is None:
+        # each crop decodes the whole frame (~300 MB for 45 MP): two at a time, the rest wait
+        if not _CROP_SLOTS.acquire(timeout=30):
+            return jsonify({"error": "Busy cutting other crops; try again"}), 503
         try:
             data = cull.crop(filepath, fx, fy, size)
         except ValueError as exc:
             return jsonify({"error": "Couldn't read the photo: %s" % exc}), 422
+        finally:
+            _CROP_SLOTS.release()
         try:
             cache.put(key, data)
         except OSError:
