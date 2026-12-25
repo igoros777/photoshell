@@ -161,3 +161,12 @@ def test_the_sampled_gps_advisory_is_gone(tmp_path):
     _nef(folder / "DSC_0001.NEF")
     keys = [a["key"] for a in run_advisory_checks(str(folder), {"enable_annotate_desc", "enable_geo_rename"})]
     assert "gps_missing" not in keys, keys
+
+
+def test_the_folder_counts_take_a_raws_gps_from_its_sidecar(client, lib):
+    """2.4.3: the GPS note above Run counts from the folder summary: a NEF whose sidecar has GPS has GPS."""
+    root, folder = lib
+    r = client.get("/api/folder_summary", query_string={"path": str(folder), "recursive": "1", "scope": "folder"})
+    assert r.status_code == 200, r.get_json()
+    summary = r.get_json()
+    assert (summary["total"], summary["gps"]) == (2, 1), summary

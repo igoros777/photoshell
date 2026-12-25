@@ -18,18 +18,18 @@ test("the GPS steps and the steps that use GPS", () => {
 test("gpsCounts: what the run covers, from the grid's counts or the selection", () => {
   const summary = { total: 40, gps: 28 };
   assert.deepEqual(gpsCounts({ scope: "folder", summary, selection: { size: 0, items: [] } }),
-                   { missing: 12, total: 40, selected: false });
+                   { missing: 12, total: 40, selected: false, unknown: 0 });
   assert.equal(gpsCounts({ scope: "folder", summary: null, selection: { size: 0, items: [] } }), null);
   // Run needs a selection in Library scope
   assert.equal(gpsCounts({ scope: "library", summary, selection: { size: 0, items: [] } }), null);
   const items = [{ badges: { gps: false } }, { badges: { gps: true } }, { badges: {} }];
   assert.deepEqual(gpsCounts({ scope: "folder", summary, selection: { size: 3, items } }),
-                   { missing: 1, total: 3, selected: true });
+                   { missing: 1, total: 3, selected: true, unknown: 1 });
   assert.deepEqual(gpsCounts({ scope: "library", summary, selection: { size: 3, items } }),
-                   { missing: 1, total: 3, selected: true });
+                   { missing: 1, total: 3, selected: true, unknown: 1 });
   // everything selected: the grid's counts (the later photos' badges may not be loaded)
   assert.deepEqual(gpsCounts({ scope: "folder", summary, selection: { size: 40, items: items } }),
-                   { missing: 12, total: 40, selected: true });
+                   { missing: 12, total: 40, selected: true, unknown: 0 });
 });
 
 test("gpsNote: what the note says, and when there's none", () => {
@@ -167,4 +167,85 @@ test("the Location Fallback, typed, changes what the note says", async () => {
   page.els["location_override"].value = "Longwood Gardens, PA";
   page.els["location_override"].dispatch("input");
   assert.equal(note().body, "They'll get the Location Fallback, \u201cLongwood Gardens, PA\u201d, as their place.");
+});
+
+// ---- final review fixes ----
+
+test("gpsCounts: photos the catalog hasn't indexed yet are unknown, not 'no GPS'", () => {
+  const selection = { size: 0, items: [] };
+  assert.deepEqual(gpsCounts({ scope: "folder", summary: { total: 400, gps: 70, indexed: 100 }, selection }),
+                   { missing: 30, total: 400, selected: false, unknown: 300 });
+  assert.deepEqual(gpsCounts({ scope: "folder", summary: { total: 400, gps: 100, indexed: 100 }, selection }),
+                   { missing: 0, total: 400, selected: false, unknown: 300 });
+});
+
+test("gpsNote: some photos unknown: 'At least'", () => {
+  assert.equal(gpsNote({ steps: [DESC], counts: { missing: 30, total: 400, selected: false, unknown: 300 }, fallback: "" }).title,
+               "At least 30 of 400 photos have no GPS");
+  assert.equal(gpsNote({ steps: [DESC], counts: { missing: 0, total: 400, selected: false, unknown: 300 }, fallback: "" }), null);
+});
+
+test("gpsNote: the Location Fallback reaches only the steps that take it (Annotate: through Extract Photo Summary)", () => {
+  const counts = { missing: 12, total: 40, selected: false, unknown: 0 };
+  const GEO = step("enable_geo_rename", "Geo Rename Photos");
+  assert.equal(gpsNote({ steps: [GEO], counts, fallback: "Winterthur" }).body,
+               "They'll get the Location Fallback, \u201cWinterthur\u201d, as their place.");
+  assert.equal(gpsNote({ steps: [DESC, GEO], counts, fallback: "Winterthur" }).body,
+               "Annotate - Description will run without their place; Geo Rename Photos will use the Location Fallback, \u201cWinterthur\u201d.");
+  assert.equal(gpsNote({ steps: [SUMMARY, DESC, GEO], counts, fallback: "Winterthur" }).body,
+               "They'll get the Location Fallback, \u201cWinterthur\u201d, as their place.");
+});
+
+function startPage({ scope = "folder", loaded = [], selected = [] } = {}) {
+  const page = fakePage();
+  const subscribers = [];
+  let state = { scope, thisLevelOnly: false, showOriginals: false, library: "" };
+  const store = {
+    get: () => state,
+    set: (patch) => { state = { ...state, ...patch }; subscribers.forEach(([keys, fn]) => { if (keys.some((k) => k in patch)) fn(); }); },
+    subscribe: (keys, fn) => subscribers.push([keys, fn]),
+  };
+  const steps = [pipelineStep("enable_annotate_desc", "Annotate - Description", 0)];
+  const legacy = { steps: () => steps, enableStep: () => true, showToast() {}, currentFolder: () => "/s" };
+  const sel = { items: selected };
+  const grid = { selection: { size: () => sel.items.length }, selectedItems: async () => sel.items, items: () => loaded };
+  initGpsNote({ store, legacy, grid, showWithout: async () => {}, doc: page.doc });
+  const emit = (type, detail = {}) => page.doc.dispatchEvent({ type, detail });
+  const note = () => ({ shown: !page.els["ps-gps-note"].hidden, title: page.els["ps-gps-note-title"].textContent });
+  return { page, store, sel, emit, note };
+}
+
+test("a long selection: badges come from the loaded tiles; the rest are unknown", async () => {
+  // selectedItems() past the loaded pages returns items without badges
+  const loaded = [{ id: "/s/a", badges: { gps: false } }, { id: "/s/b", badges: { gps: false } }, { id: "/s/c", badges: { gps: true } }];
+  const selected = ["/s/a", "/s/b", "/s/c", "/s/d", "/s/e"].map((id) => ({ id, path: id }));
+  const { emit, note } = startPage({ loaded, selected });
+  emit("ps:summary", { summary: { total: 500, gps: 350 }, scope: "folder" });
+  emit("ps:selection", { count: 5 });
+  await settle();
+  assert.deepEqual(note(), { shown: true, title: "At least 2 of 5 selected photos have no GPS" });
+});
+
+test("counts from another scope, or from before the options changed, aren't used", async () => {
+  const { store, emit, note } = startPage();
+  emit("ps:summary", { summary: { total: 4000, gps: 1000 }, scope: "library" });
+  assert.equal(note().shown, false);                     // the folder's counts haven't come yet
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  assert.equal(note().title, "12 of 40 photos have no GPS");
+  store.set({ thisLevelOnly: true });                    // the grid counts again: until then, nothing
+  assert.equal(note().shown, false);
+  emit("ps:summary", { summary: { total: 10, gps: 9 }, scope: "folder" });
+  assert.equal(note().title, "1 of 10 photos has no GPS");
+  store.set({ scope: "library" });
+  assert.equal(note().shown, false);
+});
+
+test("Show them is offered only without a selection (it would clear it)", async () => {
+  const { page, sel, emit } = startPage();
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  assert.equal(page.els["ps-gps-note-show"].hidden, false);
+  sel.items = [{ id: "/s/a", badges: { gps: false } }];
+  emit("ps:selection", { count: 1 });
+  await settle();
+  assert.equal(page.els["ps-gps-note-show"].hidden, true);
 });
