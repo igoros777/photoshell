@@ -551,21 +551,37 @@ run_update() {
 
   # Compare with the catalog's rows under this folder: new files and files
   # whose modification time changed are (re)indexed; rows for files that no
-  # longer exist under this folder are removed. Rows elsewhere are untouched.
+  # longer exist under this folder are removed, and so are rows in a _rejects
+  # folder (2.4.0 indexed them; an update started inside one adds none).
+  # Rows elsewhere are untouched.
   local summary
   summary="$(python3 - "${db}" "$(cd "${INPUT_DIR}" && pwd)" "${tmpdir}/current_files.txt" \
-                         "${tmpdir}/reindex.txt" "${_PS_LIB_DIR}" <<'PY'
+                         "${tmpdir}/reindex.txt" "${_PS_LIB_DIR}" "${PHOTOSHELL_SKIP_REJECTS:-}" <<'PY'
 import os, sqlite3, sys
 db, folder, current_list, out_list = sys.argv[1:5]
 sys.path.insert(0, sys.argv[5])
+fold = sys.argv[6] == "ci"
 import sidecar_fields
 prefix = folder.rstrip("/") + "/"
+side = os.path.dirname(os.path.abspath(db))
+library = os.path.dirname(side) if os.path.basename(side) == ".photoshell" else "/"
+
+
+def in_rejects(path):
+    """Whether a _rejects folder (any spelling where the volume folds case) holds ``path``."""
+    rel = os.path.relpath(path, library)
+    parts = rel.split(os.sep)[:-1] if not rel.startswith("..") else path.split(os.sep)[:-1]
+    return any(p == "_rejects" or (fold and p.casefold() == "_rejects") for p in parts)
+
+
 current = {}
 with open(current_list, encoding="utf-8", errors="surrogateescape") as fh:
     for line in fh:
         line = line.rstrip("\n")
         if line:
             path = os.path.abspath(line)
+            if in_rejects(path):
+                continue
             try:
                 # (a RAW whose sidecar changed is re-indexed)
                 current[path] = sidecar_fields.newest_mtime(path)
@@ -576,7 +592,7 @@ indexed = {}
 for path, mtime in conn.execute("SELECT file_path, file_mtime FROM photos WHERE substr(file_path, 1, ?) = ?",
                                 (len(prefix), prefix)):
     indexed[path] = mtime
-removed = [p for p in indexed if p not in current and not os.path.exists(p)]
+removed = [p for p in indexed if (p not in current and not os.path.exists(p)) or in_rejects(p)]
 for p in removed:
     conn.execute("DELETE FROM photos WHERE file_path = ?", (p,))
 conn.commit()

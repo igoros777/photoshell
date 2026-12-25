@@ -19,7 +19,7 @@ Fifteen small fixes left over from 2.3 and 2.4.
 - A failed edit shows the shot as it's saved (two quick presses collapsed into one save could show the first press's stars).
 - The viewer's **Similar** uses the Cull's Similarity setting.
 - A RAW without an embedded JPEG is scored from its largest image, and is reported (not scored from a thumbnail) when it has nothing larger.
-- At most two 100% crops are cut at a time (each decodes the whole frame); the index is pruned of missing files once at the end of a run; a cancel during the last save leaves no temporary file.
+- At most two 100% crops are cut at a time (each decodes the whole frame), and with **Z** on a crop is asked for once you stop on a shot (one that fails is tried again); the index is pruned of missing files once at the end of a run; a cancel during the last save leaves no temporary file.
 
 ## 2.4.0 — 2026-12-24
 

@@ -76,3 +76,31 @@ test("cullSettings: the Cull's grouping, remembered; defaults otherwise", () => 
 test("similarUrl: the viewer asks with the Cull's similarity", () => {
   assert.equal(similarUrl("/s/a b.JPG", 6), "/api/cull/similar?path=%2Fs%2Fa%20b.JPG&bits=6");
 });
+
+test("with Z on, only the shot you stop on asks for its crop, and a failed crop is tried once more", async () => {
+  const shots = ["A.JPG", "B.JPG", "C.JPG", "D.JPG"].map((n, i) => shot(n, { time: 1000 + i * 0.1 }));
+  const { page, cull } = start(server(shots));
+  await settle();
+  const img = page.els["ps-cull-crop-img"];
+  const asked = [];
+  let src = null;
+  Object.defineProperty(img, "attrs", { value: {}, writable: true });
+  img.setAttribute = (k, v) => { if (k === "src") { src = String(v); asked.push(src); } };
+  img.getAttribute = (k) => (k === "src" ? src : null);
+  page.key("z");
+  page.key("ArrowRight");
+  page.key("ArrowRight");
+  page.key("ArrowRight");
+  assert.equal(cull.current().name, "D.JPG");
+  assert.deepEqual(asked, []);                                   // not while the keys go by
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /D\.JPG/);
+  img.onerror();                                                 // e.g. 503: busy cutting other crops
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(asked.length, 2);
+  assert.match(asked[1], /D\.JPG.*retry=1/);
+  img.onerror();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(asked.length, 2);                                 // once only
+});

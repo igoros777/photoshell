@@ -20,6 +20,7 @@ import {
 } from "./scenes.js";
 
 const SETTINGS_KEY = "photoshell.cull";
+const CROP_SETTLE_MS = 150;
 const plural = (n, word) => `${formatCount(n)} ${word}${n === 1 ? "" : "s"}`;
 const thumb = (path, size) => `/api/thumbnail?path=${encodeURIComponent(path)}&size=${size}`;
 
@@ -155,6 +156,8 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   let jobId = null;
   let declined = null;             // a folder whose preparing was cancelled: not restarted by itself
   let cropOn = false;
+  let cropTimer = null;
+  let cropRetried = false;
   const pending = new Map();       // shot id -> its edits not saved yet (laid over a reload)
 
   const visible = () => view.style.display !== "none";
@@ -428,6 +431,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     elsewhereButton.textContent = elsewhereText(near.length);
     focusEl.classList.toggle("is-rejected", s.rating === -1);
     crop.hidden = !cropOn;
+    clearTimeout(cropTimer);
     if (cropOn) {
       // as many photo pixels as the stage has screen pixels: a true 100% view
       const dpr = win.devicePixelRatio || 1;
@@ -435,9 +439,20 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
       const size = Math.max(200, Math.min(2000, Math.round(side * dpr)));
       const url = cropUrl(s, size);
       cropImg.style.width = cropImg.style.height = `${size / dpr}px`;
-      if (cropImg.getAttribute("src") !== url) cropImg.setAttribute("src", url);
+      // asked for once the keys stop (each crop decodes the whole frame; the server cuts two at a time)
+      if (cropImg.getAttribute("src") !== url) {
+        cropTimer = setTimeout(() => { cropRetried = false; cropImg.setAttribute("src", url); }, CROP_SETTLE_MS);
+      }
     }
   }
+
+  // a crop the server couldn't cut just then (busy): asked for once more
+  cropImg.onerror = () => {
+    const url = cropImg.getAttribute("src");
+    if (!cropOn || cropRetried || !url) return;
+    cropRetried = true;
+    setTimeout(() => cropImg.setAttribute("src", url + "&retry=1"), 0);
+  };
 
   function preload() {
     const next = scenes[pos.scene + 1];

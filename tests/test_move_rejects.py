@@ -232,3 +232,25 @@ def test_the_catalog_leaves_rejects_out(tmp_path):
     assert names() == ["a.jpg", "c.jpg"]                  # the exact name (a case-sensitive volume)
     proc = run_script("catalog_build.sh", ["-d", db, lib], cwd=lib, env={"PHOTOSHELL_SKIP_REJECTS": "ci"})
     assert proc.returncode == 0 and names() == ["a.jpg"]  # any spelling where the volume folds case
+
+
+def test_an_update_drops_rejects_a_2_4_0_catalog_indexed(tmp_path):
+    """Final review (2.4.1) I1: 2.4.0 indexed _rejects; an Update must drop those rows (the
+    CHANGELOG says so), and an update started inside _rejects mustn't add any."""
+    import sqlite3
+    lib = tmp_path / "lib"
+    make_jpeg(lib / "shoot" / "a.jpg")
+    reject = make_jpeg(lib / "shoot" / "_rejects" / "x" / "r.jpg")
+    db = lib / ".photoshell" / "catalog.db"
+    assert run_script("catalog_build.sh", ["-d", db, lib], cwd=lib).returncode == 0
+    conn = sqlite3.connect(str(db))                     # the row 2.4.0's build would have made
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(photos)") if r[1] != "id"]
+    conn.execute("INSERT INTO photos (%s) SELECT %s FROM photos WHERE file_name = 'a.jpg'" % (
+        ", ".join(cols), ", ".join("?" if c == "file_path" else c for c in cols)), (str(reject),))
+    conn.commit()
+    conn.close()
+    assert any("/_rejects/" in p for p in _catalog_paths(lib))
+    assert run_script("catalog_build.sh", ["-d", db, "-m", "update", lib], cwd=lib).returncode == 0
+    assert [os.path.basename(p) for p in _catalog_paths(lib)] == ["a.jpg"]
+    proc = run_script("catalog_build.sh", ["-d", db, "-m", "update", reject.parent], cwd=lib)
+    assert proc.returncode == 0 and [os.path.basename(p) for p in _catalog_paths(lib)] == ["a.jpg"]
