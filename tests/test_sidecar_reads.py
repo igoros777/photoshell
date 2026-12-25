@@ -137,17 +137,27 @@ def test_search_meta_overlays_sidecars(client, lib):
 
 
 def test_advisory_checks_read_a_raws_sidecar(tmp_path):
-    """2.4.1: a NEF whose sidecar has GPS isn't counted as missing GPS (nor its caption as missing)."""
+    """2.4.1: the pre-run checks read a NEF's sidecar (here: its caption counts as already described)."""
     from functions.advisory_checks import run_advisory_checks
     from script_helpers import make_nef as _nef
     folder = tmp_path / "raw"
     _nef(folder / "DSC_0001.NEF")
+    keys = [a["key"] for a in run_advisory_checks(str(folder), {"enable_annotate_desc"})]
+    assert "desc_exists" not in keys, keys
     (folder / "DSC_0001.xmp").write_text(
         '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-        '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="47,30.0N" '
-        'exif:GPSLongitude="8,43.2E"/></rdf:RDF></x:xmpmeta>')
-    keys = [a["key"] for a in run_advisory_checks(str(folder), {"enable_geo_rename"})]
+        '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:description><rdf:Alt>'
+        '<rdf:li xml:lang="x-default">A red tram crosses the old town square at dusk</rdf:li>'
+        '</rdf:Alt></dc:description></rdf:Description></rdf:RDF></x:xmpmeta>')
+    keys = [a["key"] for a in run_advisory_checks(str(folder), {"enable_annotate_desc"})]
+    assert "desc_exists" in keys, keys
+
+
+def test_the_sampled_gps_advisory_is_gone(tmp_path):
+    """2.4.3: the GPS note above Run (gpsnote.js) replaces it: photos without GPS give no advisory."""
+    from functions.advisory_checks import run_advisory_checks
+    from script_helpers import make_nef as _nef
+    folder = tmp_path / "raw"
+    _nef(folder / "DSC_0001.NEF")
+    keys = [a["key"] for a in run_advisory_checks(str(folder), {"enable_annotate_desc", "enable_geo_rename"})]
     assert "gps_missing" not in keys, keys
-    _nef(folder / "DSC_0002.NEF")                                   # no sidecar: still counted
-    advisories = {a["key"]: a for a in run_advisory_checks(str(folder), {"enable_geo_rename"})}
-    assert "1 of 2" in advisories["gps_missing"]["detail"]

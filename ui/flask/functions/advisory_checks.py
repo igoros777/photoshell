@@ -111,66 +111,6 @@ def _pct(part, total):
 # Individual advisory checks
 # ---------------------------------------------------------------------------
 
-def check_gps_coverage(photo_dir, enabled_steps, cached_data=None):
-    """Warn if photos lack GPS and no GPS-providing step is enabled."""
-    # If sync-exif or gps-gap-fill is in the workflow, skip this advisory
-    if "enable_sync_exif" in enabled_steps or "enable_gps_gap_fill" in enabled_steps:
-        return None
-
-    # Only relevant if a GPS-consuming step is enabled
-    gps_consumers = {
-        "enable_extract_summary", "enable_annotate_desc", "enable_annotate_kw",
-        "enable_geo_rename", "enable_gopro",
-    }
-    if not gps_consumers.intersection(enabled_steps):
-        return None
-
-    if cached_data is not None:
-        data = cached_data
-    else:
-        files = _list_photo_files(photo_dir)
-        if not files:
-            return None
-        data = _run_exiftool_json(files, ["-GPSLatitude", "-GPSLongitude"])
-    if not data:
-        return None
-
-    missing = 0
-    for rec in data:
-        lat = rec.get("GPSLatitude")
-        lon = rec.get("GPSLongitude")
-        if not lat or not lon:
-            missing += 1
-
-    total = len(data)
-    if missing == 0:
-        return None
-
-    pct = _pct(missing, total)
-    consuming_labels = []
-    label_map = {
-        "enable_extract_summary": "Extract Photo Summary",
-        "enable_annotate_desc": "Annotate - Description",
-        "enable_annotate_kw": "Annotate - Keywords",
-        "enable_geo_rename": "Geo Rename Photos",
-        "enable_gopro": "GoPro Geo Rename",
-    }
-    for k in gps_consumers.intersection(enabled_steps):
-        consuming_labels.append(label_map.get(k, k))
-
-    return {
-        "key": "gps_missing",
-        "level": "warning",
-        "icon": "bi-geo-alt",
-        "title": "Photos missing GPS coordinates",
-        "detail": (
-            "%d of %d sampled photos (%d%%) have no GPS data. "
-            "Steps that need GPS (%s) may produce incomplete results. "
-            "Consider enabling GPS Gap Fill or Sync EXIF & Rename first."
-        ) % (missing, total, pct, ", ".join(sorted(consuming_labels))),
-    }
-
-
 def check_summary_already_done(photo_dir, enabled_steps, cached_data=None):
     """Advise if Extract Photo Summary appears to have already run."""
     if "enable_extract_summary" not in enabled_steps:
@@ -645,8 +585,8 @@ def check_raw_files_for_ai(photo_dir, enabled_steps, cached_data=None):
     }
 
 
+# (Missing GPS is the GPS note above Run, in the page: gpsnote.js.)
 ALL_CHECKS = [
-    check_gps_coverage,
     check_summary_already_done,
     check_description_already_done,
     check_keywords_already_done,
@@ -681,7 +621,6 @@ def run_advisory_checks(photo_dir, enabled_steps):
     cached_data = None
     if files:
         cached_data = _run_exiftool_json(files, [
-            "-GPSLatitude", "-GPSLongitude",
             "-UserComment", "-ImageDescription",
             "-IPTC:Caption-Abstract", "-IPTC:Keywords",
         ])

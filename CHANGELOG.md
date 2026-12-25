@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.3 — 2026-12-25
+
+### Pipeline
+- **A note above Run when photos lack GPS.** With a step that uses GPS in the pipeline (the three Annotate steps, Extract Photo Summary, Geo Rename, GoPro Geo Rename), no GPS step (GPS Gap Fill, Set GPS Location, Sync EXIF & Rename) and some photos without GPS, the left column says "12 of 40 photos have no GPS" (of the selected photos, with a selection) and which steps will run without their place, or that they'll get the Location Fallback. **Add GPS Gap Fill**, **Show them** (the photos without GPS) and **×** (until the steps or the folder change). It never stops a run, and it counts every photo the run covers, in subfolders too.
+- It replaces the "Photos missing GPS coordinates" advisory, which only looked at 30 photos in the top folder, only at Validate or Run, and missed Annotate - Headline and Set GPS Location.
+- **More order warnings:** Set GPS Location placed after the Annotate steps or GoPro Geo Rename, and Sync EXIF & Rename placed after the Annotate steps, Geo Rename or GoPro Geo Rename, are now flagged like GPS Gap Fill was. (Sync also clears an export's tags before copying the camera's: after Annotate it would erase the new text.)
+
 ## 2.4.2 — 2026-12-25
 
 ### Inbox

@@ -86,6 +86,7 @@ The left column shows the **pipeline**: the steps that will run, numbered, in th
 - **+ Add step** lists every step by group, with what it does. A step you add goes in at its recommended place (ingest and prepare first, then AI annotation and auditing, organize and cull, metadata editing, and catalog/output steps last). Steps already in the pipeline are ticked; a step that can't be used here says why (e.g. Create Project Folders runs on its own; Geo steps need `GEOCODIO_API_KEY`).
 - **Reorder** by dragging a row, with its ↑/↓ buttons, or with **Alt+↑/↓** on its name. **×** removes it. Clicking its name opens its settings on the right.
 - **Order warnings:** PhotoShell still checks the order. If it's risky (e.g. Geo Rename before GPS Fill), the rows involved are marked and a warning above Run offers the suggested order or **Keep my order**.
+- **Photos without GPS:** when the pipeline has a step that uses GPS (the three Annotate steps, Extract Photo Summary, Geo Rename, GoPro Geo Rename), no GPS step (GPS Gap Fill, Set GPS Location, Sync EXIF & Rename), and some of the photos the run covers have none, a note above Run says how many ("12 of 40 photos have no GPS"; with a selection, of the selected photos) and which steps will run without their place. The Annotate steps take a photo's place from the summary Extract Photo Summary writes, which comes from its GPS, or the **Location Fallback** when it has none; with a fallback typed in, the note says so. **Add GPS Gap Fill** adds the step at its place, **Show them** shows the photos without GPS, and **×** hides the note until the steps or the folder change. It never stops a run. A GPS step placed after a step that uses GPS gets an order warning instead.
 - **Presets** save the pipeline with its order and settings; loading one restores both (an older preset without an order gets the recommended one).
 
 ## Ollama Integration
@@ -112,7 +113,7 @@ The **Inbox** tab in the bottom panel collects the suggestions for the photos th
 
 ## Checks and advisories
 
-**Validate** (`V`) checks the tools (exiftool, ImageMagick, Ollama, curl, jq), the step order, and advisories (missing GPS, fields that would be overwritten). Results appear behind the **badge** in the header (and open when there's a problem); advisories found when a folder opens show a toast. Step-order concerns stay in the left column above Run, with **Use suggested order** and **Keep my order**.
+**Validate** (`V`) checks the tools (exiftool, ImageMagick, Ollama, curl, jq), the step order, and advisories (fields that would be overwritten, RAW files sent to a vision model…). Missing GPS is the note above Run (see Pipeline builder). Results appear behind the **badge** in the header (and open when there's a problem); advisories found when a folder opens show a toast. Step-order concerns stay in the left column above Run, with **Use suggested order** and **Keep my order**.
 
 ## Photos
 
