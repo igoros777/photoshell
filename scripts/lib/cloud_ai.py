@@ -505,3 +505,273 @@ def photo_context(path, record, place):
         lines.append("Settings: %s" % ", ".join(settings))
     lines.append("Place: %s" % (place or "not known"))
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Annotate with a cloud model: one request per photo for every field of the
+# run, cached for the Annotate steps (CLI: prefetch, get)
+# ---------------------------------------------------------------------------
+#
+# The plan (written by the server for the job): {"model", "fallback",
+# "fields": {"caption"|"keywords"|"headline": {"prompt", "overwrite",
+# "suggest"}}}. The key comes in PHOTOSHELL_AI_KEY. The cache folder holds one
+# <st_dev>-<st_ino>.json per photo (so a rename between steps keeps it):
+# {"fields": {...}, "usage": {...}}.
+
+import argparse  # noqa: E402
+import queue  # noqa: E402
+import signal  # noqa: E402
+import sys  # noqa: E402
+import threading  # noqa: E402
+
+ANNOTATE_FIELDS = ("caption", "keywords", "headline")
+WORKERS = 4
+_FIELD_SCHEMA = {"caption": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}},
+                 "headline": {"type": "string"}}
+_FIELD_TAGS = {"caption": ("Caption-Abstract", "Description"), "keywords": ("Keywords", "Subject"),
+               "headline": ("Headline",)}
+
+
+def filled(record, field):
+    """Whether the photo already has ``field`` (IPTC, else XMP — as the Annotate step reads it)."""
+    for tag in _FIELD_TAGS[field]:
+        value = record.get(tag)
+        if isinstance(value, list) and any(str(v).strip() for v in value):
+            return True
+        if value not in (None, "", []) and str(value).strip():
+            return True
+    return False
+
+
+def fields_needed(plan, record):
+    """The plan's fields to ask for this photo: a filled one only with Overwrite or Send to the inbox."""
+    out = []
+    for field in ANNOTATE_FIELDS:
+        cfg = plan["fields"].get(field)
+        if cfg and (cfg.get("suggest") or cfg.get("overwrite") or not filled(record, field)):
+            out.append(field)
+    return out
+
+
+def annotate_schema(fields):
+    return {"type": "object", "properties": {f: _FIELD_SCHEMA[f] for f in fields}, "required": list(fields),
+            "additionalProperties": False}
+
+
+def annotate_text(plan, fields, context, place):
+    """The request's text: the photo's details, the rules, and one task per field."""
+    where = place or "not known"
+    tasks = []
+    for field in fields:
+        prompt = plan["fields"][field]["prompt"].replace("LOCATION", where)
+        if field == "keywords":
+            prompt += " (Answer with a list of keywords.)"
+        tasks.append("%s: %s" % (field, prompt))
+    rules = [
+        "Use the details to understand the photo (where and when it was taken, how it was shot); "
+        "don't repeat camera settings or the camera's name unless a task asks for them.",
+        "The place is %s. Use exactly this place where a task asks for the location; never guess a more "
+        "specific place and never give coordinates." % where if place else
+        "The place is not known: don't name a place unless it's plainly identifiable in the photo itself.",
+        "Answer in JSON with these fields: %s." % ", ".join(fields),
+    ]
+    return ("You write metadata for a photographer's archive.\n\nThe photo's details:\n%s\n\nRules:\n- %s\n\n"
+            "Tasks:\n%s" % (context, "\n- ".join(rules), "\n".join(tasks)))
+
+
+def _clean_answer(answer, fields):
+    out = {}
+    for field in fields:
+        value = (answer or {}).get(field)
+        if field == "keywords":
+            words = value if isinstance(value, list) else str(value or "").split(",")
+            seen, clean = set(), []
+            for w in words:
+                w = " ".join(str(w).replace(",", " ").split())
+                if w and w.lower() not in seen:
+                    seen.add(w.lower())
+                    clean.append(w)
+            if not clean:
+                raise CloudError("The model gave no keywords")
+            out[field] = clean
+        else:
+            text = " ".join(str(value or "").split())
+            if not text:
+                raise CloudError("The model gave no %s" % field)
+            out[field] = text
+    return out
+
+
+def _cache_file(cache, path):
+    st = os.stat(path)
+    return os.path.join(cache, "%d-%d.json" % (st.st_dev, st.st_ino))
+
+
+def read_cache(cache, path):
+    try:
+        with open(_cache_file(cache, path), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {"fields": {}}
+    except (OSError, ValueError):
+        return {"fields": {}}
+
+
+def write_cache(cache, path, fields, usage):
+    os.makedirs(cache, exist_ok=True)
+    data = read_cache(cache, path)
+    data.setdefault("fields", {}).update(fields)
+    used = data.setdefault("usage", {"input": 0, "output": 0})
+    used["input"] = used.get("input", 0) + usage.get("input", 0)
+    used["output"] = used.get("output", 0) + usage.get("output", 0)
+    fd, tmp = tempfile.mkstemp(dir=cache, prefix=".photo-")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+    os.replace(tmp, _cache_file(cache, path))
+
+
+def ask_photo(plan, key, path, record, fields):
+    """Ask the plan's model about one photo for ``fields``: ({field: value}, usage)."""
+    place = place_for(record, plan.get("fallback") or "")
+    text = annotate_text(plan, fields, photo_context(path, record, place), place)
+    out = ask(plan["model"], key, [prepare_image(path)], text, schema=annotate_schema(fields), max_tokens=2048,
+              purpose="annotate")
+    return _clean_answer(out["json"], fields), out["usage"]
+
+
+def _dollars(amount):
+    return "$%.4f" % amount if amount < 0.01 else "$%.2f" % amount
+
+
+def _load_plan(path):
+    with open(path, encoding="utf-8") as fh:
+        plan = json.load(fh)
+    parse_id(plan["model"])
+    unknown = set(plan.get("fields") or {}) - set(ANNOTATE_FIELDS)
+    if unknown or not plan.get("fields"):
+        raise ValueError("the plan's fields are caption, keywords and headline")
+    return plan
+
+
+def _say(line):
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def cmd_prefetch(args):
+    plan = _load_plan(args.plan)
+    key = os.environ.get("PHOTOSHELL_AI_KEY", "")
+    label = (MODELS.get(plan["model"]) or {}).get("label", plan["model"])
+    with open(args.files_from, encoding="utf-8", errors="surrogateescape") as fh:
+        files = [line.rstrip("\n") for line in fh if line.strip()]
+    files = [f for f in files if os.path.isfile(f)]
+    records = read_records(files)
+    jobs = []
+    for path in files:
+        cached = read_cache(args.cache, path).get("fields") or {}
+        fields = [f for f in fields_needed(plan, records.get(path) or {}) if f not in cached]
+        if fields:
+            jobs.append((path, fields))
+    if not jobs:
+        _say("Cloud: nothing to ask %s" % label)
+        return 0
+    if not key:
+        _say("Cloud: no key for %s (Settings \u203a AI)" % label)
+        return 1
+    _say("Asking %s about %d photo%s (%d at a time)..." % (label, len(jobs), "" if len(jobs) == 1 else "s",
+                                                             min(WORKERS, len(jobs))))
+    stop = threading.Event()
+    todo = queue.Queue()
+    for job in jobs:
+        todo.put(job)
+    done = queue.Queue()
+
+    def work():
+        while not stop.is_set():
+            try:
+                path, fields = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                answer, usage = ask_photo(plan, key, path, records.get(path) or {}, fields)
+                write_cache(args.cache, path, answer, usage)
+                done.put((path, None, usage))
+            except (CloudError, ImageUnavailable, OSError) as exc:
+                done.put((path, scrub(str(exc), key), None))
+
+    signal.signal(signal.SIGTERM, lambda *a: stop.set())
+    for _ in range(min(WORKERS, len(jobs))):
+        threading.Thread(target=work, daemon=True).start()
+    progress = os.environ.get("PHOTOSHELL_PROGRESS") == "1"
+    total, used, failed = len(jobs), {"input": 0, "output": 0}, 0
+    finished = 0
+    while finished < total:
+        if stop.is_set():
+            _say("Stopped")
+            return 143
+        try:
+            path, error, usage = done.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        finished += 1
+        if error:
+            failed += 1
+            _say("  FAIL  %s: %s" % (os.path.basename(path), error))
+        else:
+            used["input"] += usage.get("input", 0)
+            used["output"] += usage.get("output", 0)
+        if progress:
+            _say("@@progress %s" % json.dumps({"i": finished, "n": total, "file": os.path.basename(path)}))
+    price_in, price_out = price_on(plan["model"]) if plan["model"] in MODELS else (0.0, 0.0)
+    cost = used["input"] * price_in / 1e6 + used["output"] * price_out / 1e6
+    _say("Cloud: %d photo%s asked, %s tokens in, %s out, \u2248 %s (%s)%s" % (
+        total - failed, "" if total - failed == 1 else "s", format(used["input"], ","), format(used["output"], ","),
+        _dollars(cost), label, "; %d failed (asked again by the step)" % failed if failed else ""))
+    return 3 if failed else 0
+
+
+def cmd_get(args):
+    plan = _load_plan(args.plan)
+    if args.field not in plan["fields"]:
+        sys.stderr.write("cloud: %s isn't in the plan\n" % args.field)
+        return 1
+    cached = read_cache(args.cache, args.file).get("fields") or {}
+    if args.field not in cached:
+        key = os.environ.get("PHOTOSHELL_AI_KEY", "")
+        record = read_records([args.file]).get(args.file) or {}
+        fields = [f for f in fields_needed(plan, record) if f not in cached]
+        if args.field not in fields:
+            fields.append(args.field)
+        try:
+            answer, usage = ask_photo(plan, key, args.file, record, fields)
+        except (CloudError, ImageUnavailable) as exc:
+            sys.stderr.write("cloud: %s\n" % scrub(str(exc), key))
+            return 1
+        write_cache(args.cache, args.file, answer, usage)
+        cached = answer
+    value = cached[args.field]
+    _say(", ".join(value) if isinstance(value, list) else str(value))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Cloud vision models for PhotoShell's Annotate steps")
+    sub = parser.add_subparsers(dest="command", required=True)
+    pre = sub.add_parser("prefetch", help="ask about every photo of a list, a few at a time; answers cached")
+    pre.add_argument("--plan", required=True)
+    pre.add_argument("--cache", required=True)
+    pre.add_argument("--files-from", required=True)
+    get = sub.add_parser("get", help="print one photo's field (asking for it when it isn't cached)")
+    get.add_argument("--plan", required=True)
+    get.add_argument("--cache", required=True)
+    get.add_argument("--file", required=True)
+    get.add_argument("--field", required=True, choices=ANNOTATE_FIELDS)
+    args = parser.parse_args(argv)
+    try:
+        return cmd_prefetch(args) if args.command == "prefetch" else cmd_get(args)
+    except (OSError, ValueError, KeyError) as exc:
+        sys.stderr.write("cloud: %s\n" % scrub(str(exc), os.environ.get("PHOTOSHELL_AI_KEY", "")))
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
