@@ -1375,6 +1375,7 @@
                     <button type="button" class="ps-link-button" data-action="none" title="Clear the selection (Esc)">None</button>
                     <button type="button" class="ps-link-button" data-action="invert">Invert</button>
                     <button type="button" class="ps-link-button" data-action="copy" title="Copy the selected photos into another folder (makes copies; nothing to undo)">Copy selected to…</button>
+                    <button type="button" class="ps-link-button" data-action="rank" disabled>Rank with AI…</button>
                 </div>
             </div>
             <div class="photo-thumbs-grid ps-grid" id="photo-thumbs-grid" role="listbox" aria-multiselectable="true"
@@ -1416,6 +1417,7 @@
                         <span class="ps-cull-similarity-value" id="ps-cull-similarity-value">10</span>
                     </label>
                     <span class="ps-cull-spacer"></span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-rank" disabled>Rank with AI</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-pick-best" disabled
                             title="Pick the sharpest shot of every scene (5 stars when there's no library catalog)">Pick suggested best</button>
                     <button type="button" class="btn btn-sm btn-outline-danger" id="ps-cull-move-rejects" disabled
@@ -1674,6 +1676,22 @@
     </div>
 </dialog>
 
+<dialog class="ps-dialog ps-rank" id="ps-rank" aria-labelledby="ps-rank-title">
+    <!-- Rank with AI (ranking.js): 2-10 photos of one scene ranked by a cloud model -->
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-rank-title"><i class="bi bi-trophy" aria-hidden="true"></i> Rank with AI</h2>
+        <button type="button" class="ps-icon-button" id="ps-rank-close" aria-label="Close" title="Close">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </div>
+    <p class="ps-rank-status" id="ps-rank-status" role="status" aria-live="polite"></p>
+    <div class="ps-rank-body" id="ps-rank-body"></div>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-rank-view" hidden>Open #1 in the viewer</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-rank-pick" hidden>Pick #1</button>
+        <button type="button" class="btn btn-primary-ps" id="ps-rank-go" hidden>Rank</button>
+    </div>
+</dialog>
 <dialog class="ps-dialog" id="ps-settings" aria-labelledby="ps-settings-title">
     <div class="ps-dialog-header">
         <h2 class="ps-dialog-title" id="ps-settings-title"><i class="bi bi-gear" aria-hidden="true"></i> Settings</h2>

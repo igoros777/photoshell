@@ -1833,7 +1833,13 @@ def api_ai_rank():
         paths = [_normalize_browser_path(p) for p in body.get("paths") or [] if isinstance(p, str)]
         if len(paths) > ranking.MAX_PHOTOS:
             return jsonify({"error": "Pick %d or fewer" % ranking.MAX_PHOTOS}), 400
-        sharp = ranking.cull_sharpness(paths)
+        given = body.get("sharpness")
+        if isinstance(given, dict):              # (the Cull's scores, for the shots it chose)
+            sharp = {_normalize_browser_path(k): v for k, v in given.items()
+                     if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+        else:
+            sharp = ranking.cull_sharpness(paths)
+        left_out = [_normalize_browser_path(p) for p in body.get("left_out") or [] if isinstance(p, str)][:100]
     if len(paths) < 2:
         return jsonify({"error": "Pick 2 to %d photos to rank" % ranking.MAX_PHOTOS}), 400
     missing = [p for p in paths if not os.path.isfile(p)]

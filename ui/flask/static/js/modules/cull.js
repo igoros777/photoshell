@@ -123,6 +123,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   const bitsInput = $("ps-cull-similarity");
   const bitsValue = $("ps-cull-similarity-value");
   const pickBest = $("ps-cull-pick-best");
+  const rankButton = $("ps-cull-rank");
   const moveRejects = $("ps-cull-move-rejects");
   const statusText = $("ps-cull-status-text");
   const bar = $("ps-cull-bar");
@@ -360,6 +361,13 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     moveRejects.textContent = `Move ${plural(rejects, "reject")}\u2026`;
     moveRejects.disabled = !rejects;
     gapInput.disabled = settings.mode === "similar";
+    if (rankButton) {
+      const candidates = scene() ? scene().shots.filter((s) => s.rating !== -1).length : 0;
+      rankButton.disabled = candidates < 2;
+      rankButton.textContent = candidates > 10 ? "Rank the 10 sharpest with AI" : "Rank with AI";
+      rankButton.title = candidates < 2 ? "A scene of 2 or more shots that aren't rejected"
+        : "Rank this scene's shots with a cloud model (Settings \u203a AI)";
+    }
   }
 
   function shotLabel(s, isBest) {
@@ -582,6 +590,15 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   }
 
   // ---- Pick suggested best, Move rejects ----
+
+  if (rankButton) {
+    rankButton.addEventListener("click", () => {
+      const sc = scene();
+      if (!sc) return;
+      doc.dispatchEvent(new CustomEvent("ps:rank", { detail: { shots: sc.shots.map((s) => ({
+        show: s.show, files: s.files, sharpness: s.sharpness, rating: s.rating })) } }));
+    });
+  }
 
   pickBest.addEventListener("click", async () => {
     const lib = library();

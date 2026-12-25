@@ -128,3 +128,13 @@ def test_ranking_needs_a_key(client, tmp_path, cloud_stub):
     photos = _photos(tmp_path, 2)
     data = _rank(client, {"paths": [str(p) for p in photos], "model": MODEL}, status=400)
     assert "Anthropic" in data["error"] and "Settings" in data["error"]
+
+
+def test_the_page_may_send_the_chosen_photos_their_sharpness_and_whats_left_out(keyed, tmp_path, cloud_stub):
+    photos = _photos(tmp_path, 3)
+    cloud_stub.reply = lambda req, n: (200, wrap(req["path"], _answer(["A", "B"])), {})
+    job = _rank(keyed, {"paths": [str(photos[0]), str(photos[1])], "model": MODEL,
+                        "sharpness": {str(photos[0]): 0.42, str(photos[1]): 0.40}, "left_out": [str(photos[2])]})
+    assert job["result"]["left_out"] == [str(photos[2])]
+    text = cloud_stub.posts()[0]["body"]["messages"][0]["content"][-1]["text"]
+    assert "0.42" in text

@@ -16,6 +16,7 @@ import { initMap } from "./modules/map.js";
 import { initInbox } from "./modules/inbox.js";
 import { initGpsNote } from "./modules/gpsnote.js";
 import { initCloudModels } from "./modules/cloudai.js";
+import { initRanking } from "./modules/ranking.js";
 import { initIngest } from "./modules/ingest.js";
 import { initCull } from "./modules/cull.js";
 import { createEditQueue, createSender, editStateEvents, selectionEdits } from "./modules/editqueue.js";
@@ -147,6 +148,7 @@ legacy().then((bridge) => {
     filterbar,
     gpsnote: initGpsNote({ store, legacy: bridge, grid, showWithout: filterbar.showWithout }),
     cloudModels: initCloudModels({ store, grid }),
+    ranking: initRanking({ store, legacy: bridge, edits, viewer, settings }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),

@@ -3685,3 +3685,49 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-ai-choices .form-label { margin: 0; font-size: 12px; }
 .ps-cloud-estimate { color: var(--ps-text-muted); }
 .ps-cloud-estimate[hidden] { display: none; }
+
+/* Rank with AI (ranking.js) */
+.ps-rank { width: min(980px, 94vw); max-height: 90vh; }
+.ps-rank[open] { display: flex; flex-direction: column; }
+.ps-rank::backdrop { background: rgba(0, 0, 0, 0.55); }
+.ps-rank-status { margin: 0 0 var(--ps-space-sm); font-size: 12px; color: var(--ps-text-muted); }
+.ps-rank-wait { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--ps-accent);
+                border-right-color: transparent; animation: ps-rank-spin 0.8s linear infinite; vertical-align: -1px; }
+@keyframes ps-rank-spin { to { transform: rotate(360deg); } }
+.ps-rank-body { overflow: auto; flex: 1; min-height: 0; }
+.ps-rank-summary { font-size: 13px; color: var(--ps-text); margin: 0 0 var(--ps-space-md); }
+.ps-rank-matrix { border-collapse: separate; border-spacing: 2px; font-size: 12px; margin-bottom: var(--ps-space-md); }
+.ps-rank-matrix caption { caption-side: top; text-align: left; color: var(--ps-text-muted); font-size: 11px; padding-bottom: 4px; }
+.ps-rank-matrix th { font-weight: 600; color: var(--ps-text-muted); text-align: left; padding: 3px 8px; white-space: nowrap; }
+.ps-rank-matrix tbody th { color: var(--ps-text); font-weight: 500; }
+.ps-rank-matrix td { text-align: center; padding: 4px 10px; border-radius: 4px; font-variant-numeric: tabular-nums;
+                     min-width: 44px; color: var(--ps-text); }
+.ps-rank-matrix td.ps-rank-overall { font-weight: 700; }
+.ps-rank-label { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
+                 padding: 0 4px; border-radius: 4px; background: var(--ps-surface2); color: var(--ps-text); font-size: 11px;
+                 font-weight: 700; }
+.ps-rank-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--ps-space-sm);
+                 grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.ps-rank-card { display: flex; gap: 10px; padding: 8px; border: 1px solid var(--ps-border); border-radius: var(--ps-radius-md);
+                background: var(--ps-surface); }
+.ps-rank-card.ps-rank-first { grid-column: 1 / -1; border-color: var(--ps-accent); }
+.ps-rank-thumb { position: relative; flex: none; padding: 0; border: none; background: none; cursor: zoom-in; }
+.ps-rank-thumb img { width: 120px; height: 90px; object-fit: cover; border-radius: 4px; display: block; background: #222; }
+.ps-rank-first .ps-rank-thumb img { width: 320px; height: 213px; }
+.ps-rank-thumb .ps-rank-label { position: absolute; top: 4px; left: 4px; background: rgba(0, 0, 0, 0.7); }
+.ps-rank-text { flex: 1; min-width: 0; display: grid; gap: 4px; align-content: start; }
+.ps-rank-head { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.ps-rank-pos { font-weight: 700; color: var(--ps-text); }
+.ps-rank-name { color: var(--ps-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-rank-score { margin-left: auto; font-size: 18px; font-weight: 700; color: var(--ps-text); }
+.ps-rank-score small { font-size: 11px; font-weight: 400; color: var(--ps-text-muted); }
+.ps-rank-bars { display: grid; gap: 3px; }
+.ps-rank-bar { display: grid; grid-template-columns: 112px 1fr 18px; align-items: center; gap: 6px; font-size: 11px; }
+.ps-rank-bar-name { color: var(--ps-text-muted); }
+.ps-rank-bar-track { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.ps-rank-bar-fill { display: block; height: 100%; background: #519ced; border-radius: 0 4px 4px 0; }
+.ps-rank-bar-value { text-align: right; color: var(--ps-text); font-variant-numeric: tabular-nums; }
+.ps-rank-reason { margin: 2px 0 0; font-size: 12px; color: var(--ps-text); }
+.ps-rank-left { font-size: 11px; color: var(--ps-text-muted); margin-top: var(--ps-space-sm); }
+.ps-rank-status, .ps-rank-body { padding: 0 16px; }
+.ps-rank-body { padding-bottom: 12px; }

@@ -10,6 +10,7 @@
 // The pure helpers at the top are unit-tested; initGrid() wires the DOM.
 
 import { createSelection } from "./selection.js";
+import { rankButtonState } from "./ranking.js";
 import { escapeHtml, formatCount, middleEllipsis } from "./util.js";
 
 export const PER_PAGE = 200;
@@ -438,6 +439,8 @@ export function initGrid({ store, legacy, doc = document }) {
     const n = selection.size();
     bar.hidden = n === 0;
     barCount.textContent = `${formatCount(n)} selected`;
+    const rank = bar.querySelector('[data-action="rank"]');
+    if (rank) Object.assign(rank, rankButtonState(n));
     doc.dispatchEvent(new CustomEvent("ps:selection", { detail: { count: n } }));
   }
   selection.onChange(renderSelection);
@@ -600,6 +603,11 @@ export function initGrid({ store, legacy, doc = document }) {
     if (action.dataset.action === "copy") copySelected();
     else if (action.dataset.action === "all") selectAll();
     else if (action.dataset.action === "none") selection.clear();
+    else if (action.dataset.action === "rank") {
+      // Rank with AI (ranking.js): the selected photos, 2 to 10
+      selectedItems().then((items) => doc.dispatchEvent(new CustomEvent("ps:rank", {
+        detail: { paths: items.filter((it) => !it.missing).map((it) => it.path) } })));
+    }
     else if (action.dataset.action === "invert") {
       allMatching().then((items) => selection.invert(items));
     }
