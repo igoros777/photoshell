@@ -1,0 +1,30 @@
+{
+  "as_of": "2026-12-25",
+  "note": "Prices in USD per million tokens, from each provider's pricing page on as_of; a price applies from its 'from' date. image_tokens: a 1568x1045 photo, measured. params: what the provider accepts for this model (settled with live calls).",
+  "models": [
+    {"id": "cloud:anthropic/claude-haiku-5-5", "label": "Claude Haiku 5.5", "tier": "fast",
+     "prices": [{"from": "2000-01-01", "in": 0.10, "out": 0.50}], "image_tokens": 2128, "params": {}},
+    {"id": "cloud:anthropic/claude-sonnet-5-6", "label": "Claude Sonnet 5.6", "tier": "balanced",
+     "prices": [{"from": "2000-01-01", "in": 2.0, "out": 10.0}], "image_tokens": 2128, "params": {}},
+    {"id": "cloud:anthropic/claude-opus-5-6", "label": "Claude Opus 5.6", "tier": "best",
+     "prices": [{"from": "2000-01-01", "in": 4.0, "out": 20.0}], "image_tokens": 2128, "params": {}},
+    {"id": "cloud:openai/gpt-5.4-nano", "label": "GPT-5.4 nano", "tier": "cheapest",
+     "prices": [{"from": "2000-01-01", "in": 0.20, "out": 1.25}], "image_tokens": 1941,
+     "params": {"reasoning_effort": "none"}},
+    {"id": "cloud:openai/gpt-5.4-mini", "label": "GPT-5.4 mini", "tier": "fast",
+     "prices": [{"from": "2000-01-01", "in": 0.75, "out": 4.50}], "image_tokens": 1941,
+     "params": {"reasoning_effort": "none"}},
+    {"id": "cloud:openai/gpt-5.5", "label": "GPT-5.5", "tier": "best",
+     "prices": [{"from": "2000-01-01", "in": 5.0, "out": 30.0}], "image_tokens": 1941,
+     "params": {"reasoning_effort": "none"}},
+    {"id": "cloud:google/gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash-Lite", "tier": "cheapest",
+     "prices": [{"from": "2000-01-01", "in": 0.25, "out": 1.50}], "image_tokens": 532,
+     "params": {"thinking_level": "minimal", "media_resolution": "MEDIA_RESOLUTION_MEDIUM"}},
+    {"id": "cloud:google/gemini-3.8-flash", "label": "Gemini 3.8 Flash", "tier": "fast",
+     "prices": [{"from": "2000-01-01", "in": 0.75, "out": 3.75}, {"from": "2027-01-01", "in": 1.50, "out": 7.50}],
+     "image_tokens": 532, "params": {"thinking_level": "low", "media_resolution": "MEDIA_RESOLUTION_MEDIUM"}},
+    {"id": "cloud:google/gemini-3.1-pro-preview", "label": "Gemini 3.1 Pro", "tier": "best",
+     "prices": [{"from": "2000-01-01", "in": 2.0, "out": 12.0}], "image_tokens": 532,
+     "params": {"thinking_level": "low", "media_resolution": "MEDIA_RESOLUTION_MEDIUM"}}
+  ]
+}

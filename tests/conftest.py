@@ -51,3 +51,21 @@ def _isolated_photoshell_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("PHOTOSHELL_CACHE_DIR", str(tmp_path / "photoshell-cache"))
     monkeypatch.setenv("PHOTOSHELL_DATA_DIR", str(tmp_path / "photoshell-data"))
     monkeypatch.delenv("PHOTOSHELL_PROGRESS", raising=False)
+    # cloud models: the key file in scratch, and never a key from the user's shell (a stub test
+    # must not be able to make a paid call), nor a real provider URL left over
+    monkeypatch.setenv("PHOTOSHELL_CONFIG_DIR", str(tmp_path / "photoshell-config"))
+    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+                 "PHOTOSHELL_AI_BASE_ANTHROPIC", "PHOTOSHELL_AI_BASE_OPENAI", "PHOTOSHELL_AI_BASE_GOOGLE",
+                 "PHOTOSHELL_AI_KEY", "PHOTOSHELL_AI_PLAN", "PHOTOSHELL_AI_CACHE"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def cloud_stub(monkeypatch):
+    """A stand-in for the three providers' APIs on localhost (see cloud_stub.py)."""
+    from cloud_stub import CloudStub
+    stub = CloudStub()
+    for provider in ("ANTHROPIC", "OPENAI", "GOOGLE"):
+        monkeypatch.setenv("PHOTOSHELL_AI_BASE_" + provider, stub.url)
+    yield stub
+    stub.close()
