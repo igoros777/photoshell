@@ -158,3 +158,72 @@ def test_failed_download_keeps_the_old_places(tmp_path, places, monkeypatch):
     monkeypatch.setattr(mod.os, "rename", real)
     assert json.loads((places / "info.json").read_text())["count"] == len(CITIES)
     assert sorted(p.name for p in places.parent.iterdir()) == ["geonames"]
+
+
+MORE_CITIES = [(2759794, "Amsterdam", "Amsterdam", "", 52.37403, 4.88969, "NL", "07", 741636),
+               (6324733, "St. John's", "St. John's", "", 47.56494, -52.70931, "CA", "05", 99182),
+               (3936456, "Lima", "Lima", "", -12.04318, -77.02824, "PE", "15", 7737002)]
+MORE_ADMIN1 = ["NL.07\tNorth Holland\tNorth Holland\t2749879", "CA.05\tNewfoundland and Labrador\t"
+               "Newfoundland and Labrador\t6354959", "PE.15\tLima\tLima\t3936451"]
+MORE_COUNTRIES = ["NL\tNLD\t528\tNL\tNetherlands\tAmsterdam", "PE\tPER\t604\tPE\tPeru\tLima"]
+
+
+def test_foreign_two_letter_codes_shared_with_a_state_or_province(tmp_path, monkeypatch):
+    """2.4.1: NL, PE, DE… are Canadian provinces or US states and countries: the place decides."""
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "CITIES", CITIES + MORE_CITIES)
+    monkeypatch.setattr(mod, "ADMIN1", ADMIN1 + MORE_ADMIN1)
+    monkeypatch.setattr(mod, "COUNTRIES", COUNTRIES + MORE_COUNTRIES)
+    folder = tmp_path / "data" / "geonames"
+    url = make_source(tmp_path / "source")
+    assert geonames("download", folder, env={"PHOTOSHELL_GEONAMES_URL": url}).returncode == 0
+    for query, want in (("Amsterdam, NL", 0), ("St. John's, NL", 1), ("Lima, PE", 0), ("Lewes, DE", 1),
+                        ("Nowhere, NL", 1), ("Berlin, DE", 1), ("Toronto, ON", 1)):
+        proc = geonames("foreign", query, folder)
+        assert proc.returncode == want, (query, proc.returncode, proc.stderr)
+
+
+def test_a_new_download_sweeps_what_a_stopped_one_left(tmp_path, places):
+    stale = places.parent / ".geonames-abc123"
+    (stale / "x").mkdir(parents=True)
+    old = places.parent / "geonames.old-999"
+    old.mkdir()
+    url = make_source(tmp_path / "source2")
+    assert geonames("download", places, env={"PHOTOSHELL_GEONAMES_URL": url}).returncode == 0
+    assert sorted(p.name for p in places.parent.iterdir()) == ["geonames"]
+
+
+def test_a_cancelled_download_leaves_no_folder(tmp_path):
+    import http.server
+    import threading
+    import time
+    source = tmp_path / "source"
+    make_source(source)
+
+    class Slow(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(source), **kw)
+
+        def do_GET(self):
+            time.sleep(5)                       # long enough to be stopped mid-download
+            return super().do_GET()
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        folder = tmp_path / "data" / "geonames"
+        env = dict(os.environ, PHOTOSHELL_GEONAMES_URL="http://127.0.0.1:%d" % server.server_address[1])
+        proc = subprocess.Popen([sys.executable, str(GEONAMES), "download", str(folder)], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        deadline = time.time() + 10
+        while time.time() < deadline and not any(p.name.startswith(".geonames-") for p in folder.parent.glob(".*")):
+            time.sleep(0.05)
+        assert any(p.name.startswith(".geonames-") for p in folder.parent.glob(".*"))
+        proc.send_signal(15)
+        proc.wait(timeout=20)
+        assert proc.returncode != 0
+        assert [p.name for p in folder.parent.iterdir()] == []
+    finally:
+        server.shutdown()

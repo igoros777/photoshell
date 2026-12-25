@@ -24,6 +24,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -149,11 +150,25 @@ def build(work):
     return len(rows)
 
 
+class Stopped(Exception):
+    pass
+
+
+def _stop(signum, frame):
+    raise Stopped()
+
+
 def download(folder):
     folder = os.path.abspath(folder)
     parent = os.path.dirname(folder)
     os.makedirs(parent, exist_ok=True)
     base = (os.environ.get("PHOTOSHELL_GEONAMES_URL") or DEFAULT_URL).rstrip("/")
+    # what a stopped or killed download left (one download runs at a time)
+    stem = os.path.basename(folder)
+    for name in os.listdir(parent):
+        if name.startswith(".geonames-") or name.startswith(stem + ".old-"):
+            shutil.rmtree(os.path.join(parent, name), ignore_errors=True)
+    signal.signal(signal.SIGTERM, _stop)           # Cancel: the clean-up below still runs
     work = tempfile.mkdtemp(prefix=".geonames-", dir=parent)
     old = None
     try:
@@ -299,22 +314,51 @@ def forward(folder, query):
     return 0
 
 
+def _where_named(folder, name, code):
+    """Whether a place called ``name`` is in the country ``code``, and whether one is in the
+    US state or Canadian province of that code: (abroad, at home)."""
+    abroad = home = False
+    with open(os.path.join(folder, "places.tsv"), encoding="utf-8") as fh:
+        for line in fh:
+            row = _row(line)
+            if norm(row["ascii"]) != name and norm(row["name"]) != name:
+                continue
+            if row["cc"] == code:
+                abroad = True
+            elif (row["cc"] == "US" and row["a1"] == code) or (row["cc"] == "CA" and
+                                                               CA_PROVINCES.get(row["a1"]) == code):
+                home = True
+    return abroad, home
+
+
 def foreign(query, folder=None):
-    """0 when QUERY's last part names a country other than the US or Canada, else 1."""
+    """0 when QUERY's last part names a country other than the US or Canada, else 1.
+
+    A two-letter code that is also a US state or Canadian province (NL, PE, DE, IN…) names
+    the country only when the offline places have the place there and not in the state
+    or province ("Amsterdam, NL"; "St. John's, NL" stays at home)."""
     parts = [p.strip() for p in query.split(",") if p.strip()]
     if len(parts) < 2:
         return 1
     last = parts[-1]
+    folder = folder or os.path.join(os.environ.get("PHOTOSHELL_DATA_DIR")
+                                    or os.path.join(os.path.expanduser("~"), ".local", "share", "photoshell"),
+                                    "geonames")
     if len(last) == 2 and (last.upper() in US_STATES or last.upper() in CA_PROVINCES.values()):
-        return 1
+        code = last.upper()
+        try:
+            countries = _load_index(folder)["countries"]
+            if code not in countries:
+                return 1
+            abroad, home = _where_named(folder, norm(parts[0]), code)
+        except (Failure, OSError):
+            return 1
+        return 0 if abroad and not home else 1
     key = norm(last)
     if key in HOME:
         return 1
     if key in ALIASES:
         return 0
-    folder = folder or os.path.join(os.environ.get("PHOTOSHELL_DATA_DIR")
-                                    or os.path.join(os.path.expanduser("~"), ".local", "share", "photoshell"),
-                                    "geonames")
     try:
         countries = _load_index(folder)["countries"]
     except Failure:
@@ -343,6 +387,9 @@ def main(argv):
     except Failure as exc:
         print("Error: %s" % exc, file=sys.stderr)
         return 2
+    except Stopped:
+        print("Stopped: the offline places weren't changed", file=sys.stderr)
+        return 143
 
 
 if __name__ == "__main__":
