@@ -416,3 +416,32 @@ def test_ingest_sweeps_stale_temp_files(tmp_path, card):
     proc = _run(tmp_path, card)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not stale.exists() and _temps(shoot) == []
+
+
+def test_ingest_reads_the_card_once_per_file(tmp_path, card):
+    """2.4.1: the card's file is hashed while it's copied; sha256sum reads only the copy back."""
+    import shutil
+    from script_helpers import write_stub
+    bin_dir = tmp_path / "bin"
+    log = tmp_path / "sha.log"
+    write_stub(bin_dir, "sha256sum", 'echo "$@" >> "$SHA_LOG"; exec "$REAL_SHA" "$@"')
+    proc = _run(tmp_path, card, stub_dir=bin_dir, env={"REAL_SHA": shutil.which("sha256sum"), "SHA_LOG": str(log)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = log.read_text().splitlines()
+    assert calls and not any(str(card) in c for c in calls), calls          # never the card's files
+    assert all(".ps-ingest" in c for c in calls)
+    assert _media(_shoot(tmp_path)) == ALL
+
+
+def test_ingest_reports_progress_inside_a_large_file(tmp_path):
+    root = tmp_path / "card"
+    folder = root / "DCIM" / "100NCZ_9"
+    make_jpeg(folder / "DSC_0001.JPG", _shot(1))
+    big = folder / "DSC_0002.MOV"
+    big.write_bytes(os.urandom(40 << 20))
+    proc = ingest(root, "--library", tmp_path / "lib", "--name", "Big", "--date", "2026-10-10")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    inside = [p for p in lines(proc, "progress") if p.get("file") == "DSC_0002.MOV" and "bytes" in p]
+    assert len(inside) >= 2, lines(proc, "progress")
+    done = [p["bytes"] for p in inside]
+    assert done == sorted(done) and done[-1] <= os.path.getsize(folder / "DSC_0001.JPG") + (40 << 20)

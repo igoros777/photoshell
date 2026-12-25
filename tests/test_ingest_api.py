@@ -182,3 +182,9 @@ def test_failed_ingest_removes_the_empty_shoot_folder(client, tmp_path, card, mo
     _wait(r.get_json()["job_id"])
     assert shoot.is_dir() and (shoot / "notes").is_dir()
     shutil.rmtree(shoot)
+
+
+def test_progress_lines_keep_the_bytes_done():
+    p = app_module._parse_progress('@@progress {"i": 2, "n": 5, "file": "DSC_0002.MOV", "bytes": 16777216}')
+    assert p == {"i": 2, "n": 5, "file": "DSC_0002.MOV", "bytes": 16777216}
+    assert "bytes" not in app_module._parse_progress('@@progress {"i": 1, "n": 2, "file": "a", "bytes": "x"}')

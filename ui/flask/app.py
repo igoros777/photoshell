@@ -223,7 +223,11 @@ def _parse_progress(line):
     i, n = data.get("i"), data.get("n")
     if not isinstance(i, int) or not isinstance(n, int) or isinstance(i, bool) or isinstance(n, bool):
         return None
-    return {"i": i, "n": n, "file": str(data.get("file", ""))}
+    out = {"i": i, "n": n, "file": str(data.get("file", ""))}
+    done = data.get("bytes")
+    if isinstance(done, int) and not isinstance(done, bool) and done >= 0:
+        out["bytes"] = done                 # (ingest: how far into the run's bytes, within a large file)
+    return out
 
 
 def _parse_at_line(line, kind):

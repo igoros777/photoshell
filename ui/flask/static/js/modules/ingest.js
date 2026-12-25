@@ -61,6 +61,11 @@ export function cullFolder(files) {
   return any.length ? any[0][0] : null;
 }
 
+// How many bytes the ingest has copied: its finished files, or further into a large one.
+export function copiedBytes(result, progress) {
+  return Math.max((result && result.bytes_copied) || 0, (progress && progress.bytes) || 0);
+}
+
 export function formatRate(bytes, seconds) {
   if (!(seconds > 0)) return "";
   const rate = bytes / seconds;
@@ -350,9 +355,9 @@ export function initIngest({ store, legacy, settings = null, doc = document, win
     buttons();
     const done = await follow(job, (data, seconds) => {
       const result = data.result || {};
-      const copied = result.bytes_copied || 0;
-      bar.value = copied;
       const p = data.progress;
+      const copied = copiedBytes(result, p);
+      bar.value = copied;
       const at = p ? `${formatCount(p.i)} of ${formatCount(p.n)}: ${p.file}` : "";
       rateText.textContent = [at, formatRate(copied, seconds), etaText(copied, total, seconds)].filter(Boolean).join(" \u00b7 ");
     });

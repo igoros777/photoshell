@@ -24,7 +24,8 @@ gets "name (N).ext" (action "clash"), and every file of its pair (same name
 in the same card folder) gets the same N.
 
 A real run copies each file to ``.<name>.ps-ingest`` beside its destination,
-compares sha256sum's hash of the copy and of the card's file (one retry),
+hashing the card's bytes as it reads them (the card is read once), syncs the
+copy to disk, compares sha256sum's hash of the copy with the card's (one retry),
 gives the copy the card file's modification time and only then its name,
 never replacing a file. Each verified file is printed
 (``@@ingested {"src","dest","sha256","id","kind","size"}``) and added to the
@@ -34,6 +35,7 @@ ingest records. A cancelled run leaves no temporary file behind.
 import argparse
 import datetime
 import errno
+import hashlib
 import json
 import os
 import re
@@ -570,8 +572,39 @@ def _place(tmp, dest):
     os.unlink(tmp)
 
 
-def copy_one(e):
-    """Copy, check and name one file; returns its SHA-256. CopyFailed says why not."""
+CHUNK = 4 << 20
+PROGRESS_EVERY = 16 << 20         # a progress line per 16 MB of a large file
+
+
+def _copy_hashing(src, tmp, progress=None):
+    """Copy ``src`` to ``tmp``, hashing the card's bytes as they're read (the card is read once);
+    the copy is synced to disk and dropped from the page cache, so checking it reads the disk."""
+    h = hashlib.sha256()
+    done = reported = 0
+    with open(src, "rb") as fi, open(tmp, "wb") as fo:
+        while True:
+            block = fi.read(CHUNK)
+            if not block:
+                break
+            h.update(block)
+            fo.write(block)
+            done += len(block)
+            if progress and done - reported >= PROGRESS_EVERY:
+                reported = done
+                progress(done)
+        fo.flush()
+        os.fsync(fo.fileno())
+        if hasattr(os, "posix_fadvise"):
+            try:
+                os.posix_fadvise(fo.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass                  # (not every volume takes the hint)
+    return h.hexdigest()
+
+
+def copy_one(e, progress=None):
+    """Copy, check and name one file; returns its SHA-256. CopyFailed says why not.
+    ``progress(bytes)``: called as a large file is copied."""
     dest = e["dest"]
     folder = os.path.dirname(dest)
     os.makedirs(folder, exist_ok=True)
@@ -580,9 +613,8 @@ def copy_one(e):
     try:
         digest = None
         for _ in range(2):
-            with open(e["src"], "rb") as fi, open(tmp, "wb") as fo:
-                shutil.copyfileobj(fi, fo, 4 << 20)
-            src_hash, copy_hash = sha256(e["src"], tmp)
+            src_hash = _copy_hashing(e["src"], tmp, progress)
+            (copy_hash,) = sha256(tmp)
             if src_hash and src_hash == copy_hash:
                 digest = src_hash
                 break
@@ -648,9 +680,11 @@ def copy_all(entries, summary, args):
         if summary["new"]:
             _create_shoot(args, summary)
         for i, e in enumerate(todo, 1):
-            machine("progress", {"i": i, "n": len(todo), "file": os.path.basename(e["src"])})
+            name = os.path.basename(e["src"])
+            machine("progress", {"i": i, "n": len(todo), "file": name})
             try:
-                digest = copy_one(e)
+                digest = copy_one(e, lambda b, i=i, name=name, base=done_bytes: machine(
+                    "progress", {"i": i, "n": len(todo), "file": name, "bytes": base + b}))
             except (CopyFailed, OSError) as exc:
                 failed += 1
                 reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)

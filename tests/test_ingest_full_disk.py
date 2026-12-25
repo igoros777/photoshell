@@ -54,15 +54,16 @@ def test_ingest_stops_cleanly_when_the_disk_fills(engine, card, tmp_path, capsys
     lib.mkdir()
     before = tree(card)
     calls = []
-    real = engine.shutil.copyfileobj
+    real = engine._copy_hashing
 
-    def full_after_one(src, dst, length=0):
+    def full_after_one(src, tmp, progress=None):
         calls.append(1)
         if len(calls) == 1:
-            return real(src, dst, length)
-        dst.write(src.read(10))                        # a partial copy, then the disk is full
+            return real(src, tmp, progress)
+        with open(src, "rb") as fi, open(tmp, "wb") as fo:
+            fo.write(fi.read(10))                      # a partial copy, then the disk is full
         raise OSError(errno.ENOSPC, "No space left on device")
-    monkeypatch.setattr(engine.shutil, "copyfileobj", full_after_one)
+    monkeypatch.setattr(engine, "_copy_hashing", full_after_one)
     rc, out = _main(engine, card, lib, capsys, monkeypatch)
     assert rc == 3 and "the destination is full" in out.out
     shoot = lib / "2026-10-10 Winterthur"

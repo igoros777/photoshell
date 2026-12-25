@@ -71,3 +71,12 @@ test("cameraInputs: a camera the config doesn't list asks where it goes, and kee
                    [{ model: "Canon EOS R5", value: "photo_cameras/R5" }]);
   assert.deepEqual(cameraInputs(mapped, new Map()), []);
 });
+
+import { copiedBytes } from "../../ui/flask/static/js/modules/ingest.js";
+
+test("copiedBytes: the finished files' bytes, or further into a large file", () => {
+  assert.equal(copiedBytes({ bytes_copied: 100 }, null), 100);
+  assert.equal(copiedBytes({ bytes_copied: 100 }, { i: 2, n: 3, bytes: 16777316 }), 16777316);
+  assert.equal(copiedBytes({ bytes_copied: 500 }, { i: 2, n: 3, bytes: 300 }), 500);
+  assert.equal(copiedBytes({}, undefined), 0);
+});
