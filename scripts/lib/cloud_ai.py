@@ -672,7 +672,7 @@ def cmd_prefetch(args):
         if fields:
             jobs.append((path, fields))
     if not jobs:
-        _say("Cloud: nothing to ask %s" % label)
+        _say("Cloud: nothing new to ask %s (answered already, or nothing to fill in)" % label)
         return 0
     if not key:
         _say("Cloud: no key for %s (Settings \u203a AI)" % label)

@@ -163,7 +163,7 @@ def test_run_without_writes_has_record_but_no_snapshot(client, tmp_path, monkeyp
     monkeypatch.setattr(app_module, "build_pipeline", lambda data: [
         {"label": "Look", "cmd": ["bash", "-c", "echo looked"], "key": "look", "writes": False,
          "takes_files": False, "recursive": False}])
-    monkeypatch.setattr(app_module, "run_preflight", lambda enabled: {"ok": True, "missing": []})
+    monkeypatch.setattr(app_module, "run_preflight", lambda enabled, cloud_steps=(): {"ok": True, "missing": []})
     job = _wait(_post(client, "/api/run", {"photo_dir": str(photos), "enable_blur": True}).get_json()["job_id"])
     assert job["status"] == "done"
     run = _runs(client, photos)[0]

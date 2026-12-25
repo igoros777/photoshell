@@ -231,7 +231,7 @@ def test_parse_progress_survives_deep_nesting(tmp_path):
 def _slow_pipeline(monkeypatch):
     monkeypatch.setattr(app_module, "build_pipeline",
                         lambda data: [{"label": "Slow", "cmd": ["bash", "-c", "sleep 5"]}])
-    monkeypatch.setattr(app_module, "run_preflight", lambda enabled: {"ok": True, "missing": []})
+    monkeypatch.setattr(app_module, "run_preflight", lambda enabled, cloud_steps=(): {"ok": True, "missing": []})
 
 
 def test_run_conflict_returns_409(client, tmp_path, monkeypatch):

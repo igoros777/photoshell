@@ -36,6 +36,7 @@ WORKFLOW="description"
 WORKFLOW_EXPLICIT=0
 SELECTED_PROMPT_ID=""
 LIST_PROMPTS_ONLY=0
+PRINT_PROMPT=0         # --print-prompt: print the prompt this run would use, and exit
 PROMPT_FILE_OVERRIDE=""
 OVERWRITE=0
 SUGGEST=0              # --suggest: print @@suggest lines (the web UI's inbox), write nothing
@@ -108,6 +109,7 @@ Options:
   -p, --prompt-id ID         Use prompt ID from active workflow prompt file
                              (0 = built-in fallback)
       --list-prompts         List prompts from active workflow prompt file and exit
+      --print-prompt         Print the prompt this run would use, and exit
       --prompt-file FILE     Prompt file path for active workflow
                              (default description: ${DESCRIPTION_PROMPT_FILE_DEFAULT})
                              (default keywords:    ${KEYWORDS_PROMPT_FILE_DEFAULT})
@@ -308,10 +310,25 @@ configure_prompt() {
   fi
 }
 
+# A cloud model (cloud:<provider>/<model>) is asked through lib/cloud_ai.py,
+# with the plan, cache and key PhotoShell's web UI gives the run.
+CLOUD_AI="$(cd "$(dirname "${_ps_self}")" && pwd)/lib/cloud_ai.py"
+is_cloud_model() { [[ "${MODEL}" == cloud:* ]]; }
+
+cloud_field() {
+  case "${WORKFLOW}" in
+    description) printf 'caption' ;;
+    *) printf '%s' "${WORKFLOW}" ;;
+  esac
+}
+
 check_requirements() {
   command -v find >/dev/null 2>&1 || die "find is required but not found in PATH"
-  if [[ "${DRY_RUN}" -eq 0 ]]; then
+  if [[ "${DRY_RUN}" -eq 0 ]] && ! is_cloud_model; then
     command -v ollama >/dev/null 2>&1 || die "ollama is required but not found in PATH"
+  fi
+  if [[ "${DRY_RUN}" -eq 0 ]] && is_cloud_model && [[ ! -f "${PHOTOSHELL_AI_PLAN:-}" ]]; then
+    die "${MODEL} runs from PhotoShell's web UI (the run's plan and key come from there)"
   fi
   command -v exiftool >/dev/null 2>&1 || die "exiftool is required but not found in PATH"
 }
@@ -417,6 +434,15 @@ extract_location_from_user_comment() {
   printf '%s' "${location_value}"
 }
 
+# The place of FILE's GPS position from the shared reverse geocoder, or nothing
+gps_place() {
+  local file="$1" out lat="" lon=""
+  out="$(exiftool -q -q -n -s3 -GPSLatitude -GPSLongitude "${file}" 2>/dev/null)" || return 0
+  { IFS= read -r lat; IFS= read -r lon; } <<< "${out}" || true
+  [[ -n "${lat}" && -n "${lon}" ]] || return 0
+  ps_geocode_reverse "${lat}" "${lon}" 2>/dev/null || true
+}
+
 render_prompt_for_file() {
   local file="$1"
   # Accept optional pre-read user_comment to avoid redundant exiftool calls
@@ -437,6 +463,8 @@ render_prompt_for_file() {
       location_value="${user_comment##*|}"
       location_value="$(trim_edges "${location_value}")"
     fi
+    # no photo summary: its GPS through the reverse geocoder (Geocod.io or the offline places)
+    [[ -z "${location_value:-}" ]] && location_value="$(gps_place "${file}")"
     [[ -z "${location_value:-}" ]] && location_value="${LOCATION_FALLBACK_TEXT}"
     # The ollama CLI attaches the first "/...jpg" span it finds in the prompt;
     # a "/" in the location would start that span inside the text.
@@ -503,6 +531,13 @@ generate_model_output() {
   # Accept optional pre-read user_comment to avoid redundant exiftool calls
   local cached_comment="${2:-}"
   local output rendered_prompt staged
+
+  if is_cloud_model; then
+    # (asked during the prefetch, all fields in one request; asked now when it failed then)
+    "${PHOTOSHELL_PYTHON:-python3}" "${CLOUD_AI}" get --plan "${PHOTOSHELL_AI_PLAN}" \
+      --cache "${PHOTOSHELL_AI_CACHE}" --file "${file}" --field "$(cloud_field)"
+    return
+  fi
 
   rendered_prompt="$(render_prompt_for_file "${file}" "${cached_comment}")"
 
@@ -925,6 +960,10 @@ while [[ $# -gt 0 ]]; do
       LIST_PROMPTS_ONLY=1
       shift
       ;;
+    --print-prompt)
+      PRINT_PROMPT=1
+      shift
+      ;;
     --prompt-file)
       [[ $# -lt 2 ]] && die "missing value for $1"
       PROMPT_FILE_OVERRIDE="$2"
@@ -954,6 +993,10 @@ fi
 select_workflow_settings
 
 configure_prompt
+if [[ "${PRINT_PROMPT}" -eq 1 ]]; then
+  printf '%s\n' "${PROMPT_TEXT}"
+  exit 0
+fi
 
 check_requirements
 
@@ -1007,7 +1050,26 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
 elif [[ "${SUGGEST}" -eq 1 ]]; then
   log "Suggestions only: the model's text goes to the AI inbox; no photo is written"
 fi
+# A cloud model: every photo asked first, a few at a time, all the run's fields
+# in one request; the loop below then takes each answer from the cache.
+cloud_prefetch() {
+  is_cloud_model || return 0
+  [[ "${DRY_RUN}" -eq 0 && "${#IMAGE_FILES[@]}" -gt 0 ]] || return 0
+  local list rc=0
+  list="$(mktemp)"
+  printf '%s\n' "${IMAGE_FILES[@]}" > "${list}"
+  "${PHOTOSHELL_PYTHON:-python3}" "${CLOUD_AI}" prefetch --plan "${PHOTOSHELL_AI_PLAN}" \
+    --cache "${PHOTOSHELL_AI_CACHE}" --files-from "${list}" || rc=$?
+  rm -f "${list}"
+  case "${rc}" in
+    0|3) return 0 ;;                  # (3: the photos that failed are asked again below)
+    143) exit 143 ;;
+    *) die "${MODEL} couldn't be asked (see above)" ;;
+  esac
+}
+
 init_stage_dir
+cloud_prefetch
 process_images
 FAILED=$((FAILED + PS_FAILED))
 

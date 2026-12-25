@@ -167,7 +167,7 @@ def test_runs_list_reports_live_job_status(client, tmp_path, monkeypatch):
     monkeypatch.setattr(app_module, "build_pipeline", lambda data: [
         {"label": "Slow", "cmd": ["bash", "-c", "sleep 3"], "key": "slow", "writes": False,
          "takes_files": False, "recursive": False}])
-    monkeypatch.setattr(app_module, "run_preflight", lambda enabled: {"ok": True, "missing": []})
+    monkeypatch.setattr(app_module, "run_preflight", lambda enabled, cloud_steps=(): {"ok": True, "missing": []})
     job_id = _post(client, "/api/run", {"photo_dir": str(photos), "enable_blur": True}).get_json()["job_id"]
     time.sleep(0.5)
     listed = client.get("/api/runs", query_string={"dir": str(photos)}).get_json()["runs"][0]

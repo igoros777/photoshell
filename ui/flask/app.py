@@ -542,7 +542,7 @@ def _execute_steps(job_id, steps, cwd, recorder=None, folder_name=None, file_lis
             if catalog_lock is None:
                 return "cancelled", None
         try:
-            rc = _run_step(job_id, i, step["cmd"], cwd, env)
+            rc = _run_step(job_id, i, step["cmd"], cwd, dict(env, **(step.get("env") or {})))
         finally:
             if catalog_lock:
                 job_manager.finish(catalog_lock, "done")
@@ -1058,6 +1058,68 @@ def _gps_pair(value):
     return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
+ANNOTATE_PREFIXES = {"enable_annotate_desc": "desc", "enable_annotate_kw": "kw", "enable_annotate_hl": "hl"}
+
+
+def _is_cloud_model(model):
+    return isinstance(model, str) and model.startswith("cloud:")
+
+
+def _cloud_tag(step, data, prefix, field):
+    """An Annotate step on a cloud model: which model and field (the job's plan, _attach_cloud)."""
+    model = data.get(prefix + "_model")
+    if _is_cloud_model(model):
+        step["cloud_model"] = model
+        step["cloud_field"] = field
+        step["cloud_overwrite"] = bool(data.get(prefix + "_overwrite"))
+    return step
+
+
+def _attach_cloud(steps, data, temp):
+    """Give the Annotate steps on a cloud model their run's plan, cache and key.
+
+    Every step on the same model shares one plan (each field with the prompt the
+    step resolves, Overwrite and Send to the inbox) and one cache, so a photo
+    goes up once for all of them. Returns (error, [folders made]); the folders
+    go away with the job."""
+    lib = ai_keys.cloud_lib()
+    made = []
+    by_model = {}
+    for step in steps:
+        if step.get("cloud_model"):
+            by_model.setdefault(step["cloud_model"], []).append(step)
+    for model_id, group in by_model.items():
+        try:
+            provider = lib.parse_id(model_id)[0]
+        except ValueError:
+            return "Unknown cloud model: %s" % model_id, made
+        key = ai_keys.get(provider)
+        label = (lib.MODELS.get(model_id) or {}).get("label", model_id)
+        if not key:
+            return ("Add a %s key in Settings \u203a AI to use %s" % (lib.PROVIDER_LABELS[provider], label)), made
+        folder = tempfile.mkdtemp(prefix="photoshell-ai-")
+        temp.append(folder)
+        made.append(folder)
+        fields = {}
+        for step in group:
+            proc = subprocess.run(step["cmd"] + ["--print-prompt"], capture_output=True, text=True, timeout=60,
+                                  env=_step_env())
+            prompt = proc.stdout.strip()
+            if proc.returncode != 0 or not prompt:
+                return "Couldn't read the %s prompt: %s" % (step["cloud_field"], proc.stderr.strip()[:200]), made
+            fields[step["cloud_field"]] = {"prompt": prompt, "overwrite": step["cloud_overwrite"],
+                                           "suggest": bool(step.get("suggest"))}
+        plan = {"model": model_id, "fallback": str(data.get("location_override") or "").strip(), "fields": fields}
+        plan_path = os.path.join(folder, "plan.json")
+        with open(plan_path, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh, ensure_ascii=False)
+        env = {"PHOTOSHELL_AI_PLAN": plan_path, "PHOTOSHELL_AI_CACHE": os.path.join(folder, "cache"),
+               "PHOTOSHELL_AI_KEY": key, "PHOTOSHELL_PYTHON": sys.executable}
+        for step in group:
+            step["env"] = env
+    return None, made
+
+
 def _suggest_step(label, cmd, data):
     """An Annotate step whose text goes to the AI inbox (--suggest) instead of the photos."""
     cmd = cmd + ["--suggest"]
@@ -1153,8 +1215,8 @@ def _build_step(key, data):
         if data.get("desc_file"):
             cmd += ["--file", data["desc_file"]]
         if data.get("desc_inbox"):
-            return _suggest_step("Annotate (Description)", cmd, data)
-        return {"label": "Annotate (Description)", "cmd": cmd}
+            return _cloud_tag(_suggest_step("Annotate (Description)", cmd, data), data, "desc", "caption")
+        return _cloud_tag({"label": "Annotate (Description)", "cmd": cmd}, data, "desc", "caption")
 
     if key == "enable_annotate_kw" and data.get(key):
         cmd = ["bash", _script("annotate_photos_with_ollama.sh"), "--keywords"]
@@ -1167,8 +1229,8 @@ def _build_step(key, data):
         if data.get("kw_file"):
             cmd += ["--file", data["kw_file"]]
         if data.get("kw_inbox"):
-            return _suggest_step("Annotate (Keywords)", cmd, data)
-        return {"label": "Annotate (Keywords)", "cmd": cmd}
+            return _cloud_tag(_suggest_step("Annotate (Keywords)", cmd, data), data, "kw", "keywords")
+        return _cloud_tag({"label": "Annotate (Keywords)", "cmd": cmd}, data, "kw", "keywords")
 
     if key == "enable_annotate_hl" and data.get(key):
         cmd = ["bash", _script("annotate_photos_with_ollama.sh"), "--headline"]
@@ -1181,8 +1243,8 @@ def _build_step(key, data):
         if data.get("hl_file"):
             cmd += ["--file", data["hl_file"]]
         if data.get("hl_inbox"):
-            return _suggest_step("Annotate (Headline)", cmd, data)
-        return {"label": "Annotate (Headline)", "cmd": cmd}
+            return _cloud_tag(_suggest_step("Annotate (Headline)", cmd, data), data, "hl", "headline")
+        return _cloud_tag({"label": "Annotate (Headline)", "cmd": cmd}, data, "hl", "headline")
 
     if key == "enable_blur" and data.get(key):
         cmd = ["bash", _script("detect_blurry_photos.sh")]
@@ -1485,7 +1547,7 @@ def _check_tool(name):
     return bool(shutil.which(name)), name
 
 
-def run_preflight(enabled_steps):
+def run_preflight(enabled_steps, cloud_steps=()):
     """Check that all required tools for enabled steps are available.
 
     Returns a dict with:
@@ -1497,6 +1559,8 @@ def run_preflight(enabled_steps):
     tool_steps = {}  # tool -> set of step labels
     for key in enabled_steps:
         deps = STEP_TOOL_DEPS.get(key, [])
+        if key in cloud_steps:                      # (an Annotate step on a cloud model: no Ollama)
+            deps = [d for d in deps if d != "ollama"]
         for tool in deps:
             if tool not in tool_steps:
                 tool_steps[tool] = set()
@@ -4121,7 +4185,8 @@ def api_preflight():
     enabled = [k for k in DEFAULT_STEP_ORDER if data.get(k)]
     if not enabled:
         return jsonify({"ok": True, "tools": {}, "missing": []})
-    return jsonify(run_preflight(enabled))
+    cloud = {k for k, prefix in ANNOTATE_PREFIXES.items() if _is_cloud_model(data.get(prefix + "_model"))}
+    return jsonify(run_preflight(enabled, cloud))
 
 
 @app.route("/api/advisory", methods=["POST"])
@@ -4269,6 +4334,9 @@ class _TempFiles(list):
 
     def remove(self):
         for path in self:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+                continue
             try:
                 os.unlink(path)
             except OSError:
@@ -4352,6 +4420,9 @@ def _api_run(temp):
             data["_suggest_exclude"] = _write_file_list(skipped)
             temp.append(data["_suggest_exclude"])
             steps = build_pipeline(data)
+    problem, ai_dirs = _attach_cloud(steps, data, temp)
+    if problem:
+        return jsonify({"error": problem}), 400
     # A writing step that can't take a file list changes every photo in the
     # folder: with selected photos, the user confirms that first.
     whole = [s["label"] for s in steps if s.get("writes") and not s.get("takes_files")]
@@ -4362,7 +4433,8 @@ def _api_run(temp):
 
     # Preflight: abort early if required tools are missing
     enabled = [k for k in DEFAULT_STEP_ORDER if data.get(k)]
-    preflight = run_preflight(enabled)
+    preflight = run_preflight(enabled, {k for k, prefix in ANNOTATE_PREFIXES.items()
+                                        if _is_cloud_model(data.get(prefix + "_model"))})
     if not preflight["ok"]:
         lines = ["Missing required tools:"]
         for m in preflight["missing"]:
@@ -4454,6 +4526,8 @@ def _api_run(temp):
             include_originals=data.get("include_originals") is True)
     except FolderBusy as busy:
         return _busy_response(busy)
+    if ai_dirs:
+        job_manager.update(job_id, ai_dir=ai_dirs[0])        # (the cloud plan and cache: removed with the job)
     recorder = None
     run = None
     file_list = None
