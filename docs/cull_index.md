@@ -15,6 +15,7 @@ python3 scripts/lib/cull_index.py "/photos/2026-10-10 Winterthur/originals/photo
 | `FOLDER` | The folder to score. Its index is `FOLDER/.photoshell/cull.json`. |
 | `--files-from LIST` | Score only the files listed in LIST, one path per line (absolute, or relative to FOLDER). Files outside FOLDER are left out with a warning. Default: every photo below FOLDER, leaving out hidden folders and `_rejects`. |
 | `--workers N` | Photos scored side by side (default: the number of CPUs, at most 8). |
+| `--retry-errors` | Read again the photos that couldn't be read before (the Cull's **Try again**). |
 
 ## What Each Photo Gets
 
@@ -25,13 +26,13 @@ python3 scripts/lib/cull_index.py "/photos/2026-10-10 Winterthur/originals/photo
 | Capture time | `DateTimeOriginal` with `SubSecTimeOriginal`, in seconds. A photo without one has none. |
 | Focus point | The camera's AF point when the file records one (Nikon's `AFAreaXPosition`/`AFAreaYPosition`), turned upright. Otherwise the most detailed part of the frame (the sharpest cell of an 8×8 grid). The Cull's Z shows a 100% crop there. |
 
-A camera RAW is read from its embedded JPEG (`JpgFromRaw`, else `PreviewImage`); without one, from the file itself when Pillow can read it.
+A camera RAW is read from its embedded JPEG (`JpgFromRaw`, else `PreviewImage`); without one, from the largest image in the file that Pillow can read. A RAW with nothing larger than a thumbnail (under 1000 px) gets an error entry rather than a score from the thumbnail.
 
 ## When A Photo Is Scored Again
 
 A photo's scores stay while it's the same photo: the same size and modification time, or the same `DateTimeOriginal` and camera `Model`. Writing a star, a caption or GPS into the file keeps its scores. A different photo copied over it (another capture time) is scored again.
 
-A file that can't be read gets an error entry and isn't retried until it changes.
+A file that can't be read gets an error entry and isn't retried until it changes, or until you ask (`--retry-errors`; **Try again** in the Cull).
 
 ## Output And Exit Codes
 

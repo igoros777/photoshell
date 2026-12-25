@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.4.1 — 2026-12-24
+
+Fifteen small fixes left over from 2.3 and 2.4.
+
+### Ingest and places
+- **Ingest reads the card once per file and checks the copy on disk.** The card's hash is worked out while copying; the copy is synced to disk (and dropped from memory) before it's read back and compared.
+- **Progress inside large files**: the bar and MB/s move during a long video, not only between files.
+- A file skipped because the ingest records already have it passes its `name (N)` on, so a partner copied later gets the same number.
+- **Two-letter codes shared by a country and a US state or Canadian province** (NL, PE, DE, IN…) now go by where the place is, when the offline places are installed: "Amsterdam, NL" is looked up offline as the Netherlands, "St. John's, NL" stays Newfoundland.
+- A cancelled Offline places download leaves no `.geonames-*` folder behind, and a new download clears any a crash left.
+- The pre-run checks (missing GPS, captions already there…) read a RAW's sidecar values.
+
+### Cull
+- The catalog leaves `_rejects` out, so the library's photo count matches what the page shows. Run **Update** once to drop rejects indexed by 2.4.0.
+- Every file with a shot's name moves with it: a DNG made from the NEF beside the NEF+JPG pair, a TIFF beside a NEF.
+- **Try again** for shots that couldn't be read (a file locked for a moment); they used to stay unscored until the file changed.
+- A failed edit shows the shot as it's saved (two quick presses collapsed into one save could show the first press's stars).
+- The viewer's **Similar** uses the Cull's Similarity setting.
+- A RAW without an embedded JPEG is scored from its largest image, and is reported (not scored from a thumbnail) when it has nothing larger.
+- At most two 100% crops are cut at a time (each decodes the whole frame); the index is pruned of missing files once at the end of a run; a cancel during the last save leaves no temporary file.
+
 ## 2.4.0 — 2026-12-24
 
 The first pass after the card dump, before Lightroom: a Cull tab that puts a shoot's shots in scenes, marks the sharpest of each, rates and rejects from the keyboard on both files of a NEF+JPG pair, and moves the rejects out of the shoot in one step you can undo.
