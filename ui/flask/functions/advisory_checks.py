@@ -90,9 +90,15 @@ def _run_exiftool_json(files, tags):
             return []
         if not proc.stdout:
             return []
-        return json.loads(proc.stdout.decode("utf-8", errors="replace"))
+        records = json.loads(proc.stdout.decode("utf-8", errors="replace"))
     except Exception:
         return []
+    try:
+        import sidecars                           # a RAW's sidecar values win, as everywhere else
+        overlaid = sidecars.with_sidecars({r.get("SourceFile", ""): r for r in records})
+        return [overlaid.get(r.get("SourceFile", ""), r) for r in records]
+    except Exception:  # noqa: BLE001 - the advisories are hints: the RAW's own values will do
+        return records
 
 
 def _pct(part, total):

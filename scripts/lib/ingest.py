@@ -420,6 +420,17 @@ def _suffixed(path, n):
     return "%s (%d)%s" % (base, n, ext)
 
 
+def _suffix_of(recorded, plain):
+    """The N of "name (N).ext" when ``recorded`` is ``plain``'s name with it (1 for the plain
+    name itself), else None (renamed since)."""
+    name, want = os.path.basename(str(recorded or "")), os.path.basename(plain)
+    if name == want:
+        return 1
+    stem, ext = os.path.splitext(want)
+    m = re.fullmatch(re.escape(stem) + r" \((\d+)\)" + re.escape(ext), name)
+    return int(m.group(1)) if m else None
+
+
 def _already_there(entries, shoot):
     """Mark what the shoot already has as "skip" and pick "name (N)" for new
     shots whose name is taken (the same N for every file of a pair)."""
@@ -444,7 +455,9 @@ def _already_there(entries, shoot):
     records = read_exif(sorted({p for c in found.values() for p, _ in c}))
     for e in wanted:
         if _card_key(e) in known:
-            e.update(action="skip", dest=known[_card_key(e)] or e["dest"], suffix=None)
+            recorded = known[_card_key(e)] or e["dest"]
+            # the record's "name (N)" is the pair's number: a partner copied now takes it too
+            e.update(action="skip", dest=recorded, suffix=_suffix_of(recorded, e["dest"]))
             continue
         e["suffix"] = None
         name = os.path.basename(e["src"])

@@ -445,3 +445,22 @@ def test_ingest_reports_progress_inside_a_large_file(tmp_path):
     assert len(inside) >= 2, lines(proc, "progress")
     done = [p["bytes"] for p in inside]
     assert done == sorted(done) and done[-1] <= os.path.getsize(folder / "DSC_0001.JPG") + (40 << 20)
+
+
+def test_a_skip_from_the_records_keeps_its_suffix_for_the_partner(tmp_path, card):
+    """2.4.1: the JPG went in as "DSC_0001 (2).JPG" (a clash); its NEF, copied later, takes (2) too."""
+    shoot = _shoot(tmp_path)
+    other = dict(Z9, DateTimeOriginal="2025:01:01 09:00:00", SubSecTimeOriginal="99")
+    make_jpeg(shoot / Z9_DIR / "photos/jpg/DSC_0001.JPG", other)            # another shot's JPG of that name
+    assert ingest(card, "--shoot", shoot).returncode == 0
+    nef = shoot / Z9_DIR / "photos/raw/DSC_0001 (2).NEF"
+    assert nef.exists()
+    # the NEF never made it (an ingest stopped before it): gone, and not in the records
+    nef.unlink()
+    kept = [e for e in _manifest(shoot) if not e["dest"].endswith("DSC_0001 (2).NEF")]
+    (shoot / ".photoshell" / "ingested.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept))
+    proc = ingest(card, "--shoot", shoot)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    plan = by_name(proc)
+    assert plan["DSC_0001.JPG"]["action"] == "skip"
+    assert plan["DSC_0001.NEF"]["dest"].endswith("/photos/raw/DSC_0001 (2).NEF"), plan["DSC_0001.NEF"]
