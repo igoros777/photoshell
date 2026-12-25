@@ -353,6 +353,51 @@ document.addEventListener("DOMContentLoaded", function() {
             reason: "Set GPS Location provides coordinates that Geo Rename uses for location-based filenames."
         },
         {
+            before: "enable_gps_set_loc",
+            after: "enable_annotate_desc",
+            reason: "Set GPS Location writes the coordinates behind a photo's place. Run it first so the description prompt can include the location."
+        },
+        {
+            before: "enable_gps_set_loc",
+            after: "enable_annotate_kw",
+            reason: "Set GPS Location writes the coordinates behind a photo's place. Run it first so location keywords are accurate."
+        },
+        {
+            before: "enable_gps_set_loc",
+            after: "enable_annotate_hl",
+            reason: "Set GPS Location writes the coordinates behind a photo's place. Run it first so the headline prompt can include the location."
+        },
+        {
+            before: "enable_gps_set_loc",
+            after: "enable_gopro",
+            reason: "Set GPS Location provides coordinates that GoPro Geo Rename uses for location-based names."
+        },
+        {
+            before: "enable_sync_exif",
+            after: "enable_annotate_desc",
+            reason: "Sync EXIF brings the camera's GPS and EXIF to the exports, clearing their tags first: run after Annotate, it would erase the new descriptions."
+        },
+        {
+            before: "enable_sync_exif",
+            after: "enable_annotate_kw",
+            reason: "Sync EXIF brings the camera's GPS and EXIF to the exports, clearing their tags first: run after Annotate, it would erase the new keywords."
+        },
+        {
+            before: "enable_sync_exif",
+            after: "enable_annotate_hl",
+            reason: "Sync EXIF brings the camera's GPS and EXIF to the exports, clearing their tags first: run after Annotate, it would erase the new headlines."
+        },
+        {
+            before: "enable_sync_exif",
+            after: "enable_geo_rename",
+            reason: "Sync EXIF brings the camera's GPS to the exports, which Geo Rename uses for location-based filenames."
+        },
+        {
+            before: "enable_sync_exif",
+            after: "enable_gopro",
+            reason: "Sync EXIF brings the camera's GPS to the exports, which GoPro Geo Rename uses for location-based names."
+        },
+        {
             before: "enable_gps_gap_fill",
             after: "enable_annotate_desc",
             reason: "Descriptions reference location context. GPS must be filled first so the LLM prompt includes accurate location data."

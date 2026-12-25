@@ -545,3 +545,19 @@ def test_viewer_similar_list_has_a_name(client):
     assert _inside(tree, "ps-viewer-similar", container_id="ps-viewer")
     assert re.search(r'id="ps-viewer-similar"[^>]*aria-labelledby="ps-viewer-similar-label"', html)
     assert re.search(r'<ul[^>]*id="ps-viewer-similar-list"', html)
+
+
+# ---- 2.4.3: a GPS step placed after a step that uses GPS gets a step-order note ----
+
+GPS_STEPS = ("enable_gps_gap_fill", "enable_gps_set_loc", "enable_sync_exif")
+GPS_USERS = ("enable_annotate_desc", "enable_annotate_kw", "enable_annotate_hl", "enable_extract_summary",
+             "enable_geo_rename", "enable_gopro")
+
+
+def test_every_gps_step_comes_before_the_steps_that_use_gps():
+    app_js = (REPO / "ui" / "flask" / "static" / "js" / "app.js").read_text()
+    start = app_js.index("var ORDER_RULES = [")
+    block = app_js[start:app_js.index("];", start)]
+    pairs = set(re.findall(r'before: "(\w+)",\s*after: "(\w+)"', block))
+    missing = [(g, u) for g in GPS_STEPS for u in GPS_USERS if (g, u) not in pairs]
+    assert not missing, missing
