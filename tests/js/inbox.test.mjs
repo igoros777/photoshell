@@ -129,7 +129,7 @@ function startInbox(items) {
   const pushes = [];
   const edits = { push: (edit) => new Promise((resolve) => pushes.push({ edit, resolve })) };
   const toasts = [];
-  const legacy = { currentFolder: () => "/s/full", showToast: (t, kind) => toasts.push([t, kind]), refreshRuns() {} };
+  const legacy = { currentFolder: () => "/s/full", showToast: (t, kind, action) => toasts.push([t, kind, action]), refreshRuns() {} };
   const store = { get: () => ({ scope: "folder", library: "", showOriginals: false, thisLevelOnly: false, drawerTab: "inbox" }),
                   subscribe() {} };
   initInbox({ store, legacy, edits, doc: page.doc, win: page.win });
@@ -192,4 +192,40 @@ test("a save waiting behind a run in the folder says so; a failed save clears th
   await settle(12);
   assert.equal(page.els["ps-inbox-status"].hidden, true);
   assert.equal(page.els["ps-inbox-approve-all"].disabled, false);
+});
+
+test("savingStatus: an approval being undone", () => {
+  assert.deepEqual(savingStatus({ photos: 39, undo: true }), { text: "Undoing the approval of 39 photos\u2026", value: null });
+  assert.deepEqual(savingStatus({ photos: 1, undo: true, waiting: true }),
+                   { text: "Undoing the approval of 1 photo: waiting for the run in this folder to finish\u2026", value: null });
+  // an undo has no count of its own to show
+  assert.deepEqual(savingStatus({ photos: 39, undo: true, progress: null }), savingStatus({ photos: 39, undo: true }));
+});
+
+test("the toast's Undo: the inbox says the approval is being undone until it's done", async () => {
+  const { page, pushes, toasts, state } = startInbox([suggestion("A.JPG"), suggestion("B.JPG")]);
+  await settle();
+  const all = page.els["ps-inbox-approve-all"];
+  const status = page.els["ps-inbox-status"];
+  const text = page.els["ps-inbox-status-text"];
+  all.click();
+  await settle();
+  pushes[0].resolve({ ok: true, runId: "r1", dir: "/s" });
+  await settle(12);
+  const [, , undo] = toasts.find(([t]) => t === "Approved 2 photos");
+  assert.equal(status.hidden, true);
+  undo.onClick();
+  await settle();
+  assert.equal(pushes.length, 2);
+  assert.equal(pushes[1].edit.kind, "undo");
+  assert.equal(status.hidden, false);
+  assert.equal(text.textContent, "Undoing the approval of 2 photos\u2026");
+  // the cards left are still the user's to approve meanwhile
+  assert.notEqual(all.textContent, "Saving\u2026");
+  state({ state: "waiting", edit: pushes[1].edit });
+  assert.equal(text.textContent, "Undoing the approval of 2 photos: waiting for the run in this folder to finish\u2026");
+  pushes[1].resolve({ ok: true, runId: "u1", dir: "/s" });
+  await settle(12);
+  assert.equal(status.hidden, true);
+  assert.equal(toasts[toasts.length - 1][0], "Approval undone (the suggestions stay dismissed)");
 });

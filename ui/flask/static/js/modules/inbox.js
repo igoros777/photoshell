@@ -6,7 +6,8 @@
 // and can be undone; "Approve all" is one run. A field whose value changed
 // since the suggestion is marked and left out of "Approve all". While an
 // approval saves, the toolbar says how far its run has got (savingStatus) and
-// its cards wait, their controls off.
+// its cards wait, their controls off; so it does while the toast's Undo undoes
+// one.
 //
 // mergeKeywords(), defaultApproval(), approvable(), approvalEdit(),
 // listToChips(), chipsToList() and savingStatus() are pure and unit-tested;
@@ -129,10 +130,12 @@ const plural = (n, word = "photo") => `${formatCount(n)} ${word}${n === 1 ? "" :
 // (value: the bar's fraction, null when there's no count to show). progress is
 // the run's {i, n, file} (the script is on file i of n; with copies n counts
 // them too), null before its first photo, when the run records the photos for
-// undo. Past the last photo it works out what changed, for undo.
-export function savingStatus({ photos, progress = null, waiting = false }) {
-  const what = `Saving ${plural(photos)}`;
+// undo. Past the last photo it works out what changed, for undo. ``undo``:
+// the approval is being undone (an undo has no count to show).
+export function savingStatus({ photos, progress = null, waiting = false, undo = false }) {
+  const what = undo ? `Undoing the approval of ${plural(photos)}` : `Saving ${plural(photos)}`;
   if (waiting) return { text: `${what}: waiting for the run in this folder to finish\u2026`, value: null };
+  if (undo) return { text: `${what}\u2026`, value: null };
   const n = progress && progress.n > 0 ? progress.n : 0;
   if (!n) return { text: `${what}: recording ${photos === 1 ? "it" : "them"} for undo\u2026`, value: null };
   const i = Math.max(1, Math.min(progress.i, n));
@@ -159,7 +162,8 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
   const bar = $("ps-inbox-bar");
 
   let items = [];
-  // approvals saving now, oldest first: {id, paths: Set, photos, progress, waiting}
+  // approvals saving (or being undone, ``undo``) now, oldest first:
+  // {id, paths: Set (the cards that wait), photos, progress, waiting, undo}
   const saving = [];
   let saveId = 0;
   let reporting = null;        // the approval the status is about (the last that reported)
@@ -220,8 +224,9 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
     list.textContent = "";
     const shownItems = items.filter((it) => visibleFields(it).length);
     const ready = shownItems.filter((it) => visibleFields(it).some((f) => approvable(it).includes(f)));
-    approveAll.disabled = saving.length > 0 || !ready.length;
-    approveAll.textContent = saving.length ? "Saving\u2026"
+    const approving = saving.some((a) => !a.undo);
+    approveAll.disabled = approving || !ready.length;
+    approveAll.textContent = approving ? "Saving\u2026"
       : ready.length ? `Approve all (${formatCount(ready.length)})` : "Approve all";
     summary.textContent = n ? `${plural(n)} with suggestions` : "";
     const frag = doc.createDocumentFragment();
@@ -406,16 +411,21 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
                fields: Object.fromEntries(fields.filter((f) => draft[f] !== undefined).map((f) => [f, draft[f]])) };
     }).filter((a) => Object.keys(a.fields).length);
     if (!approvals.length) return;
-    const n = approvals.length;
     const paths = approvals.map((a) => a.path);
     // the status and the waiting cards stay until the approved fields have left the inbox
-    const mine = { id: ++saveId, paths: new Set(paths), photos: n, progress: null, waiting: false };
+    await tracked({ paths: new Set(paths), photos: approvals.length },
+                  (mine) => save(mine, approvals, { root, library, showOriginals }));
+  }
+
+  // Shows ``work(mine)`` (an approval's save, or its undo) in the status until it's done
+  async function tracked(what, work) {
+    const mine = { id: ++saveId, paths: new Set(), progress: null, waiting: false, undo: false, ...what };
     saving.push(mine);
     reporting = mine;
     render();
     renderSaving();
     try {
-      await save(mine, approvals, { root, library, showOriginals });
+      return await work(mine);
     } finally {
       saving.splice(saving.indexOf(mine), 1);
       render();
@@ -455,7 +465,8 @@ export function initInbox({ store, legacy, edits, doc = document, win = window }
       return;
     }
     const undo = { label: "Undo", onClick: async () => {
-      const reply = await edits.push({ kind: "undo", runId: result.runId, dir: result.dir, library: library || "", paths });
+      const reply = await tracked({ photos: n, undo: true }, (mine) => edits.push({
+        kind: "undo", runId: result.runId, dir: result.dir, library: library || "", paths, inboxSave: mine.id }));
       edited();
       legacy.showToast(reply.ok ? "Approval undone (the suggestions stay dismissed)" : reply.error || "Couldn't undo",
                        reply.ok ? "success" : "danger");
