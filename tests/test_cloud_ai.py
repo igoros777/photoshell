@@ -152,3 +152,75 @@ def test_the_curated_models():
     for bad in ("gemma3:27b", "cloud:nobody/x", "cloud:openai/"):
         with pytest.raises(ValueError):
             ai.parse_id(bad)
+
+
+# ---- Task 3: the image sent and its context ----
+
+import subprocess  # noqa: E402
+
+from script_helpers import make_jpeg, make_nef, needs_tools, write_tags  # noqa: E402
+
+
+@needs_tools("exiftool", "convert")
+def test_a_big_photo_goes_up_upright_resized_and_without_its_metadata(tmp_path):
+    ai = _mod()
+    path = tmp_path / "big.jpg"
+    Image.new("RGB", (6000, 4000), (90, 120, 160)).save(path, "JPEG", quality=80)
+    write_tags(path, {"Orientation#": 6, "GPSLatitude": 47.5, "GPSLatitudeRef": "N", "GPSLongitude": 8.72,
+                      "GPSLongitudeRef": "E", "Model": "NIKON Z 9"})
+    data = ai.prepare_image(str(path))
+    img = Image.open(io.BytesIO(data))
+    assert img.format == "JPEG" and img.size == (1045, 1568)            # turned upright (portrait), long edge 1568
+    assert not img.getexif() and "exif" not in img.info and "xmp" not in img.info
+    out = tmp_path / "sent.jpg"
+    out.write_bytes(data)
+    tags = subprocess.run(["exiftool", "-j", "-GPS:all", "-Model", str(out)], capture_output=True, text=True).stdout
+    assert "GPSLatitude" not in tags and "NIKON" not in tags
+
+
+@needs_tools("exiftool", "convert")
+def test_a_raw_is_sent_as_its_preview_never_upscaled_and_refused_when_only_a_thumbnail(tmp_path):
+    ai = _mod()
+    raw = make_nef(tmp_path / "DSC_0001.NEF", size="1200x800")
+    img = Image.open(io.BytesIO(ai.prepare_image(str(raw))))
+    assert img.size == (1200, 800)
+    tiny = make_nef(tmp_path / "DSC_0002.NEF", size="160x120")
+    with pytest.raises(ai.ImageUnavailable) as err:
+        ai.prepare_image(str(tiny))
+    assert "160x120" in str(err.value)
+
+
+@needs_tools("exiftool", "convert")
+def test_the_context_says_where_when_and_with_what(tmp_path):
+    ai = _mod()
+    shoot = tmp_path / "2026-10-10 Winterthur"
+    (shoot / "originals").mkdir(parents=True)
+    photo = make_jpeg(shoot / "processed" / "photos" / "exports" / "full" / "DSC_1307.jpg", {
+        "DateTimeOriginal": "2026:10:10 18:40:05", "Make": "NIKON CORPORATION", "Model": "NIKON Z 9",
+        "LensModel": "NIKKOR Z 24-120mm f/4 S", "FocalLength": 35, "FocalLengthIn35mmFormat": 35, "FNumber": 8,
+        "ExposureTime": "1/250", "ISO": 100, "UserComment": "NIKON Z 9 | 35mm | f/8 | Winterthur, Zurich, Switzerland"})
+    records = ai.read_records([str(photo)])
+    record = records[str(photo)]
+    place = ai.place_for(record, "", geocode=lambda lat, lon: "nowhere")
+    assert place == "Winterthur, Zurich, Switzerland"                     # the summary's place wins
+    text = ai.photo_context(str(photo), record, place)
+    for part in ("Place: Winterthur, Zurich, Switzerland", "2026-10-10 18:40 (evening)", "NIKON Z 9",
+                 "NIKKOR Z 24-120mm f/4 S", "35 mm", "f/8", "1/250 s", "ISO 100", "Folder: 2026-10-10 Winterthur"):
+        assert part in text, (part, text)
+    assert ai.photo_context(str(photo), record, None).count("Place: not known") == 1
+
+
+@needs_tools("exiftool", "convert")
+def test_the_place_comes_from_the_geocoder_then_the_fallback(tmp_path):
+    ai = _mod()
+    gps = make_jpeg(tmp_path / "gps.jpg", {"GPSLatitude": 47.5, "GPSLatitudeRef": "N", "GPSLongitude": 8.72,
+                                           "GPSLongitudeRef": "E"})
+    bare = make_jpeg(tmp_path / "bare.jpg")
+    records = ai.read_records([str(gps), str(bare)])
+    asked = []
+    geocode = lambda lat, lon: asked.append((round(lat, 2), round(lon, 2))) or "Winterthur, Zurich, Switzerland"
+    assert ai.place_for(records[str(gps)], "Longwood Gardens, PA", geocode=geocode) == "Winterthur, Zurich, Switzerland"
+    assert asked == [(47.5, 8.72)]
+    assert ai.place_for(records[str(bare)], "Longwood Gardens, PA", geocode=geocode) == "Longwood Gardens, PA"
+    assert ai.place_for(records[str(bare)], "", geocode=geocode) is None
+    assert ai.place_for(records[str(gps)], "", geocode=lambda lat, lon: None) is None

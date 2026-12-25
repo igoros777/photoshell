@@ -6,6 +6,12 @@ price_on(), and the curated models in cloud_models.json. A cloud model's id
 is ``cloud:<provider>/<model>`` (Ollama model names never start with
 ``cloud:``).
 
+What a photo is sent as: prepare_image() (upright, at most 1,568 px on its
+long side, JPEG without metadata; a RAW's embedded preview, never the RAW),
+with photo_context() as text (date and time of day, camera, lens, exposure,
+the folder, and the place from place_for(): the photo summary's place, else
+the shared reverse geocoder for its GPS, else the Location Fallback).
+
 Every request carries its images inline (JPEG, base64); a key goes in a
 header, never in a URL, and no error message or exception carries it
 (scrub()). Base URLs come from ``PHOTOSHELL_AI_BASE_<PROVIDER>`` when set (the
@@ -13,9 +19,14 @@ tests' stub server).
 """
 
 import base64
+import importlib.util
+import io
 import json
 import os
+import shutil
 import socket
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -273,3 +284,224 @@ def list_models(provider, key):
         return [str(m.get("name", "")).split("/")[-1] for m in answer.get("models") or []
                 if "generateContent" in (m.get("supportedGenerationMethods") or [])]
     raise ValueError("unknown provider: %s" % provider)
+
+
+# ---------------------------------------------------------------------------
+# The photo sent, and its context as text
+# ---------------------------------------------------------------------------
+
+MAX_EDGE = 1568
+JPEG_QUALITY = 85
+MIN_RAW_EDGE = 1000          # a RAW whose largest preview is smaller is a thumbnail: not sent
+_cull = None
+
+
+class ImageUnavailable(Exception):
+    """Nothing usable to send for this photo (the reason says why)."""
+
+
+def _cull_index():
+    """scripts/lib/cull_index.py (open_upright: RAW previews and orientation, as the Cull reads them)."""
+    global _cull
+    if _cull is None:
+        spec = importlib.util.spec_from_file_location("photoshell_cull_index", os.path.join(HERE, "cull_index.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _cull = mod
+    return _cull
+
+
+def _magick_jpeg(path):
+    """A format Pillow can't open (HEIC...) through ImageMagick, as a temporary JPEG's bytes, or None."""
+    tool = shutil.which("magick") or shutil.which("convert")
+    if not tool:
+        return None
+    fd, tmp = tempfile.mkstemp(suffix=".jpg")
+    os.close(fd)
+    try:
+        cmd = [tool, path + "[0]", "-auto-orient", "-resize", "%dx%d>" % (MAX_EDGE, MAX_EDGE), tmp]
+        if subprocess.run(cmd, capture_output=True, timeout=120).returncode != 0 or not os.path.getsize(tmp):
+            return None
+        with open(tmp, "rb") as fh:
+            return fh.read()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def prepare_image(path, max_edge=MAX_EDGE):
+    """JPEG bytes to send for ``path``: upright, long edge at most ``max_edge`` (never
+    upscaled), no EXIF, XMP or GPS. A RAW is read from its largest embedded preview
+    (never sent itself); one with only a thumbnail raises ImageUnavailable."""
+    from PIL import Image
+    cull = _cull_index()
+    raw = os.path.splitext(path)[1].lower() in cull.RAW_EXTENSIONS
+    try:
+        img = cull.open_upright(path, reduce=True, mode="RGB")
+    except ValueError as exc:
+        if raw:
+            raise ImageUnavailable(str(exc)) from None
+        data = _magick_jpeg(path)
+        if data is None:
+            raise ImageUnavailable(str(exc)) from None
+        img = Image.open(io.BytesIO(data))
+    if raw and max(img.size) < MIN_RAW_EDGE:
+        raise ImageUnavailable("no usable preview (only a %dx%d thumbnail)" % img.size)
+    img = img.convert("RGB")
+    if max(img.size) > max_edge:
+        img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True)        # (no exif=, no xmp=: none written)
+    return out.getvalue()
+
+
+RECORD_TAGS = ["-DateTimeOriginal", "-Make", "-Model", "-LensModel", "-LensID", "-Lens", "-FocalLength",
+               "-FocalLengthIn35mmFormat", "-FNumber", "-ExposureTime", "-ISO", "-Flash", "-GPSLatitude",
+               "-GPSLongitude", "-UserComment", "-Caption-Abstract", "-ImageDescription", "-Description",
+               "-Keywords", "-Subject", "-Headline"]
+_TEXT_FIELDS = ("Caption-Abstract", "ImageDescription", "Description", "Keywords", "Subject", "Headline",
+                "GPSLatitude", "GPSLongitude", "UserComment")
+
+
+def _sidecar(path):
+    stem = os.path.splitext(path)[0]
+    for ext in (".xmp", ".XMP"):
+        if os.path.isfile(stem + ext):
+            return stem + ext
+    return None
+
+
+def read_records(paths):
+    """{path: exiftool record} for ``paths`` in one exiftool call (numbers as numbers);
+    a RAW's sidecar values win for the text fields and GPS, as everywhere in PhotoShell."""
+    paths = list(paths)
+    if not paths:
+        return {}
+    cull = _cull_index()
+    sidecars = {p: _sidecar(p) for p in paths if os.path.splitext(p)[1].lower() in cull.RAW_EXTENSIONS}
+    sidecars = {p: s for p, s in sidecars.items() if s}
+    targets = paths + sorted(set(sidecars.values()))
+    fd, listing = tempfile.mkstemp(suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write("".join(t + "\n" for t in targets))
+    try:
+        proc = subprocess.run(["exiftool", "-j", "-n", "-q", "-q", "-charset", "filename=utf8", "-@", listing]
+                              + RECORD_TAGS, capture_output=True, timeout=600)
+        data = json.loads(proc.stdout.decode("utf-8", "replace") or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        data = []
+    finally:
+        os.unlink(listing)
+    by_path = {os.path.normpath(r.get("SourceFile", "")): r for r in data if isinstance(r, dict)}
+    out = {}
+    for p in paths:
+        record = dict(by_path.get(os.path.normpath(p)) or {})
+        side = by_path.get(os.path.normpath(sidecars.get(p, ""))) if p in sidecars else None
+        for field in _TEXT_FIELDS:
+            if side and side.get(field) not in (None, "", []):
+                record[field] = side[field]
+        out[p] = record
+    return out
+
+
+def summary_place(record):
+    """The place Extract Photo Summary wrote (the last "|" part of UserComment), or None."""
+    comment = record.get("UserComment")
+    if not isinstance(comment, str) or "|" not in comment:
+        return None
+    place = comment.rsplit("|", 1)[1].strip()
+    return place if place and place.lower() not in ("unknown location", "not available") else None
+
+
+def _geocode_bash(lat, lon):
+    """The shared reverse geocoder (common.sh's ps_geocode_reverse: Geocod.io or the offline places)."""
+    common = os.path.join(HERE, "common.sh")
+    try:
+        proc = subprocess.run(["bash", "-c", 'source "$1" >/dev/null 2>&1 && ps_geocode_reverse "$2" "$3"', "_",
+                               common, repr(float(lat)), repr(float(lon))], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    text = proc.stdout.decode("utf-8", "replace").strip()
+    return text if proc.returncode == 0 and text else None
+
+
+def place_for(record, fallback, geocode=None):
+    """The photo's place: the summary's, else its GPS through the geocoder, else ``fallback``, else None."""
+    place = summary_place(record)
+    if place:
+        return place
+    lat, lon = record.get("GPSLatitude"), record.get("GPSLongitude")
+    if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+        place = (geocode or _geocode_bash)(lat, lon)
+        if place:
+            return place
+    fallback = (fallback or "").strip()
+    return fallback or None
+
+
+def _time_of_day(hour):
+    if 5 <= hour < 12:
+        return "morning"
+    if 12 <= hour < 17:
+        return "afternoon"
+    if 17 <= hour < 21:
+        return "evening"
+    return "night"
+
+
+def _number(value):
+    return ("%g" % value) if isinstance(value, (int, float)) else str(value)
+
+
+def _shoot_folder(path):
+    """The shoot's folder name (the folder holding originals/ and processed/), else the photo's folder's."""
+    folder = os.path.dirname(os.path.abspath(path))
+    probe = folder
+    while True:
+        if os.path.isdir(os.path.join(probe, "originals")) and os.path.isdir(os.path.join(probe, "processed")):
+            return os.path.basename(probe)
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return os.path.basename(folder)
+        probe = parent
+
+
+def photo_context(path, record, place):
+    """The photo's context as short lines of text, for the model to use (not to quote)."""
+    lines = ["Folder: %s" % _shoot_folder(path)]
+    when = record.get("DateTimeOriginal")
+    if isinstance(when, str) and len(when) >= 16:
+        day, clock = when[:10].replace(":", "-"), when[11:16]
+        try:
+            lines.append("Taken: %s %s (%s)" % (day, clock, _time_of_day(int(clock[:2]))))
+        except ValueError:
+            pass
+    make, model = str(record.get("Make") or "").strip(), str(record.get("Model") or "").strip()
+    camera = model if (not make or make.split()[0].lower() in model.lower()) else ("%s %s" % (make, model)).strip()
+    lens = next((str(record[t]).strip() for t in ("LensModel", "LensID", "Lens") if record.get(t)), "")
+    if camera or lens:
+        lines.append("Camera: %s" % "; ".join(x for x in (camera, ("lens " + lens) if lens else "") if x))
+    settings = []
+    focal, focal35 = record.get("FocalLength"), record.get("FocalLengthIn35mmFormat")
+    if isinstance(focal, (int, float)):
+        part = "%s mm" % _number(round(focal, 1))
+        if isinstance(focal35, (int, float)) and abs(focal35 - focal) >= 1:
+            part += " (%s mm full-frame equivalent)" % _number(round(focal35))
+        settings.append(part)
+    if isinstance(record.get("FNumber"), (int, float)):
+        settings.append("f/%s" % _number(round(record["FNumber"], 1)))
+    exposure = record.get("ExposureTime")
+    if isinstance(exposure, (int, float)) and exposure > 0:
+        settings.append("1/%d s" % round(1 / exposure) if exposure < 1 else "%s s" % _number(round(exposure, 1)))
+    if isinstance(record.get("ISO"), (int, float)):
+        settings.append("ISO %s" % _number(record["ISO"]))
+    if isinstance(record.get("Flash"), int) and record["Flash"] & 1:
+        settings.append("flash fired")
+    if settings:
+        lines.append("Settings: %s" % ", ".join(settings))
+    lines.append("Place: %s" % (place or "not known"))
+    return "\n".join(lines)
