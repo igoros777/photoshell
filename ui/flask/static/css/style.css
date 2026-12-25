@@ -679,6 +679,34 @@ body {
     line-height: 1.5;
 }
 
+/* The GPS note (gpsnote.js): the order note's look, always open */
+.ps-gps-note {
+    margin-bottom: var(--ps-space-md);
+    padding: var(--ps-space-sm) var(--ps-space-md);
+    border: 1px solid var(--ps-warning);
+    border-radius: var(--ps-radius-md);
+    background: rgba(201, 162, 39, 0.08);
+    font-size: 12px;
+    color: #ddc;
+    line-height: 1.5;
+}
+.ps-gps-note[hidden] { display: none; }
+.ps-gps-note-head { display: flex; align-items: center; gap: 6px; }
+.ps-gps-note-head i { color: var(--ps-warning); }
+.ps-gps-note-close {
+    margin-left: auto;
+    border: none;
+    background: none;
+    color: var(--ps-text-muted);
+    font-size: 16px;
+    line-height: 1;
+    padding: 0 2px;
+    cursor: pointer;
+}
+.ps-gps-note-close:hover { color: var(--ps-text); }
+.ps-gps-note-body { margin: 4px 0 0; color: var(--ps-text-muted); }
+.ps-gps-note-actions { display: flex; gap: var(--ps-space-sm); margin-top: var(--ps-space-sm); }
+
 .order-warning .ow-header {
     display: flex;
     align-items: center;

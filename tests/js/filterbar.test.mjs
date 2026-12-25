@@ -59,3 +59,27 @@ test("folderChangeAction: opening a folder yourself goes there", () => {
   assert.deepEqual(folderChangeAction({ scope: "folder", query: "", restored: false }),
                    { scope: "folder", action: "folder" });
 });
+
+// ---- 2.4.3: another part of the page asks to see the photos without something ----
+
+import { initFilterbar } from "../../ui/flask/static/js/modules/filterbar.js";
+import { fakePage, settle } from "./fakepage.mjs";
+
+test("showWithout: adds the token to the search once and runs it", async () => {
+  const page = fakePage();
+  const queries = [];
+  let state = { scope: "folder", query: "in:2025", library: "", thisLevelOnly: false, showOriginals: false };
+  const store = { get: () => state, set: (patch) => { state = { ...state, ...patch }; }, subscribe() {} };
+  const grid = { showQuery: async (body) => { queries.push(body); }, showFolder: async () => {}, selectAll: async () => {},
+                 hooks: {} };
+  const legacy = { currentFolder: () => "/s", enableStep: () => true, showToast() {} };
+  const bar = initFilterbar({ store, legacy, grid, settings: { open() {} }, doc: page.doc });
+  await settle();
+  queries.length = 0;
+  await bar.showWithout("!gps");
+  assert.equal(page.els["ps-query"].value, "in:2025 !gps");
+  assert.equal(queries.length, 1);
+  await bar.showWithout("!gps");                       // already there: left as it is
+  assert.equal(page.els["ps-query"].value, "in:2025 !gps");
+  assert.equal(queries.length, 1);
+});

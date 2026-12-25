@@ -14,6 +14,7 @@ import { initViewer } from "./modules/viewer.js";
 import { initBuilder, insertCanonical, restoreOrder } from "./modules/builder.js";
 import { initMap } from "./modules/map.js";
 import { initInbox } from "./modules/inbox.js";
+import { initGpsNote } from "./modules/gpsnote.js";
 import { initIngest } from "./modules/ingest.js";
 import { initCull } from "./modules/cull.js";
 import { createEditQueue, createSender, editStateEvents, selectionEdits } from "./modules/editqueue.js";
@@ -136,12 +137,14 @@ legacy().then((bridge) => {
   const settings = initSettings({ store, legacy: bridge });
   // Runs follow the scope (the library's runs in Library scope)
   store.subscribe(["scope", "library"], () => bridge.refreshRuns());
+  const filterbar = initFilterbar({ store, legacy: bridge, grid, settings });
   window.PS_UI = {
     grid,
     viewer,
     edits,
     settings,
-    filterbar: initFilterbar({ store, legacy: bridge, grid, settings }),
+    filterbar,
+    gpsnote: initGpsNote({ store, legacy: bridge, grid, showWithout: filterbar.showWithout }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),

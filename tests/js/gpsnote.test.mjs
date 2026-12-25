@@ -57,3 +57,114 @@ test("gpsNote: what the note says, and when there's none", () => {
   assert.equal(gpsNote({ steps: [DESC], counts, fallback: "Longwood Gardens, PA" }).body,
                "Annotate - Description will run without their place.");
 });
+
+// ---- the note on the page ----
+
+import { initGpsNote } from "../../ui/flask/static/js/modules/gpsnote.js";
+import { fakePage, settle } from "./fakepage.mjs";
+
+function pipelineStep(key, label, position) {
+  return { key, label, checked: position >= 0, position, disabled: false };
+}
+
+function startNote({ scope = "folder" } = {}) {
+  const page = fakePage();
+  const state = { steps: [pipelineStep("enable_annotate_desc", "Annotate - Description", 0)], selected: [], enable: true };
+  const calls = { enabled: [], shown: [], toasts: [] };
+  const legacy = {
+    steps: () => state.steps,
+    enableStep: (key) => { calls.enabled.push(key); return state.enable; },
+    showToast: (text, kind) => calls.toasts.push([text, kind]),
+    currentFolder: () => "/s",
+  };
+  const grid = { selection: { size: () => state.selected.length }, selectedItems: async () => state.selected };
+  const store = { get: () => ({ scope }), subscribe() {} };
+  initGpsNote({ store, legacy, grid, showWithout: async (token) => { calls.shown.push(token); }, doc: page.doc });
+  const emit = (type, detail = {}) => page.doc.dispatchEvent({ type, detail });
+  const note = () => ({ shown: !page.els["ps-gps-note"].hidden, title: page.els["ps-gps-note-title"].textContent,
+                        body: page.els["ps-gps-note-body"].textContent });
+  return { page, state, calls, emit, note };
+}
+
+test("the note shows when an AI step is ticked, photos lack GPS and no GPS step is in the pipeline", async () => {
+  const { state, emit, note } = startNote();
+  assert.equal(note().shown, false);                     // no counts yet
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  assert.deepEqual(note(), { shown: true, title: "12 of 40 photos have no GPS",
+                             body: "Annotate - Description will run without their place." });
+  state.steps = [pipelineStep("enable_gps_gap_fill", "GPS Gap Fill", 0), pipelineStep("enable_annotate_desc", "Annotate - Description", 1)];
+  emit("ps:steps", { count: 2 });
+  assert.equal(note().shown, false);
+});
+
+test("the steps are taken in run order, unticked ones left out", async () => {
+  const { state, emit, note } = startNote();
+  state.steps = [pipelineStep("enable_annotate_kw", "Annotate - Keywords", 1), pipelineStep("enable_annotate_desc", "Annotate - Description", 0),
+                 pipelineStep("enable_annotate_hl", "Annotate - Headline", -1), pipelineStep("enable_gps_set_loc", "Set GPS Location", -1)];
+  emit("ps:steps", { count: 2 });
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  assert.equal(note().body, "Annotate - Description and Annotate - Keywords will run without their place.");
+});
+
+test("Add GPS Gap Fill adds the step (a toast when it can't); Show them filters the grid", async () => {
+  const { page, state, calls, emit, note } = startNote();
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  page.els["ps-gps-note-add"].click();
+  assert.deepEqual(calls.enabled, ["enable_gps_gap_fill"]);
+  state.enable = false;
+  page.els["ps-gps-note-add"].click();
+  assert.equal(calls.toasts.length, 1);
+  assert.equal(calls.toasts[0][1], "warning");
+  assert.equal(note().shown, true);
+  page.els["ps-gps-note-show"].click();
+  await settle();
+  assert.deepEqual(calls.shown, ["!gps"]);
+});
+
+test("x hides the note until the steps or the folder change", async () => {
+  const { page, state, emit, note } = startNote();
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  page.els["ps-gps-note-close"].click();
+  assert.equal(note().shown, false);
+  emit("ps:summary", { summary: { total: 40, gps: 27 }, scope: "folder" });
+  emit("ps:steps", { count: 1 });                        // the same steps
+  assert.equal(note().shown, false);
+  state.steps = [...state.steps, pipelineStep("enable_annotate_kw", "Annotate - Keywords", 1)];
+  emit("ps:steps", { count: 2 });
+  assert.equal(note().shown, true);
+  // another folder: nothing until its counts arrive (never the last folder's)
+  emit("ps:folder", { path: "/t" });
+  assert.equal(note().shown, false);
+  emit("ps:summary", { summary: { total: 5, gps: 0 }, scope: "folder" });
+  assert.equal(note().title, "5 of 5 photos have no GPS");
+});
+
+test("a selection is what the run covers: its photos are counted", async () => {
+  const { state, emit, note } = startNote();
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  state.selected = [{ badges: { gps: false } }, { badges: { gps: false } }, { badges: { gps: true } }];
+  emit("ps:selection", { count: 3 });
+  await settle();
+  assert.equal(note().title, "2 of 3 selected photos have no GPS");
+  state.selected = [{ badges: { gps: true } }];
+  emit("ps:selection", { count: 1 });
+  await settle();
+  assert.equal(note().shown, false);
+});
+
+test("Library scope without a selection: no note", async () => {
+  const { emit, note } = startNote({ scope: "library" });
+  emit("ps:summary", { summary: { total: 400, gps: 100 }, scope: "library" });
+  assert.equal(note().shown, false);
+});
+
+test("the Location Fallback, typed, changes what the note says", async () => {
+  const { page, state, emit, note } = startNote();
+  state.steps = [pipelineStep("enable_extract_summary", "Extract Photo Summary", 0),
+                 pipelineStep("enable_annotate_desc", "Annotate - Description", 1)];
+  emit("ps:steps", { count: 2 });
+  emit("ps:summary", { summary: { total: 40, gps: 28 }, scope: "folder" });
+  page.els["location_override"].value = "Longwood Gardens, PA";
+  page.els["location_override"].dispatch("input");
+  assert.equal(note().body, "They'll get the Location Fallback, \u201cLongwood Gardens, PA\u201d, as their place.");
+});

@@ -410,6 +410,21 @@
 
             <hr class="sidebar-divider">
 
+            <!-- Photos without GPS and no GPS step before the steps that use it: a note, never a stop (gpsnote.js) -->
+            <div id="ps-gps-note" class="ps-gps-note" role="status" hidden>
+                <div class="ps-gps-note-head">
+                    <i class="bi bi-geo-alt" aria-hidden="true"></i>
+                    <strong id="ps-gps-note-title"></strong>
+                    <button type="button" class="ps-gps-note-close" id="ps-gps-note-close" aria-label="Hide this note"
+                            title="Hide until the steps or the folder change">&times;</button>
+                </div>
+                <p class="ps-gps-note-body" id="ps-gps-note-body"></p>
+                <div class="ps-gps-note-actions">
+                    <button type="button" class="ow-btn-reorder" id="ps-gps-note-add">Add GPS Gap Fill</button>
+                    <button type="button" class="ow-btn-override" id="ps-gps-note-show">Show them</button>
+                </div>
+            </div>
+
             <!-- Order warning -->
             <div id="order-warning" class="order-warning" style="display:none"></div>
 

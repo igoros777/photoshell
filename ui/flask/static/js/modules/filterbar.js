@@ -528,12 +528,20 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     // a search on screen runs again with or without the originals (the folder itself: grid.js)
     if (store.get().scope === "library" || !isEmptyQuery(parseQuery(input.value))) run();
   });
-  input.addEventListener("input", () => {
+  function markChips() {
     coverage.querySelectorAll(".ps-cov-chip").forEach((b, i) => {
       const chip = ["!gps", "!caption", "!keywords", "!headline"][i];
       b.setAttribute("aria-pressed", hasToken(chip) ? "true" : "false");
     });
-  });
+  }
+  input.addEventListener("input", markChips);
+
+  // Another part of the page asks to see the photos without something (the
+  // GPS note's "Show them"): the token joins the search, once.
+  async function showWithout(token) {
+    if (!hasToken(token)) await toggleToken(token);
+    markChips();
+  }
 
   // ---- Start: restore the scope and query ----
 
@@ -545,5 +553,5 @@ export function initFilterbar({ store, legacy, grid, settings, doc = document })
     if (store.get().scope === "library") run();
   }
 
-  return { run, setScope, setQuery };
+  return { run, setScope, setQuery, showWithout };
 }
