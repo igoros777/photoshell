@@ -247,3 +247,14 @@ def test_a_raw_without_a_preview_is_scored_from_its_largest_image(tmp_path):
     subprocess.run(["convert", str(small), "tiff:" + str(thumb_only)], check=True)
     with pytest.raises(ValueError, match="preview"):
         mod.decode(str(thumb_only))
+
+
+def test_retry_errors_reads_unreadable_files_again(tmp_path):
+    """2.4.1: a shot that couldn't be read (a file locked for a moment) can be tried again."""
+    folder = tmp_path / "shoot"
+    _scene(folder / "DSC_0001.JPG")
+    (folder / "DSC_0002.JPG").write_text("not a photo")
+    assert _run(folder).returncode == 3
+    assert _progress(_run(folder).stdout) == []                     # not retried on its own
+    proc = _run(folder, "--retry-errors")
+    assert [p["file"] for p in _progress(proc.stdout)] == ["DSC_0002.JPG"] and proc.returncode == 3

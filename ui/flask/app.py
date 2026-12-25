@@ -5423,8 +5423,8 @@ def api_cull():
         return jsonify({"error": "Couldn't read the photos: %s" % exc}), 502
     job = _cull_job(target)
     return jsonify({"folder": target, "opened": opened, "rejects_root": cull.rejects_root(target),
-                    "total": len(shots), "prepared": prepared, "job_id": job["id"] if job else None,
-                    "shots": shots})
+                    "total": len(shots), "prepared": prepared, "errors": sum(1 for s in shots if s["error"]),
+                    "job_id": job["id"] if job else None, "shots": shots})
 
 
 _CROP_SLOTS = threading.BoundedSemaphore(2)
@@ -5490,11 +5490,11 @@ def api_cull_similar():
     return jsonify(cull.similar(filepath, bits))
 
 
-def _run_cull_prepare(job_id, target, list_path):
+def _run_cull_prepare(job_id, target, list_path, retry_errors=False):
     import cull
     try:
-        rc = _run_step(job_id, 0, [sys.executable, cull.ENGINE, target, "--files-from", list_path],
-                       tempfile.gettempdir())
+        rc = _run_step(job_id, 0, [sys.executable, cull.ENGINE, target, "--files-from", list_path]
+                       + (["--retry-errors"] if retry_errors else []), tempfile.gettempdir())
     finally:
         try:
             os.unlink(list_path)
@@ -5534,7 +5534,7 @@ def api_cull_prepare():
     if failure:
         return failure
     try:
-        todo = cull.unprepared(target, items)
+        todo = cull.unprepared(target, items, retry_errors=bool(data.get("retry_errors")))
     except ExifToolError as exc:
         return jsonify({"error": "Couldn't read the photos: %s" % exc}), 502
     if not todo:
@@ -5546,7 +5546,7 @@ def api_cull_prepare():
     fd, list_path = tempfile.mkstemp(prefix="photoshell-cull-", suffix=".txt")
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("".join(p + "\n" for p in todo if "\n" not in p and "\r" not in p))
-    job_manager.start_thread(job_id, _run_cull_prepare, job_id, target, list_path)
+    job_manager.start_thread(job_id, _run_cull_prepare, job_id, target, list_path, bool(data.get("retry_errors")))
     return jsonify({"job_id": job_id})
 
 

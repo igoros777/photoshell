@@ -16,6 +16,7 @@ import { createEditHistory, editsForKey } from "./editqueue.js";
 import { curatedLine } from "./inspector.js";
 import { escapeHtml, formatCount } from "./util.js";
 import { mergeKeywords } from "./inbox.js";
+import { cullSettings } from "./cull.js";
 
 // The next index from ``index`` in direction ``delta`` (+1/-1) whose photo
 // isn't missing; ``index`` itself when there's none that way.
@@ -113,6 +114,11 @@ export function suggestionRows(item, photo) {
   // the order the fields are shown in
   return rows.sort((a, b) => ["caption", "headline", "keywords"].indexOf(a.field) -
                              ["caption", "headline", "keywords"].indexOf(b.field));
+}
+
+// The viewer's Similar request: near-duplicates as close as the Cull's similarity setting.
+export function similarUrl(path, bits) {
+  return `/api/cull/similar?path=${encodeURIComponent(path)}&bits=${bits}`;
 }
 
 // The viewer's "Similar" rows from /api/cull/similar: nearest first, each with a label.
@@ -233,8 +239,9 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   // Similar: the photo's near-duplicates, where its folder was prepared for the cull
   async function showSimilar(path, mine) {
     if (!similarBox) return;
-    const data = await fetch("/api/cull/similar?path=" + encodeURIComponent(path)).then((r) => r.json())
-      .catch(() => null);
+    let storage = null;
+    try { storage = globalThis.localStorage || null; } catch (e) { storage = null; }
+    const data = await fetch(similarUrl(path, cullSettings(storage).bits)).then((r) => r.json()).catch(() => null);
     if (mine !== request) return;
     const rows = similarRows(data);
     similarBox.hidden = !rows.length;

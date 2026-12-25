@@ -62,6 +62,17 @@ export function cropUrl(shot, size = 800) {
   return `/api/cull/crop?path=${encodeURIComponent(shot.show)}&x=${x}&y=${y}&size=${size}`;
 }
 
+// The Cull's grouping as remembered (the viewer's Similar uses its similarity too).
+export function cullSettings(storage) {
+  let saved = {};
+  try { saved = JSON.parse((storage && storage.getItem(SETTINGS_KEY)) || "{}") || {}; } catch (e) { saved = {}; }
+  return {
+    mode: saved.mode === "similar" ? "similar" : "time",
+    gap: Number.isFinite(saved.gap) && saved.gap >= 0 ? saved.gap : 5,
+    bits: Number.isInteger(saved.bits) && saved.bits >= 0 && saved.bits <= 20 ? saved.bits : 10,
+  };
+}
+
 // "Pick suggested best": a pick of the best shots' files (with a library), else 5 stars.
 export function pickBestEdit(best, library) {
   if (!best.length) return null;
@@ -128,14 +139,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   const facts = $("ps-cull-facts");
   const elsewhereButton = $("ps-cull-elsewhere");
 
-  const saved = (() => {
-    try { return JSON.parse(win.localStorage.getItem(SETTINGS_KEY) || "{}") || {}; } catch (e) { return {}; }
-  })();
-  const settings = {
-    mode: saved.mode === "similar" ? "similar" : "time",
-    gap: Number.isFinite(saved.gap) && saved.gap >= 0 ? saved.gap : 5,
-    bits: Number.isInteger(saved.bits) && saved.bits >= 0 && saved.bits <= 20 ? saved.bits : 10,
-  };
+  const settings = cullSettings(win.localStorage);
   groupSelect.value = settings.mode;
   gapInput.value = String(settings.gap);
   bitsInput.value = String(settings.bits);
@@ -174,8 +178,16 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   function idleStatus() {
     if (!data) return;
     const left = data.total - data.prepared;
+    const errors = data.errors || 0;
     if (left > 0) {
       setStatus(`${plural(left, "shot")} not scored yet: no sharpness or similarity for ${left === 1 ? "it" : "them"}`);
+      prepareButton.textContent = "Score them";
+      prepareButton.dataset.retry = "";
+      prepareButton.hidden = false;
+    } else if (errors > 0) {
+      setStatus(`${plural(errors, "shot")} couldn't be read (no sharpness or similarity)`);
+      prepareButton.textContent = "Try again";            // a file locked for a moment, a slow drive
+      prepareButton.dataset.retry = "1";
       prepareButton.hidden = false;
     } else {
       setStatus("");
@@ -232,7 +244,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     else if (!jobId) idleStatus();
   }
 
-  async function startPrepare() {
+  async function startPrepare({ retry = false } = {}) {
     const folder = loadedFor;
     if (!folder) return;
     declined = null;
@@ -241,7 +253,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     try {
       res = await fetch("/api/cull/prepare", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: folder, originals: !!store.get().showOriginals }),
+        body: JSON.stringify({ path: folder, originals: !!store.get().showOriginals, retry_errors: retry }),
       });
       reply = await res.json();
     } catch (e) {
@@ -294,7 +306,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
       await fetch("/api/cancel/" + encodeURIComponent(jobId), { method: "POST" });
     } catch (e) { /* the poll sees how it ended */ }
   });
-  prepareButton.addEventListener("click", () => startPrepare());
+  prepareButton.addEventListener("click", () => startPrepare({ retry: prepareButton.dataset.retry === "1" }));
 
   // ---- Scenes ----
 
@@ -525,6 +537,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     if (failed) {
       legacy.showToast(failed.error || "Couldn't save the shot", "danger");
       render();
+      load({ prepare: false });          // the shots as the server has them (presses may have collapsed)
     }
     legacy.refreshRuns();
   }
@@ -546,6 +559,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
       edited(paths, null);
       legacy.showToast(result.error || "Couldn't reject the shots", "danger");
       render();
+      load({ prepare: false });
     } else {
       legacy.showToast(`Rejected ${plural(targets.length, "shot")} \u00b7 undo it in Runs`, "success");
     }
@@ -566,6 +580,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     if (!result.ok) {
       edited(edit.paths, null);
       legacy.showToast(result.error || "Couldn't pick the best shots", "danger");
+      load({ prepare: false });
     } else if (lib) {
       legacy.showToast(`Picked ${plural(best.length, "best shot")} \u00b7 undo it in Runs`, "success");
     } else {

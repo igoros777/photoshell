@@ -214,11 +214,12 @@ def _entries(folder, shown, recs):
             for path in shown}
 
 
-def unprepared(folder, items):
-    """The shown files of ``items`` (list_media's, below ``folder``) without valid scores."""
+def unprepared(folder, items, retry_errors=False):
+    """The shown files of ``items`` (list_media's, below ``folder``) without valid scores
+    (``retry_errors``: and those that couldn't be read)."""
     shown = [s["show"] for s in pair_shots([i["path"] for i in items])]
     valid = _entries(folder, shown, _records(shown))
-    return [p for p in shown if not valid[p]]
+    return [p for p in shown if not valid[p] or (retry_errors and valid[p].get("error"))]
 
 
 def shots(folder, items, library=None):

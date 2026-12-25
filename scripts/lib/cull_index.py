@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Score photos for the Cull: sharpness, a similarity hash, capture time and a focus point.
 
-    cull_index.py FOLDER [--files-from LIST] [--workers N]
+    cull_index.py FOLDER [--files-from LIST] [--workers N] [--retry-errors]
 
 Each listed file (default: every photo below FOLDER, leaving out hidden
 folders and _rejects) whose entry isn't valid is scored and kept in
@@ -358,7 +358,7 @@ def _identity(tags, st):
             "size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
-def run(folder, files, workers):
+def run(folder, files, workers, retry_errors=False):
     entries = load(folder)
     root = os.path.realpath(folder)
     stats = {}
@@ -368,15 +368,17 @@ def run(folder, files, workers):
         except OSError:
             continue
     rel = {p: os.path.relpath(p, root) for p in stats}
-    changed = [p for p in stats if not entry_valid(entries.get(rel[p]), None, None, stats[p].st_size,
-                                                   stats[p].st_mtime_ns)]
+    failed_before = {p for p in stats if retry_errors and (entries.get(rel[p]) or {}).get("error")}
+    changed = [p for p in stats if p in failed_before or not entry_valid(entries.get(rel[p]), None, None,
+                                                                          stats[p].st_size, stats[p].st_mtime_ns)]
     tags = read_tags(changed, workers) if changed else {}
     todo = []
     for path in changed:
         t = tags.get(path, {})
         ident = _identity(t, stats[path])
         entry = entries.get(rel[path])
-        if entry_valid(entry, ident["dto"], ident["model"], ident["size"], ident["mtime_ns"]):
+        if path not in failed_before and entry_valid(entry, ident["dto"], ident["model"], ident["size"],
+                                                      ident["mtime_ns"]):
             entry.update(size=ident["size"], mtime_ns=ident["mtime_ns"])     # same photo, new bytes: keep the scores
         else:
             todo.append((path, t, ident))
@@ -430,6 +432,8 @@ def main(argv=None):
     parser.add_argument("folder")
     parser.add_argument("--files-from", dest="files_from")
     parser.add_argument("--workers", default=str(min(8, os.cpu_count() or 1)))
+    parser.add_argument("--retry-errors", dest="retry_errors", action="store_true",
+                        help="read again the files that couldn't be read before")
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:
@@ -448,7 +452,7 @@ def main(argv=None):
     try:
         files = _listed(folder, args.files_from) if args.files_from else _walk(folder)
         files = [os.path.realpath(f) for f in files]
-        return run(folder, files, workers)
+        return run(folder, files, workers, args.retry_errors)
     except UsageError as exc:
         print("cull_index.py: %s" % exc, file=sys.stderr)
         return 1

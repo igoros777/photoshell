@@ -259,3 +259,15 @@ def test_culling_the_jpg_or_raw_folder_keeps_pairs(client, shoot):
     lone = shoot.parents[3] / "processed" / "jpg"
     _photo(lone / "a.jpg")
     assert _get(client, lone)["folder"] == str(lone)
+
+
+def test_shots_that_could_not_be_read_can_be_tried_again(client, shoot):
+    (shoot / "jpg" / "DSC_9.JPG").write_text("not a photo")
+    _prepare(client, shoot)
+    data = _get(client, shoot, originals=1)
+    assert data["errors"] == 1 and data["prepared"] == data["total"]
+    r = _post(client, "/api/cull/prepare", {"path": str(shoot), "originals": True})
+    assert r.get_json()["job_id"] is None                          # nothing new to score
+    r = _post(client, "/api/cull/prepare", {"path": str(shoot), "originals": True, "retry_errors": True})
+    job = _wait(r.get_json()["job_id"])
+    assert "1 failed" in app_module.job_manager.log_text(job["id"])
