@@ -58,6 +58,9 @@ def _isolated_photoshell_cache(tmp_path, monkeypatch):
                  "PHOTOSHELL_AI_BASE_ANTHROPIC", "PHOTOSHELL_AI_BASE_OPENAI", "PHOTOSHELL_AI_BASE_GOOGLE",
                  "PHOTOSHELL_AI_KEY", "PHOTOSHELL_AI_PLAN", "PHOTOSHELL_AI_CACHE"):
         monkeypatch.delenv(name, raising=False)
+    # Protect RAW originals (2.6): off unless a test turns it on, so the 2.5.0 tests keep their meaning
+    # (with no setting at all the scripts default to on)
+    monkeypatch.setenv("PHOTOSHELL_RAW_PROTECT", "0")
 
 
 @pytest.fixture

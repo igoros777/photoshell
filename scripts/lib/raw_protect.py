@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Protect RAW originals: where an edit of a camera file goes, and what PhotoShell shows.
+
+With protection on (``protected()``), nothing PhotoShell does changes a camera
+file — a proprietary RAW (NEF, CR3, ARW…) or a DNG:
+
+- **The write rule** (``write_target``): a RAW's edit goes to its XMP sidecar
+  (an existing one; a new one, made from the RAW's own XMP, for a RAW
+  PhotoShell ingested or whose shoot allows sidecars); an older RAW without one
+  is refused (Lightroom may know it: a new sidecar could reset its develop
+  settings). A DNG keeps its metadata inside: refused unless its shoot allows
+  edits inside DNGs. With protection off, today's rule (common.sh's
+  ps_edit_target).
+- **Markers** ("Hidden in PhotoShell"): clearing a value the camera file itself
+  holds records the field as hidden in ``<folder>/.photoshell/hidden.json``
+  instead of touching the file. A set replaces the marker; Restore removes it.
+  Changes are journaled per photo (``.photoshell/pending/<name>.json``:
+  ``stage``, then ``commit``), so a crash between the sidecar write and the
+  marker leaves something ``reconcile`` can finish or drop.
+- **The read rule** (``apply_markers``): marker (hidden) → sidecar → the
+  file's own value, whatever the setting. A sidecar value set outside
+  PhotoShell after the field was hidden is a **conflict**.
+- **Shoot switches** (``<shoot>/.photoshell/raw_policy.json``): ``sidecars``
+  (older RAWs may get one) and ``dng_inside`` (DNGs may be edited inside).
+
+The scripts call this as a CLI (``check``, ``target``, ``hidden``, ``stage``,
+``commit``, ``hide``, ``unhide``, ``keep``, ``rename``, ``reconcile``); the
+server imports it.
+"""
+
+import contextlib
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import threading
+from datetime import datetime, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RAW_EXTENSIONS = frozenset([".nef", ".nrw", ".cr2", ".cr3", ".arw", ".orf", ".raf", ".rw2", ".pef", ".srw", ".x3f"])
+
+OLDER_REASON = ("An older shoot: Lightroom may already know this RAW, and a new sidecar could reset its develop "
+                "settings when Lightroom reads it. Allow sidecars for this shoot to edit it here.")
+DNG_REASON = ("A DNG keeps its metadata inside the file; PhotoShell doesn't change it while Protect RAW originals "
+              "is on. Allow edits inside DNGs for this shoot to edit it here.")
+
+# field -> its sidecar tag (exiftool, group 1) and the record keys readers see (exiftool tag names)
+FIELDS = {
+    "caption": {"sidecar": ["XMP-dc:Description"], "keys": ["Caption-Abstract", "Description"]},
+    "headline": {"sidecar": ["XMP-photoshop:Headline"], "keys": ["Headline"]},
+    "keywords": {"sidecar": ["XMP-dc:Subject"], "keys": ["Keywords", "Subject"]},
+    "rating": {"sidecar": ["XMP-xmp:Rating"], "keys": ["Rating"]},
+    "gps": {"sidecar": ["XMP-exif:GPSLatitude", "XMP-exif:GPSLongitude"],
+            "keys": ["GPSLatitude", "GPSLongitude", "GPSPosition", "GPSAltitude", "GPSLatitudeRef",
+                     "GPSLongitudeRef"]},
+    "city": {"sidecar": ["XMP-photoshop:City"], "keys": ["City"]},
+    "state": {"sidecar": ["XMP-photoshop:State"], "keys": ["Province-State", "State"]},
+    "country": {"sidecar": ["XMP-photoshop:Country"], "keys": ["Country-PrimaryLocationName", "Country"]},
+    "copyright": {"sidecar": ["XMP-dc:Rights"], "keys": ["CopyrightNotice", "Copyright", "Rights"]},
+    "creator": {"sidecar": ["XMP-dc:Creator"], "keys": ["Artist", "By-line", "Creator"]},
+    "credit": {"sidecar": ["XMP-photoshop:Credit"], "keys": ["Credit"]},
+    "title": {"sidecar": ["XMP-dc:Title"], "keys": ["ObjectName", "Title"]},
+    "source": {"sidecar": ["XMP-photoshop:Source"], "keys": ["Source"]},
+    "creator_contact": {"sidecar": ["XMP-iptcCore:CreatorContactInfo"], "keys": ["CreatorContactInfo"]},
+    "alt_text": {"sidecar": ["XMP-iptcCore:AltTextAccessibility"], "keys": ["AltTextAccessibility"]},
+    "sublocation": {"sidecar": ["XMP-iptcCore:Location"], "keys": ["Sub-location", "Location"]},
+}
+
+_locks = {}
+_locks_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------------------
+# The setting
+# ---------------------------------------------------------------------------
+
+def data_dir():
+    return os.environ.get("PHOTOSHELL_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".local", "share",
+                                                                 "photoshell")
+
+
+def _settings():
+    try:
+        with open(os.path.join(data_dir(), "settings.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def protected():
+    """Whether Protect RAW originals is on: PHOTOSHELL_RAW_PROTECT, else settings.json, else on."""
+    env = os.environ.get("PHOTOSHELL_RAW_PROTECT")
+    if env in ("0", "1"):
+        return env == "1"
+    value = _settings().get("raw_protect")
+    return value if isinstance(value, bool) else True
+
+
+def _raw_edits():
+    return os.environ.get("PHOTOSHELL_RAW_EDITS") or _settings().get("raw_edits") or "sidecar"
+
+
+# ---------------------------------------------------------------------------
+# Which files, which shoot
+# ---------------------------------------------------------------------------
+
+def is_raw(path):
+    return os.path.splitext(path)[1].lower() in RAW_EXTENSIONS
+
+
+def is_dng(path):
+    return os.path.splitext(path)[1].lower() == ".dng"
+
+
+def is_camera_file(path):
+    return is_raw(path) or is_dng(path)
+
+
+def sidecar_path(path):
+    return os.path.splitext(path)[0] + ".xmp"
+
+
+def shoot_of(path):
+    """The shoot: the nearest folder above the photo holding originals/ and processed/, else its own folder."""
+    folder = os.path.dirname(os.path.abspath(path))
+    probe = folder
+    while True:
+        if os.path.isdir(os.path.join(probe, "originals")) and os.path.isdir(os.path.join(probe, "processed")):
+            return probe
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return folder
+        probe = parent
+
+
+def _policy_file(path):
+    return os.path.join(shoot_of(path), ".photoshell", "raw_policy.json")
+
+
+def shoot_policy(path):
+    try:
+        with open(_policy_file(path), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    return {"sidecars": data.get("sidecars") is True, "dng_inside": data.get("dng_inside") is True}
+
+
+def set_shoot_policy(path, **switches):
+    """Turn a shoot's switches (sidecars, dng_inside) on or off; returns the shoot's policy."""
+    policy = shoot_policy(path)
+    for name, value in switches.items():
+        if name not in policy:
+            raise ValueError("unknown switch: %s" % name)
+        policy[name] = bool(value)
+    _write_json(_policy_file(path), policy)
+    return policy
+
+
+_ingest = None
+
+
+def ingested(path):
+    """Whether the shot came in through ingest_card.sh (scripts/lib/ingest.py)."""
+    global _ingest
+    if _ingest is None:
+        spec = importlib.util.spec_from_file_location("photoshell_ingest", os.path.join(HERE, "ingest.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ingest = mod
+    try:
+        return bool(_ingest.was_ingested(path))
+    except Exception:              # noqa: BLE001 - an unreadable manifest: not ingested
+        return False
+
+
+# ---------------------------------------------------------------------------
+# The write rule
+# ---------------------------------------------------------------------------
+
+def write_target(path, protect=None):
+    """{"kind": "file"|"sidecar", "path"} or {"kind": "refuse", "reason", "switch"}."""
+    protect = protected() if protect is None else protect
+    side = sidecar_path(path)
+    if not protect or not is_camera_file(path):
+        # (today's rule: common.sh's ps_edit_target)
+        if is_raw(path) and (os.path.isfile(side) or (_raw_edits() != "inside" and ingested(path))):
+            return {"kind": "sidecar", "path": side}
+        return {"kind": "file", "path": path}
+    if is_dng(path):
+        if shoot_policy(path)["dng_inside"]:
+            return {"kind": "file", "path": path}
+        return {"kind": "refuse", "reason": DNG_REASON, "switch": "dng_inside"}
+    if os.path.isfile(side) or ingested(path) or shoot_policy(path)["sidecars"]:
+        return {"kind": "sidecar", "path": side}
+    return {"kind": "refuse", "reason": OLDER_REASON, "switch": "sidecars"}
+
+
+def refused(paths, protect=None):
+    """[{"file", "reason", "switch", "shoot"}] for the paths the write rule refuses."""
+    out = []
+    for path in paths:
+        target = write_target(path, protect)
+        if target["kind"] == "refuse":
+            out.append({"file": path, "reason": target["reason"], "switch": target["switch"],
+                        "shoot": shoot_of(path)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Markers ("Hidden in PhotoShell")
+# ---------------------------------------------------------------------------
+
+def _normal(value):
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return ", ".join(sorted(str(v).strip().lower() for v in value if str(v).strip()))
+    if isinstance(value, float):
+        return "%.6f" % value
+    return str(value).strip()
+
+
+def fingerprint(value):
+    """A short hash of a field's value (None for an empty one)."""
+    text = _normal(value)
+    return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()[:12] if text else None
+
+
+def _store(folder):
+    return os.path.join(folder, ".photoshell", "hidden.json")
+
+
+@contextlib.contextmanager
+def _locked(folder):
+    """One writer at a time for a folder's markers: in this process (a lock) and across them (flock)."""
+    key = os.path.realpath(folder)
+    with _locks_lock:
+        lock = _locks.setdefault(key, threading.Lock())
+    with lock:
+        side = os.path.join(folder, ".photoshell")
+        os.makedirs(side, exist_ok=True)
+        with open(os.path.join(side, "hidden.lock"), "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _read(folder, name="hidden.json"):
+    try:
+        with open(os.path.join(folder, ".photoshell", name), encoding="utf-8", errors="surrogateescape") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    photos = data.get("photos") if isinstance(data, dict) else None
+    return photos if isinstance(photos, dict) else {}
+
+
+def _save(folder, photos):
+    photos = {name: fields for name, fields in photos.items() if fields}
+    if not photos:
+        try:
+            os.remove(_store(folder))
+        except OSError:
+            pass
+        return
+    _write_json(_store(folder), {"version": 1, "photos": photos})
+
+
+def markers(path):
+    """{field: {"at", "raw", "sidecar"}} for the photo (after finishing any leftover pending change)."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.exists(_pending(path)):
+        reconcile(folder)
+    return dict(_read(folder).get(os.path.basename(path)) or {})
+
+
+def _apply(photos, name, op):
+    kind, field = op[0], op[1]
+    fields = photos.setdefault(name, {})
+    if kind == "hide":
+        raw_value, side_value = (list(op[2:4]) + [None, None])[:2]
+        fields[field] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                         "raw": fingerprint(raw_value), "sidecar": fingerprint(side_value)}
+    elif kind == "keep":
+        if field in fields:
+            fields[field]["sidecar"] = fingerprint(op[2] if len(op) > 2 else None)
+    else:                          # "set", "restore", "unhide": the marker goes
+        fields.pop(field, None)
+
+
+def _pending(path):
+    return os.path.join(os.path.dirname(os.path.abspath(path)), ".photoshell", "pending",
+                        os.path.basename(path) + ".json")
+
+
+def stage(path, ops):
+    """Journal the photo's marker changes (ops: ("hide", field, raw, sidecar) | ("set"|"restore"|"unhide",
+    field) | ("keep", field, sidecar)) in .photoshell/pending/<name>.json; ``commit`` applies them to the
+    folder's markers, ``abort`` drops them, ``reconcile`` decides after a crash."""
+    _write_json(_pending(path), {"ops": [list(op) for op in ops]})
+
+
+def _ops(path):
+    try:
+        with open(_pending(path), encoding="utf-8", errors="surrogateescape") as fh:
+            return (json.load(fh) or {}).get("ops") or []
+    except (OSError, ValueError):
+        return None
+
+
+def commit(path):
+    folder = os.path.dirname(os.path.abspath(path))
+    with _locked(folder):
+        ops = _ops(path)
+        if ops is None:
+            return
+        photos = _read(folder)
+        for op in ops:
+            _apply(photos, os.path.basename(path), op)
+        _save(folder, photos)
+        os.remove(_pending(path))
+
+
+def abort(path):
+    try:
+        os.remove(_pending(path))
+    except OSError:
+        pass
+
+
+def _sidecar_has(path, field):
+    """Whether the photo's sidecar holds ``field`` now (one exiftool read)."""
+    import subprocess
+    side = sidecar_path(path)
+    if not os.path.isfile(side):
+        return False
+    tags = ["-" + t for t in FIELDS[field]["sidecar"]]
+    out = subprocess.run(["exiftool", "-q", "-q", "-s3"] + tags + [side], capture_output=True, text=True).stdout
+    return bool(out.strip())
+
+
+def reconcile(folder, sidecar_has=None):
+    """Finish or drop marker changes a crash left journaled: each op holds if the sidecar shows it happened
+    (a hide or restore: the field gone from the sidecar; a set: the field there)."""
+    sidecar_has = sidecar_has or _sidecar_has
+    pending = os.path.join(folder, ".photoshell", "pending")
+    try:
+        names = [n[:-len(".json")] for n in os.listdir(pending) if n.endswith(".json")]
+    except OSError:
+        return
+    with _locked(folder):
+        photos = _read(folder)
+        for name in names:
+            path = os.path.join(folder, name)
+            for op in _ops(path) or []:
+                has = sidecar_has(path, op[1])
+                if (op[0] == "set" and has) or (op[0] in ("hide", "restore") and not has) or op[0] in ("keep", "unhide"):
+                    _apply(photos, name, op)
+            os.remove(_pending(path))
+        _save(folder, photos)
+
+
+def hide(path, field, raw_value, sidecar_value):
+    stage(path, [("hide", field, raw_value, sidecar_value)])
+    commit(path)
+
+
+def unhide(path, field):
+    stage(path, [("unhide", field)])
+    commit(path)
+
+
+def keep_hidden(path, field, sidecar_value):
+    stage(path, [("keep", field, sidecar_value)])
+    commit(path)
+
+
+def rename(old, new):
+    """A photo renamed or moved: its markers go with it."""
+    old_folder, new_folder = os.path.dirname(os.path.abspath(old)), os.path.dirname(os.path.abspath(new))
+    with _locked(old_folder):
+        photos = _read(old_folder)
+        moved = photos.pop(os.path.basename(old), None)
+        if not moved:
+            return
+        _save(old_folder, photos)
+    with _locked(new_folder):
+        photos = _read(new_folder)
+        photos.setdefault(os.path.basename(new), {}).update(moved)
+        _save(new_folder, photos)
+
+
+# ---------------------------------------------------------------------------
+# The read rule
+# ---------------------------------------------------------------------------
+
+def _record_value(record, field):
+    keys = FIELDS[field]["keys"]
+    if field == "gps":
+        lat, lon = record.get("GPSLatitude"), record.get("GPSLongitude")
+        return None if lat in (None, "") or lon in (None, "") else "%s,%s" % (lat, lon)
+    for key in keys:
+        if record.get(key) not in (None, "", []):
+            return record[key]
+    return None
+
+
+def apply_markers(path, record, side=None):
+    """(record without its hidden fields, [hidden fields], [conflicts]) — marker → sidecar → the file.
+    ``side``: the sidecar's own record (to spot a value set outside PhotoShell after the field was hidden)."""
+    marks = markers(path)
+    if not marks:
+        return record, [], []
+    out = dict(record)
+    hidden, conflicts = [], []
+    for field, entry in sorted(marks.items()):
+        if field not in FIELDS:
+            continue
+        hidden.append(field)
+        for key in FIELDS[field]["keys"]:
+            out.pop(key, None)
+        now = fingerprint(_record_value(side or {}, field))
+        if now is not None and now != entry.get("sidecar"):
+            conflicts.append(field)
+    return out, hidden, conflicts
+
+
+# ---------------------------------------------------------------------------
+# CLI (the scripts)
+# ---------------------------------------------------------------------------
+
+def _say(line):
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def main(argv):
+    if not argv:
+        sys.stderr.write("usage: raw_protect.py check|target|hidden|stage|commit|abort|hide|unhide|keep|rename|"
+                         "reconcile|policy ...\n")
+        return 1
+    cmd, args = argv[0], argv[1:]
+    if cmd == "check":
+        files = args
+        if args[:1] == ["--files-from"]:
+            with open(args[1], encoding="utf-8", errors="surrogateescape") as fh:
+                files = [l.rstrip("\n") for l in fh if l.strip()]
+        found = refused(files)
+        for item in found:
+            _say("@@refused " + json.dumps(item, ensure_ascii=False))
+        return 4 if found else 0
+    if cmd == "target":
+        _say(json.dumps(write_target(args[0]), ensure_ascii=False))
+        return 0
+    if cmd == "hidden":                       # hidden FILE [FIELD]: exit 0 when (that field is) hidden
+        marks = markers(args[0])
+        if len(args) > 1:
+            return 0 if args[1] in marks else 1
+        _say(" ".join(sorted(marks)))
+        return 0 if marks else 1
+    if cmd == "stage":                        # stage FILE OPS-JSON
+        stage(args[0], [tuple(op) for op in json.loads(args[1])])
+        return 0
+    if cmd == "commit":
+        commit(args[0])
+        return 0
+    if cmd == "abort":
+        abort(args[0])
+        return 0
+    if cmd == "hide":
+        hide(args[0], args[1], args[2] if len(args) > 2 else None, args[3] if len(args) > 3 else None)
+        return 0
+    if cmd == "unhide":
+        unhide(args[0], args[1])
+        return 0
+    if cmd == "keep":
+        keep_hidden(args[0], args[1], args[2] if len(args) > 2 else None)
+        return 0
+    if cmd == "rename":
+        rename(args[0], args[1])
+        return 0
+    if cmd == "reconcile":
+        reconcile(args[0])
+        return 0
+    if cmd == "protected":
+        return 0 if protected() else 1
+    sys.stderr.write("raw_protect.py: unknown command %s\n" % cmd)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
