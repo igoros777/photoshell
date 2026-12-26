@@ -291,6 +291,12 @@ idx=0
 for file in "${FILES[@]}"; do
   idx=$((idx + 1))
   ps_progress "${idx}" "${#FILES[@]}" "${file}"
+  # (a protected camera file is never scrubbed, whatever reached this loop: Protect RAW originals)
+  if _ps_is_camera_file "${file}" && [[ "$(ps_write_kind "${file}")" != "file" ]]; then
+    echo "REFUSED $(basename -- "${file}"): a protected camera file (use Copy without location)"
+    ps_fail
+    continue
+  fi
   if exiftool -q -q "${TAG_ARGS[@]}" "${file}"; then
     echo "Scrubbed: ${file}"
     [[ "${#SYNC_FIELDS[@]}" -gt 0 ]] && { ps_sidecar_sync "${file}" "${SYNC_FIELDS[@]}" || true; }

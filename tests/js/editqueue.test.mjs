@@ -405,3 +405,23 @@ test("createSender: an undo that would write into camera files asks first (Prote
                    { error: "Undo cancelled: the camera files are left as they are" });
   assert.equal(again.calls.length, 1);
 });
+
+test("createSender: a refused edit asks (allow the shoot) and is sent again (Protect RAW originals)", async () => {
+  const refused = [{ file: "/p/2019 Old/DSC_0001.NEF", switch: "sidecars", shoot: "/p/2019 Old", reason: "An older shoot" }];
+  const bodies = [];
+  const postRun = async (body) => {
+    bodies.push(body);
+    return bodies.length === 1 ? { status: 409, data: { refused, error: "1 camera file(s) … protected" } }
+                               : { status: 200, data: { job_id: null, run_id: null, photo_dir: "/p/2019 Old" } };
+  };
+  const asked = [];
+  const send = createSender({ postRun, askRefused: async (list, opts) => { asked.push([list, opts]); return {}; } });
+  const reply = await send({ kind: "fields", root: "/p/2019 Old", paths: ["/p/2019 Old/DSC_0001.NEF"], fields: { rating: 3 } });
+  assert.equal(reply.ok, true);
+  assert.deepEqual(asked, [[refused, { canLeaveOut: false }]]);
+  assert.equal(bodies.length, 2);
+  const no = createSender({ postRun: async () => ({ status: 409, data: { refused, error: "protected" } }),
+                            askRefused: async () => null });
+  assert.deepEqual(await no({ kind: "fields", root: "/p", paths: ["/p/a.NEF"], fields: { rating: 3 } }),
+                   { error: "protected" });
+});

@@ -441,11 +441,11 @@ extract_location_from_user_comment() {
 
 # The place of FILE's GPS position from the shared reverse geocoder, or nothing
 gps_place() {
-  local file="$1" out lat="" lon=""
-  out="$(exiftool -q -q -n -s3 -GPSLatitude -GPSLongitude "${file}" 2>/dev/null)" || return 0
-  { IFS= read -r lat; IFS= read -r lon; } <<< "${out}" || true
-  [[ -n "${lat}" && -n "${lon}" ]] || return 0
-  ps_geocode_reverse "${lat}" "${lon}" 2>/dev/null || true
+  local file="$1" position
+  # (as PhotoShell shows it: a RAW's sidecar position wins, a position hidden in PhotoShell is none)
+  position="$(ps_gps_of "${file}")"
+  [[ -n "${position}" ]] || return 0
+  ps_geocode_reverse "${position%%,*}" "${position#*,}" 2>/dev/null || true
 }
 
 render_prompt_for_file() {

@@ -628,6 +628,13 @@ while IFS= read -r file; do
   choose_target "${file}"
   IN=""
   [[ "${SIDE}" -eq 1 ]] && IN=" (in ${TARGET##*/})"
+  # (a protected camera file is only ever written through its sidecar, whatever reached this loop)
+  if [[ "${PROTECTED}" -eq 1 && "${SIDE}" -eq 0 ]] && _ps_is_camera_file "${file}" \
+     && [[ "$(ps_write_kind "${file}")" != "file" ]]; then
+    ps_log "  FAIL  ${file##*/} (a protected camera file: Protect RAW originals)"
+    ps_fail
+    continue
+  fi
   # Protect RAW originals: the markers' change is journaled before the sidecar write, made current after
   JOURNAL=0
   if [[ "${PROTECTED}" -eq 1 && "${SIDE}" -eq 1 ]]; then

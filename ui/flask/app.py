@@ -939,6 +939,8 @@ def _raw_refusals(steps, data, folders, files_by_folder):
     if not gated:
         return []
     recursive = any(s.get("recursive") for s in gated)
+    if any(not s.get("takes_files") for s in gated):
+        files_by_folder = None          # (e.g. Consistency: it works on the whole folder, ticked or not)
     skip = data.get("include_originals") is not True
     candidates, seen = [], set()
     if isinstance(data.get("edit_values"), list):
@@ -5666,8 +5668,9 @@ LOCATION_DELETIONS = ["-gps:all=", "-XMP-exif:GPS*=", "-XMP-iptcExt:LocationShow
                       "-IPTC:Country-PrimaryLocationName=", "-IPTC:Country-PrimaryLocationCode=",
                       "-IPTC:Sub-location=", "-XMP-photoshop:City=", "-XMP-photoshop:State=",
                       "-XMP-photoshop:Country=", "-XMP-iptcCore:Location=", "-XMP-iptcCore:CountryCode=",
-                      "-MakerNotes:GPS*="]
-_LOCATION_NAMES = re.compile(r"^(GPS.*|City|Province-State|State|Country.*|Sub-location|Location.*)$")
+                      "-IPTC:ContentLocationName=", "-IPTC:ContentLocationCode=", "-MakerNotes:GPS*="]
+_LOCATION_NAMES = re.compile(r"^(GPS.*|City|Province-State|State|Country.*|Sub-location|Location.*|"
+                             r"ContentLocation.*)$")
 
 
 def _strip_location(path):

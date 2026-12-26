@@ -126,9 +126,25 @@ async function readJson(res) {
 }
 
 // The server side of an edit: /api/run (Edit metadata), /api/picks, or a run's undo.
+// The photos an edit names (its paths, or each photo's own values)
+function named(edit) {
+  return edit.values ? edit.values.map((v) => v.path) : edit.paths || [];
+}
+
+// The refusal dialog (rawrefusal.js), asked from the page: resolves the extra body (allowed: {}; left out:
+// {exclude_refused}) or null (Cancel)
+function askRefusedInPage(refused, { canLeaveOut = true } = {}) {
+  if (typeof document === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    document.dispatchEvent(new CustomEvent("ps:raw-refused", { detail: {
+      refused, canLeaveOut, retry: (extra) => resolve(extra || {}), cancel: () => resolve(null) } }));
+  });
+}
+
 export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts), pollMs = 300,
                                sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
-                               confirmFn = (text) => (typeof confirm === "function" ? confirm(text) : false) }) {
+                               confirmFn = (text) => (typeof confirm === "function" ? confirm(text) : false),
+                               askRefused = askRefusedInPage }) {
   const post = (url, body) => fetchFn(url, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -186,7 +202,13 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
     const body = buildEditRequest({ root: edit.root, library: edit.library, paths: edit.paths, fields: edit.fields,
                                     values: edit.values || null, withCopies: !!edit.withCopies,
                                     includeOriginals: !!edit.includeOriginals });
-    const { status, data } = await postRun(body);
+    let { status, data } = await postRun(body);
+    if (status === 409 && data.refused) {
+      // Protect RAW originals: the dialog lets the shoot allow it (or leaves the refused photos out)
+      const extra = await askRefused(data.refused, { canLeaveOut: data.refused.length < named(edit).length });
+      if (!extra) return { error: data.error || "These camera files are protected" };
+      ({ status, data } = await postRun({ ...body, ...extra }));
+    }
     if (status >= 400) return refused(status, data, "save");
     const changedSince = data.changed_since || [];
     if (!data.job_id) return { ok: true, runId: null, dir: data.photo_dir || body.photo_dir, changedSince };

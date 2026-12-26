@@ -187,11 +187,13 @@ for field in fields:
             # Build exiftool args for keywords. Repeating -Keywords=VALUE
             # replaces the list; an empty -Keywords= followed by -Keywords+=
             # appends to the old list instead (it duplicated every keyword).
+            # (each list in its own tag: IPTC's Keywords and XMP's Subject are two lists)
+            tag = 'IPTC:Keywords' if field == 'Keywords' else 'XMP-dc:Subject'
             if new_kw_list:
                 for kw in new_kw_list:
-                    exif_args.append(f'-Keywords={kw}')
+                    exif_args.append(f'-{tag}={kw}')
             else:
-                exif_args.append('-Keywords=')
+                exif_args.append(f'-{tag}=')
 
     else:
         # Handle as string
@@ -217,7 +219,7 @@ if dry_run:
     # The UI's preview reads these (see scripts/lib/common.sh ps_plan)
     if os.environ.get('PHOTOSHELL_PROGRESS') == '1':
         for field, new in plan:
-            row = {'file': os.path.abspath(file), 'tag': field, 'new': new}
+            row = {'file': os.path.abspath(sys.argv[9]), 'tag': field, 'new': new}
             print('@@plan ' + json.dumps(row, ensure_ascii=False), flush=True)
     sys.exit(0)
 
@@ -248,21 +250,22 @@ except Exception as e:
     print(f'  FAIL   {fname}  {e}', flush=True)
     sys.exit(2)
 
-# the sidecar fields changed (the bash side keeps a RAW's sidecar in agreement)
-SIDECAR_FIELD = {'keywords': 'keywords', 'xmp-dc:subject': 'keywords', 'subject': 'keywords',
-                 'caption-abstract': 'caption', 'xmp-dc:description': 'caption', 'headline': 'headline',
-                 'copyright': 'copyright', 'xmp-dc:rights': 'copyright', 'credit': 'credit', 'city': 'city',
-                 'province-state': 'state', 'country-primarylocationname': 'country', 'xmp-dc:creator': 'creator',
-                 'source': 'source', 'xmp-dc:title': 'title', 'xmp-iptccore:alttextaccessibility': 'alt_text',
-                 'xmp-iptccore:location': 'sublocation', 'xmp-iptccore:creatorworkemail': 'creator_contact',
-                 'xmp-iptccore:creatorworkurl': 'creator_contact', 'imagedescription': 'imagedescription',
-                 'usercomment': 'usercomment'}
-synced = sorted({SIDECAR_FIELD[f.lower()] for f, _o, _n in changes if f.lower() in SIDECAR_FIELD})
+# the fields changed, by raw_protect.py's names (the bash side keeps a RAW's sidecar in agreement); a tag with
+# no sidecar twin goes as tag:NAME (a protected RAW's commit reports it skipped)
+import importlib.util
+_spec = importlib.util.spec_from_file_location('raw_protect', os.path.join(sys.argv[10], 'raw_protect.py'))
+rp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rp)
+synced = set()
+for f, _o, _n in changes:
+    name = rp.field_of_tag(f)
+    synced.add(name if name in rp.SOURCES else 'tag:' + f.rpartition(':')[2])
+synced = sorted(synced)
 if synced:
     print('\x1esync ' + ' '.join(synced), flush=True)
 sys.exit(0)
 " "${file}" "${SEARCH}" "${REPLACE}" "${FIELDS:-${ALL_FIELDS}}" \
-  "${IGNORE_CASE}" "${WHOLE_WORD}" "${USE_REGEX}" "${DRY_RUN}" "${shown}"
+  "${IGNORE_CASE}" "${WHOLE_WORD}" "${USE_REGEX}" "${DRY_RUN}" "${shown}" "${_PS_LIB_DIR}"
 }
 
 # ---------------------------------------------------------------------------
@@ -354,8 +357,8 @@ while IFS= read -r file; do
   ps_progress "${idx}" "${total}" "${file}"
   rc=0
   # (a protected RAW: its shadow, then its sidecar: Protect RAW originals, common.sh)
-  target="${file}"
-  if [[ "${DRY_RUN}" -eq 0 ]] && ! target="$(ps_write_begin "${file}")"; then
+  # (the dry run reads the same view as the run: the shadow, then dropped)
+  if ! target="$(ps_write_begin "${file}")"; then
     echo "  FAIL   $(basename "${file}")  (protected camera file)"
     failed=$((failed + 1))
     continue
@@ -366,10 +369,19 @@ while IFS= read -r file; do
     output="$(grep -av $'^\x1esync ' <<< "${output}" || true)"
     read -r -a sync_fields <<< "${sync_line#*sync }"
     if [[ "${DRY_RUN}" -eq 0 ]]; then
+      commit_rc=0
+      commit_out="$(ps_write_commit "${file}" "${target}" "${sync_fields[@]}")" || commit_rc=$?
       while IFS= read -r skipped_line; do
-        [[ "${skipped_line}" == "skipped "* ]] && \
-          output+=$'\n'"  SKIP   $(basename "${file}")  ${skipped_line#skipped } has no place in a RAW's sidecar"
-      done < <(ps_write_commit "${file}" "${target}" "${sync_fields[@]}" || echo "failed")
+        [[ "${skipped_line}" == "skipped "* ]] || continue
+        skipped_line="${skipped_line#skipped }"
+        output+=$'\n'"  SKIP   $(basename "${file}")  ${skipped_line#tag:} has no place in a RAW's sidecar"
+      done <<< "${commit_out}"
+      if [[ "${commit_rc}" -ne 0 ]]; then
+        output+=$'\n'"  FAIL   $(basename "${file}")  its sidecar couldn't be written"
+        rc=2
+      fi
+    else
+      ps_write_abort "${file}" "${target}"
     fi
   else
     ps_write_abort "${file}" "${target}"

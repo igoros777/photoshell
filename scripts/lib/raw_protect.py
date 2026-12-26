@@ -196,38 +196,81 @@ def set_shoot_policy(path, **switches):
 _ingest = None
 
 
-def ingested(path):
-    """Whether the shot came in through ingest_card.sh (scripts/lib/ingest.py)."""
+def _ingest_mod():
     global _ingest
     if _ingest is None:
         spec = importlib.util.spec_from_file_location("photoshell_ingest", os.path.join(HERE, "ingest.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         _ingest = mod
+    return _ingest
+
+
+def ingested(path):
+    """Whether the shot came in through ingest_card.sh (scripts/lib/ingest.py)."""
     try:
-        return bool(_ingest.was_ingested(path))
+        return bool(_ingest_mod().was_ingested(path))
     except Exception:              # noqa: BLE001 - an unreadable manifest: not ingested
         return False
+
+
+def ingested_many(paths):
+    """The paths among ``paths`` that came in through ingest_card.sh: each shoot's records read once, the
+    shots' identities in one exiftool run per shoot (not one per photo)."""
+    mod = _ingest_mod()
+    out = set()
+    groups = {}
+    for path in paths:
+        try:
+            manifest = mod.find_manifest(path)
+        except Exception:          # noqa: BLE001
+            manifest = None
+        if manifest:
+            groups.setdefault(manifest, []).append(path)
+    for manifest, members in groups.items():
+        try:
+            known = {(i["id"], i["kind"]) for i in mod.read_manifest(os.path.dirname(os.path.dirname(manifest)))}
+            if not known:
+                continue
+            exif = mod.read_exif([os.path.abspath(p) for p in members])
+            for path in members:
+                identity = mod.fingerprint(exif.get(os.path.abspath(path), {}))
+                if identity and (identity, mod.kind_of(os.path.basename(path))) in known:
+                    out.add(path)
+        except Exception:          # noqa: BLE001 - unreadable records: not ingested
+            continue
+    return out
 
 
 # ---------------------------------------------------------------------------
 # The write rule
 # ---------------------------------------------------------------------------
 
-def write_target(path, protect=None):
-    """{"kind": "file"|"sidecar", "path"} or {"kind": "refuse", "reason", "switch"}."""
+def write_target(path, protect=None, is_ingested=None, policies=None):
+    """{"kind": "file"|"sidecar", "path"} or {"kind": "refuse", "reason", "switch"}. ``is_ingested`` (a
+    function) and ``policies`` (a per-shoot cache) let a batch answer without a lookup per photo."""
     protect = protected() if protect is None else protect
+    is_ingested = is_ingested or ingested
     side = sidecar_path(path)
+
+    def policy():
+        if policies is None:
+            return shoot_policy(path)
+        shoot = shoot_of(path)
+        if shoot not in policies:
+            policies[shoot] = shoot_policy(path)
+        return policies[shoot]
+
     if not protect or not is_camera_file(path):
         # (today's rule: common.sh's ps_edit_target)
-        if is_raw(path) and (os.path.isfile(side) or (_raw_edits() != "inside" and ingested(path))):
+        if is_raw(path) and (os.path.isfile(side) or (_raw_edits() != "inside" and is_ingested(path))):
             return {"kind": "sidecar", "path": side}
         return {"kind": "file", "path": path}
     if is_dng(path):
-        if shoot_policy(path)["dng_inside"]:
+        if policy()["dng_inside"]:
             return {"kind": "file", "path": path}
         return {"kind": "refuse", "reason": DNG_REASON, "switch": "dng_inside"}
-    if os.path.isfile(side) or ingested(path) or shoot_policy(path)["sidecars"]:
+    if os.path.isfile(side) or policy()["sidecars"] or is_ingested(path):
         return {"kind": "sidecar", "path": side}
     return {"kind": "refuse", "reason": OLDER_REASON, "switch": "sidecars"}
 
@@ -240,13 +283,18 @@ def refused(paths, protect=None, in_file=False):
     """[{"file", "reason", "switch", "shoot"}] for the paths the write rule refuses (``in_file``: a step that
     must change the file itself — Scrub — also refuses what would go to a sidecar)."""
     out = []
+    protect = protected() if protect is None else protect
+    policies = {}
+    ask = [p for p in paths if is_raw(p) and not os.path.isfile(sidecar_path(p))]
+    known = ingested_many(ask) if protect and ask else set()
     for path in paths:
-        target = write_target(path, protect)
+        target = write_target(path, protect, is_ingested=lambda p: p in known, policies=policies)
+        # ("given": the path as the caller spelled it, so a script can leave out exactly what it was given)
         if target["kind"] == "refuse" and not in_file:
-            out.append({"file": os.path.abspath(path), "reason": target["reason"], "switch": target["switch"],
-                        "shoot": shoot_of(path)})
-        elif in_file and target["kind"] != "file" and (protected() if protect is None else protect):
-            out.append({"file": os.path.abspath(path), "reason": IN_FILE_REASON,
+            out.append({"file": os.path.abspath(path), "given": path, "reason": target["reason"],
+                        "switch": target["switch"], "shoot": shoot_of(path)})
+        elif in_file and target["kind"] != "file" and protect:
+            out.append({"file": os.path.abspath(path), "given": path, "reason": IN_FILE_REASON,
                         "switch": "dng_inside" if is_dng(path) else None, "shoot": shoot_of(path)})
     return out
 
@@ -367,7 +415,10 @@ def markers(path):
     """{field: {"at", "raw", "sidecar"}} for the photo (after finishing any leftover pending change)."""
     folder = os.path.dirname(os.path.abspath(path))
     if os.path.exists(_pending(path)):
-        reconcile(folder)
+        try:
+            reconcile(folder)
+        except Exception:          # noqa: BLE001 - a read never fails on a journal it can't finish
+            pass
     photos, _changed = _load(folder)
     return dict(photos.get(os.path.basename(path)) or {})
 
@@ -439,6 +490,15 @@ def commit(path):
             _apply(photos, os.path.basename(path), op)
         _save(folder, photos, [os.path.basename(path)])
         os.remove(_pending(path))
+        _tidy(folder)
+
+
+def _tidy(folder):
+    """No journals left: the pending folder goes (readers then take the quick path again)."""
+    try:
+        os.rmdir(os.path.join(folder, ".photoshell", "pending"))
+    except OSError:
+        pass
 
 
 def abort(path):
@@ -446,6 +506,7 @@ def abort(path):
         os.remove(_pending(path))
     except OSError:
         pass
+    _tidy(os.path.dirname(os.path.abspath(path)))
 
 
 def _sidecar_has(path, field):
@@ -468,12 +529,18 @@ def reconcile(folder, sidecar_has=None):
         names = [n[:-len(".json")] for n in os.listdir(pending) if n.endswith(".json")]
     except OSError:
         return
+    if not names:
+        _tidy(folder)
+        return
     with _locked(folder):
         photos = _read(folder)
         touched = []
         for name in names:
             path = os.path.join(folder, name)
             data = _journal(path)
+            if data is None and os.path.exists(_pending(path)):
+                os.remove(_pending(path))      # (unreadable: written whole or not at all, so it's corrupt)
+                continue
             if data is None or not _stale(data):
                 continue                       # (its writer is still at work: commit or abort is coming)
             for op in data.get("ops") or []:
@@ -484,6 +551,7 @@ def reconcile(folder, sidecar_has=None):
             touched.append(name)
         if touched:
             _save(folder, photos, touched)
+    _tidy(folder)
 
 
 def hide(path, field, raw_value, sidecar_value):
@@ -616,7 +684,10 @@ def resolve_all(records, sides=None):
         if folder not in folders:
             pending = os.path.join(folder, ".photoshell", "pending")
             if folder and os.path.isdir(pending):
-                reconcile(folder)
+                try:
+                    reconcile(folder)
+                except Exception:      # noqa: BLE001 - a read never fails on a journal it can't finish
+                    pass
             folders[folder] = _load(folder)[0] if folder else {}
         marks = folders[folder].get(os.path.basename(path)) if folders[folder] else None
         if not marks:
@@ -707,7 +778,7 @@ def apply_view(path, target):
     side = sidecar_path(path)
     args = []
     if is_raw(path) and os.path.isfile(side):
-        args += ["-tagsFromFile", side]
+        args += ["-codedcharacterset=utf8", "-tagsFromFile", side]
         for twins in SOURCES.values():
             for twin, sources in twins.items():
                 args += ["-%s<%s" % (src, twin) for src in sources]
@@ -719,12 +790,12 @@ def apply_view(path, target):
 
 
 def _changed(before, after, sources):
-    """The new value of a twin from its sources (the last source whose value changed), or (False, None)."""
-    found, value = False, None
+    """The new value of a twin from its sources, or (False, None): the first source that changed (the XMP
+    twin before IPTC/EXIF, which can lose characters or be cut at a byte limit)."""
     for src in sources:
         if after.get(src) != before.get(src):
-            found, value = True, after.get(src)
-    return found, value
+            return True, after.get(src)
+    return False, None
 
 
 def _gps_value(record):

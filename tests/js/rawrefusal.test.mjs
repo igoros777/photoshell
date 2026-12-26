@@ -55,3 +55,17 @@ test("Leave these out and run; Cancel does nothing", async () => {
   assert.deepEqual(b.retries, []);
   assert.deepEqual(b.posts, []);
 });
+
+test("an edit's dialog: Cancel is reported, and Leave out is hidden when it would leave nothing", async () => {
+  const page = fakePage();
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({}) });
+  initRawRefusal({ legacy: { showToast() {} }, doc: page.doc });
+  let cancelled = 0;
+  page.doc.dispatchEvent(new CustomEvent("ps:raw-refused", { detail: {
+    refused: [OLDER], error: "x", canLeaveOut: false, retry() {}, cancel: () => { cancelled += 1; } } }));
+  await settle();
+  assert.equal(page.els["ps-raw-refusal-leave"].hidden, true);
+  page.els["ps-raw-refusal-cancel"].click();
+  await settle();
+  assert.equal(cancelled, 1);
+});

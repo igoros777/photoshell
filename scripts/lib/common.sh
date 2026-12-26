@@ -557,8 +557,10 @@ ps_hidden() {
   local file="$1" field="$2" dir name
   dir="$(dirname -- "${file}")"
   name="$(basename -- "${file}")"
-  [[ -f "${dir}/.photoshell/hidden.json" || -d "${dir}/.photoshell/pending" ]] || return 1
-  if [[ "${name}" != *'"'* && "${name}" != *'\'* && ! -d "${dir}/.photoshell/pending" ]]; then
+  local journals=0
+  compgen -G "${dir}/.photoshell/pending/*.json" >/dev/null 2>&1 && journals=1
+  [[ -f "${dir}/.photoshell/hidden.json" || "${journals}" -eq 1 ]] || return 1
+  if [[ "${name}" != *'"'* && "${name}" != *'\'* && "${journals}" -eq 0 ]]; then
     grep -qF "\"${name}\": {" "${dir}/.photoshell/hidden.json" 2>/dev/null || return 1
   fi
   python3 -I "${_PS_LIB_DIR}/raw_protect.py" hidden "${file}" "${field}" >/dev/null 2>&1
@@ -740,7 +742,7 @@ ps_refuse_gate() {
   local -A refused=()
   while IFS= read -r line; do
     [[ "${line}" == "@@refused "* ]] || continue
-    f="$(jq -r '.file' <<< "${line#@@refused }")"
+    f="$(jq -r '.given // .file' <<< "${line#@@refused }")"
     refused["${f}"]=1
     printf 'REFUSED %s: %s\n' "$(basename -- "${f}")" "$(jq -r '.reason' <<< "${line#@@refused }")"
     printf '%s\n' "${line}"
@@ -748,7 +750,7 @@ ps_refuse_gate() {
   if [[ "${dry}" -eq 1 || "${PHOTOSHELL_RAW_LEAVE_OUT:-}" == "1" ]]; then
     local -a kept=()
     for f in "${_ps_gate_files[@]}"; do
-      [[ -n "${refused[$(ps_abspath "${f}")]:-}" ]] || kept+=("${f}")
+      [[ -n "${refused[${f}]:-}" ]] || kept+=("${f}")
     done
     _ps_gate_files=("${kept[@]+"${kept[@]}"}")
     echo "Left out ${#refused[@]} protected camera file(s)."

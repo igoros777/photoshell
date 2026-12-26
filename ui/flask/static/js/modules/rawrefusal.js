@@ -12,13 +12,14 @@ export function initRawRefusal({ legacy, doc = document }) {
   const btnCancel = $("ps-raw-refusal-cancel");
   let current = null;
 
-  function close() {
+  function close(cancelled = false) {
+    if (cancelled && current && typeof current.cancel === "function") current.cancel();
     current = null;
     if (dialog.open && dialog.close) dialog.close();
     dialog.open = false;
   }
 
-  function render(refused) {
+  function render(refused, canLeaveOut) {
     list.textContent = "";
     for (const item of refused) {
       const row = doc.createElement("li");
@@ -35,6 +36,7 @@ export function initRawRefusal({ legacy, doc = document }) {
     btnSidecars.hidden = !refused.some((item) => item.switch === "sidecars");
     btnDng.hidden = !refused.some((item) => item.switch === "dng_inside");
     btnLeave.textContent = refused.length === 1 ? "Leave it out and run" : "Leave these out and run";
+    btnLeave.hidden = !canLeaveOut;
   }
 
   async function allow(switchName) {
@@ -64,14 +66,15 @@ export function initRawRefusal({ legacy, doc = document }) {
     close();
     retry({ exclude_refused: refused.map((r) => r.file) });
   });
-  btnCancel.addEventListener("click", close);
-  dialog.addEventListener("cancel", () => { current = null; });
+  btnCancel.addEventListener("click", () => close(true));
+  dialog.addEventListener("cancel", () => close(true));
 
   doc.addEventListener("ps:raw-refused", (e) => {
-    const { refused = [], retry } = e.detail || {};
+    const { refused = [], retry, cancel = null, canLeaveOut = true } = e.detail || {};
     if (!refused.length || typeof retry !== "function") return;
-    current = { refused, retry };
-    render(refused);
+    if (current) close(true);                   // (a dialog still open for another request: that one's cancelled)
+    current = { refused, retry, cancel };
+    render(refused, canLeaveOut);
     if (dialog.showModal) dialog.showModal();
     dialog.open = true;
   });

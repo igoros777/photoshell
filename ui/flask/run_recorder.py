@@ -119,8 +119,13 @@ def _marker_changes(run, final):
     except (OSError, ValueError):
         return []
     rp = raw_policy.lib()
-    folders = set(before) | {os.path.dirname(p) for p in final.values()}
-    changes = rp.marker_diff(before, rp.folders_state(sorted(folders)))
+    extra = {os.path.dirname(p) for p in final.values()} - set(before)
+    after = rp.folders_state(sorted(set(before) | extra))
+    for folder in extra:
+        # a folder the run only renamed photos into: its other photos' markers aren't the run's doing
+        arrived = {os.path.basename(p) for p in final.values() if os.path.dirname(p) == folder}
+        before[folder] = {n: f for n, f in after[folder].items() if n not in arrived}
+    changes = rp.marker_diff(before, after)
     with open(os.path.join(d, "markers.json"), "w", encoding="utf-8", errors="surrogateescape") as fh:
         json.dump(changes, fh, ensure_ascii=False)
     os.unlink(path)
@@ -172,8 +177,12 @@ class RunRecorder:
             json.dump(raw_policy.lib().folders_state(folders), fh, ensure_ascii=False)
         self.run["counts"]["skipped"] = len(skipped)
         self.run["unrecorded"] = skipped
-        # XMP sidecars the run may create (an edit of an ingested RAW): undo removes them
-        self.run["created_ok"] = [f for f in self.files if f.lower().endswith(".xmp") and not os.path.exists(f)]
+        # XMP sidecars the run may create (an edit of an ingested RAW, a protected RAW's first step on an
+        # allowed shoot): undo removes them
+        made = [f for f in self.files if f.lower().endswith(".xmp") and not os.path.exists(f)]
+        made += [sidecars.sidecar_path(f) for f in self.files
+                 if sidecars.is_raw(f) and not os.path.exists(sidecars.sidecar_path(f))]
+        self.run["created_ok"] = sorted(set(made))
         runs.save_run(self.run)
 
     def on_rename(self, frm, to):
