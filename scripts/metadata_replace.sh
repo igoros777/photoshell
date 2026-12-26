@@ -95,7 +95,7 @@ log() {
 # ---------------------------------------------------------------------------
 
 process_file() {
-  local file="$1"
+  local file="$1" shown="${2:-$1}"
 
   # Use python3 for reliable JSON parsing and regex handling
   python3 -c "
@@ -109,7 +109,7 @@ ignore_case = sys.argv[5] == '1'
 whole_word = sys.argv[6] == '1'
 use_regex = sys.argv[7] == '1'
 dry_run = sys.argv[8] == '1'
-fname = os.path.basename(file)
+fname = os.path.basename(sys.argv[9])            # (the photo's name; file may be its shadow)
 
 fields = [f.strip() for f in fields_str.split(',') if f.strip()]
 
@@ -252,13 +252,17 @@ except Exception as e:
 SIDECAR_FIELD = {'keywords': 'keywords', 'xmp-dc:subject': 'keywords', 'subject': 'keywords',
                  'caption-abstract': 'caption', 'xmp-dc:description': 'caption', 'headline': 'headline',
                  'copyright': 'copyright', 'xmp-dc:rights': 'copyright', 'credit': 'credit', 'city': 'city',
-                 'province-state': 'state', 'country-primarylocationname': 'country', 'xmp-dc:creator': 'creator'}
+                 'province-state': 'state', 'country-primarylocationname': 'country', 'xmp-dc:creator': 'creator',
+                 'source': 'source', 'xmp-dc:title': 'title', 'xmp-iptccore:alttextaccessibility': 'alt_text',
+                 'xmp-iptccore:location': 'sublocation', 'xmp-iptccore:creatorworkemail': 'creator_contact',
+                 'xmp-iptccore:creatorworkurl': 'creator_contact', 'imagedescription': 'imagedescription',
+                 'usercomment': 'usercomment'}
 synced = sorted({SIDECAR_FIELD[f.lower()] for f, _o, _n in changes if f.lower() in SIDECAR_FIELD})
 if synced:
     print('\x1esync ' + ' '.join(synced), flush=True)
 sys.exit(0)
 " "${file}" "${SEARCH}" "${REPLACE}" "${FIELDS:-${ALL_FIELDS}}" \
-  "${IGNORE_CASE}" "${WHOLE_WORD}" "${USE_REGEX}" "${DRY_RUN}"
+  "${IGNORE_CASE}" "${WHOLE_WORD}" "${USE_REGEX}" "${DRY_RUN}" "${shown}"
 }
 
 # ---------------------------------------------------------------------------
@@ -330,6 +334,8 @@ log ""
 tmpfile="$(mktemp)"
 trap 'rm -f "${tmpfile}"' EXIT
 ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+# Protect RAW originals: refused camera files stop the step before its first write
+ps_refuse_gate_file "${tmpfile}" "${DRY_RUN}" || exit $?
 total="${PS_FOUND}"
 log "Files scanned: ${total}"
 
@@ -347,12 +353,26 @@ while IFS= read -r file; do
   idx=$((idx + 1))
   ps_progress "${idx}" "${total}" "${file}"
   rc=0
-  output="$(process_file "${file}" 2>&1)" || rc=$?
+  # (a protected RAW: its shadow, then its sidecar: Protect RAW originals, common.sh)
+  target="${file}"
+  if [[ "${DRY_RUN}" -eq 0 ]] && ! target="$(ps_write_begin "${file}")"; then
+    echo "  FAIL   $(basename "${file}")  (protected camera file)"
+    failed=$((failed + 1))
+    continue
+  fi
+  output="$(process_file "${target}" "${file}" 2>&1)" || rc=$?
   sync_line="$(grep -a $'^\x1esync ' <<< "${output}" || true)"
   if [[ -n "${sync_line}" ]]; then
     output="$(grep -av $'^\x1esync ' <<< "${output}" || true)"
     read -r -a sync_fields <<< "${sync_line#*sync }"
-    ps_sidecar_sync "${file}" "${sync_fields[@]}" || true
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+      while IFS= read -r skipped_line; do
+        [[ "${skipped_line}" == "skipped "* ]] && \
+          output+=$'\n'"  SKIP   $(basename "${file}")  ${skipped_line#skipped } has no place in a RAW's sidecar"
+      done < <(ps_write_commit "${file}" "${target}" "${sync_fields[@]}" || echo "failed")
+    fi
+  else
+    ps_write_abort "${file}" "${target}"
   fi
   if [[ -n "${output}" ]]; then
     echo "${output}"

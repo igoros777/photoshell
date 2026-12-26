@@ -194,13 +194,19 @@ write_gps() {
     return 0
   fi
 
-  # EXIF, or XMP where EXIF can't be written (multi-segment EXIF): common.sh
-  local rc=0
-  ps_write_gps "${file}" "${lat}" "${lng}" || rc=$?
+  # EXIF, or XMP where EXIF can't be written (multi-segment EXIF): common.sh;
+  # a protected RAW: its shadow, then its sidecar (Protect RAW originals)
+  local rc=0 target
+  target="$(ps_write_begin "${file}")" || return 1
+  ps_write_gps "${target}" "${lat}" "${lng}" || rc=$?
   if [[ "${rc}" -eq 3 ]]; then
     log "  NOTE  ${file##*/}: GPS in XMP; the file's EXIF still holds an older position"
   fi
-  [[ "${rc}" -ne 1 && "${rc}" -ne 3 ]]
+  if [[ "${rc}" -eq 1 || "${rc}" -eq 3 ]]; then
+    ps_write_abort "${file}" "${target}"
+    return 1
+  fi
+  ps_write_commit "${file}" "${target}" gps
 }
 
 # ---------------------------------------------------------------------------
@@ -298,6 +304,8 @@ log ""
 tmpfile="$(mktemp)"
 trap 'rm -f "${tmpfile}"' EXIT
 ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+# Protect RAW originals: refused camera files stop the step before its first write
+ps_refuse_gate_file "${tmpfile}" "${DRY_RUN}" || exit $?
 total="${PS_FOUND}"
 log "Files found: ${total}"
 
@@ -337,7 +345,6 @@ while IFS= read -r file; do
 
   # Write GPS
   if write_gps "${file}" "${FILE_LAT}" "${FILE_LNG}"; then
-    ps_sidecar_sync "${file}" gps || true
     tagged=$((tagged + 1))
     log "  TAG   ${fname} -> ${FILE_LAT}, ${FILE_LNG}"
   else

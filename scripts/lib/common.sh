@@ -488,6 +488,10 @@ ps_move_with_sidecar() {
   fi
   mv -- "${src}" "${dst}" || return 1
   ps_renamed "${src}" "${dst}"
+  # (its "Hidden in PhotoShell" markers go with it: Protect RAW originals)
+  if [[ -f "$(dirname -- "${src}")/.photoshell/hidden.json" ]]; then
+    python3 -I "${_PS_LIB_DIR}/raw_protect.py" rename "${src}" "${dst}" || true
+  fi
   if [[ -n "${side}" ]]; then
     if ! mv -- "${side}" "${side_dst}"; then
       ps_warn "${src##*/} was moved but its sidecar ${side##*/} wasn't"
@@ -665,8 +669,93 @@ ps_write_commit() {
   python3 -I "${_PS_LIB_DIR}/raw_protect.py" commit-shadow "${file}" "${target}" "$@"
 }
 
+# ps_write_abort FILE TARGET: a step's write failed: the shadow (if any) goes
+ps_write_abort() {
+  local file="$1" target="$2"
+  [[ "${target}" != "${file}" && "$(basename -- "$(dirname -- "${target}")")" == ps-shadow-* ]] || return 0
+  rm -rf -- "$(dirname -- "${target}")"
+}
+
+# ps_preserve_name FILE: before a rename, FILE's name (without extension) as
+# XMP-xmpMM:PreservedFileName: in the file, or for a protected camera file in
+# its sidecar (skipped, with a line, where none may be written)
+ps_preserve_name() {
+  local file="$1" kind
+  kind="$(ps_write_kind "${file}")"
+  case "${kind}" in
+    sidecar) python3 -I "${_PS_LIB_DIR}/raw_protect.py" preserve-name "${file}" >/dev/null 2>&1 || true ;;
+    refuse) echo "NOTE $(basename -- "${file}"): its old name isn't recorded (Protect RAW originals)" ;;
+    *) exiftool -P -overwrite_original_in_place \
+         '-XMP-xmpMM:PreservedFileName<${filename;s/\.[^.]*$//}' "${file}" >/dev/null 2>&1 || true ;;
+  esac
+}
+
+# ps_write_kind FILE: where a step's write of FILE goes: file, sidecar or refuse
+ps_write_kind() {
+  if [[ "${PHOTOSHELL_RAW_PROTECT:-}" == "0" ]] || ! _ps_is_camera_file "$1"; then
+    echo file
+    return 0
+  fi
+  python3 -I "${_PS_LIB_DIR}/raw_protect.py" kind "$1" 2>/dev/null || echo refuse
+}
+
 ps_refuse_check() {
   python3 -I "${_PS_LIB_DIR}/raw_protect.py" check --files-from "$1"
+}
+
+# ps_refuse_gate ARRAY_NAME [DRY_RUN]: before a step's first write, the camera
+# files in the array (paths) that Protect RAW originals refuses. None: 0. Some:
+# a "REFUSED name: reason" line and an @@refused line each, then 4 — or, in a
+# dry run or with PHOTOSHELL_RAW_LEAVE_OUT=1 (the web UI's "Leave these out and
+# run"), they are taken out of the array and the step goes on with the rest.
+# ps_refuse_gate_file LISTFILE [DRY_RUN]: the same over a ps_discover_files list
+# (rewritten without the files left out; PS_FOUND updated)
+ps_refuse_gate_file() {
+  local list="$1" dry="${2:-0}" rc=0
+  local -a _ps_gate_list=()
+  mapfile -t _ps_gate_list < "${list}"
+  ps_refuse_gate _ps_gate_list "${dry}" || rc=$?
+  [[ "${rc}" -eq 0 ]] || return "${rc}"
+  printf '%s\n' "${_ps_gate_list[@]+"${_ps_gate_list[@]}"}" | grep -v '^$' > "${list}" || true
+  PS_FOUND="${#_ps_gate_list[@]}"
+}
+
+ps_refuse_gate() {
+  local -n _ps_gate_files="$1"
+  local dry="${2:-0}" mode="${3:-}" f any=0 list out rc=0 line
+  [[ "${PHOTOSHELL_RAW_PROTECT:-}" == "0" ]] && return 0
+  for f in "${_ps_gate_files[@]+"${_ps_gate_files[@]}"}"; do
+    if _ps_is_camera_file "${f}"; then any=1; break; fi
+  done
+  [[ "${any}" -eq 1 ]] || return 0
+  list="$(mktemp)"
+  printf '%s\n' "${_ps_gate_files[@]}" > "${list}"
+  out="$(python3 -I "${_PS_LIB_DIR}/raw_protect.py" check ${mode:+"${mode}"} --files-from "${list}")" || rc=$?
+  rm -f "${list}"
+  [[ "${rc}" -eq 0 ]] && return 0
+  if [[ "${rc}" -ne 4 ]]; then
+    echo "Error: couldn't check which camera files may be changed (Protect RAW originals)" >&2
+    return 1
+  fi
+  local -A refused=()
+  while IFS= read -r line; do
+    [[ "${line}" == "@@refused "* ]] || continue
+    f="$(jq -r '.file' <<< "${line#@@refused }")"
+    refused["${f}"]=1
+    printf 'REFUSED %s: %s\n' "$(basename -- "${f}")" "$(jq -r '.reason' <<< "${line#@@refused }")"
+    printf '%s\n' "${line}"
+  done <<< "${out}"
+  if [[ "${dry}" -eq 1 || "${PHOTOSHELL_RAW_LEAVE_OUT:-}" == "1" ]]; then
+    local -a kept=()
+    for f in "${_ps_gate_files[@]}"; do
+      [[ -n "${refused[${f}]:-}" ]] || kept+=("${f}")
+    done
+    _ps_gate_files=("${kept[@]+"${kept[@]}"}")
+    echo "Left out ${#refused[@]} protected camera file(s)."
+    return 0
+  fi
+  echo "Nothing written: ${#refused[@]} camera file(s) are protected (Protect RAW originals)." >&2
+  return 4
 }
 
 # ps_clear_gps FILE: remove FILE's GPS coordinates (EXIF and XMP).

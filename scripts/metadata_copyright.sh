@@ -190,12 +190,22 @@ process_file() {
     return 0
   fi
 
-  if ps_exiftool_write "${file}" "${exif_args[@]}"; then
-    echo "  SET    ${fname}  (${fields_written} field(s) written)"
+  # (a protected RAW: a shadow, then its sidecar: Protect RAW originals, common.sh)
+  local target
+  if ! target="$(ps_write_begin "${file}")"; then
+    echo "  FAIL   ${fname}  (protected camera file)"
+    return 2
+  fi
+  if ps_exiftool_write "${target}" "${exif_args[@]}"; then
     # a RAW's sidecar gets the same values (common.sh)
-    [[ "${#sync[@]}" -gt 0 ]] && { ps_sidecar_sync "${file}" "${sync[@]}" || true; }
+    if ! ps_write_commit "${file}" "${target}" "${sync[@]}" creator_contact source; then
+      echo "  FAIL   ${fname}  (its sidecar couldn't be written)"
+      return 2
+    fi
+    echo "  SET    ${fname}  (${fields_written} field(s) written)"
     return 0
   else
+    ps_write_abort "${file}" "${target}"
     echo "  FAIL   ${fname}  (exiftool error)"
     return 2
   fi
@@ -280,6 +290,8 @@ log ""
 tmpfile="$(mktemp)"
 trap 'rm -f "${tmpfile}"' EXIT
 ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+# Protect RAW originals: refused camera files stop the step before its first write
+ps_refuse_gate_file "${tmpfile}" "${DRY_RUN}" || exit $?
 total="${PS_FOUND}"
 log "Files found: ${total}"
 

@@ -232,14 +232,22 @@ def write_target(path, protect=None):
     return {"kind": "refuse", "reason": OLDER_REASON, "switch": "sidecars"}
 
 
-def refused(paths, protect=None):
-    """[{"file", "reason", "switch", "shoot"}] for the paths the write rule refuses."""
+IN_FILE_REASON = ("Scrub removes data from the file itself, and Protect RAW originals never changes a camera "
+                  "file. Use Copy without location to share a copy without it.")
+
+
+def refused(paths, protect=None, in_file=False):
+    """[{"file", "reason", "switch", "shoot"}] for the paths the write rule refuses (``in_file``: a step that
+    must change the file itself — Scrub — also refuses what would go to a sidecar)."""
     out = []
     for path in paths:
         target = write_target(path, protect)
-        if target["kind"] == "refuse":
+        if target["kind"] == "refuse" and not in_file:
             out.append({"file": path, "reason": target["reason"], "switch": target["switch"],
                         "shoot": shoot_of(path)})
+        elif in_file and target["kind"] != "file" and (protected() if protect is None else protect):
+            out.append({"file": path, "reason": IN_FILE_REASON,
+                        "switch": "dng_inside" if is_dng(path) else None, "shoot": shoot_of(path)})
     return out
 
 
@@ -756,6 +764,29 @@ def commit_shadow(path, shadow, fields):
         shutil.rmtree(os.path.dirname(shadow), ignore_errors=True)
 
 
+def field_of_tag(tag):
+    """The field an exiftool tag holds (Caption-Abstract, IPTC:Keywords, XMP-dc:Title...), or None."""
+    name = tag.lower().rpartition(":")[2]
+    for field, twins in SOURCES.items():
+        for twin, sources in twins.items():
+            if any(t.lower().rpartition(":")[2] == name for t in [twin] + sources):
+                return field
+    for field, sources in NO_TWIN.items():
+        if any(t.lower().rpartition(":")[2] == name for t in sources):
+            return field
+    return {"description": "caption", "subject": "keywords", "rights": "copyright"}.get(name)
+
+
+def preserve_name(path):
+    """Before a rename: the photo's name (no extension) as PreservedFileName in its sidecar (made from the
+    RAW's own XMP when the write rule allows a new one)."""
+    side = sidecar_path(path)
+    if not os.path.isfile(side):
+        _exiftool(["-q", "-q", "-m", "-tagsFromFile", path, "-xmp:all", "-o", side, path], check=False)
+    _exiftool(["-q", "-q", "-m", "-overwrite_original",
+               "-XMP-xmpMM:PreservedFileName=%s" % os.path.splitext(os.path.basename(path))[0], side])
+
+
 def written(path, fields):
     """A step wrote ``fields`` into the photo itself (not protected): its value is the truth, markers go."""
     marks = markers(path)
@@ -780,12 +811,14 @@ def main(argv):
                          "reconcile|policy ...\n")
         return 1
     cmd, args = argv[0], argv[1:]
-    if cmd == "check":
+    if cmd == "check":                        # check [--in-file] (--files-from LIST | FILE...)
+        in_file = args[:1] == ["--in-file"]
+        args = args[1:] if in_file else args
         files = args
         if args[:1] == ["--files-from"]:
             with open(args[1], encoding="utf-8", errors="surrogateescape") as fh:
                 files = [l.rstrip("\n") for l in fh if l.strip()]
-        found = refused(files)
+        found = refused(files, in_file=in_file)
         for item in found:
             _say("@@refused " + json.dumps(item, ensure_ascii=False))
         return 4 if found else 0
@@ -807,8 +840,17 @@ def main(argv):
             sys.stderr.write("%s: %s\n" % (os.path.basename(args[0]), exc))
             return 1
         return 0
+    if cmd == "preserve-name":                # preserve-name FILE (its sidecar)
+        preserve_name(args[0])
+        return 0
+    if cmd == "field-of":                     # field-of TAG
+        _say(field_of_tag(args[0]) or "")
+        return 0
     if cmd == "written":                      # written FILE FIELD...
         written(args[0], args[1:])
+        return 0
+    if cmd == "kind":                         # kind FILE: file | sidecar | refuse
+        _say(write_target(args[0])["kind"] if protected() else "file")
         return 0
     if cmd == "target":
         _say(json.dumps(write_target(args[0]), ensure_ascii=False))

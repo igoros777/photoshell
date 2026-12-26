@@ -109,6 +109,11 @@ def ensure_iptc_utf8(path):
                            '-iptc:all', '-codedcharacterset=utf8', path],
                           capture_output=True).returncode == 0
 
+import importlib.util
+_spec = importlib.util.spec_from_file_location('raw_protect', os.path.join(sys.argv[7], 'raw_protect.py'))
+rp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rp)
+
 file_list_path = sys.argv[1]
 field = sys.argv[2]
 model = sys.argv[3]
@@ -136,6 +141,14 @@ try:
 except Exception as e:
     print(f'Error reading metadata: {e}')
     sys.exit(1)
+# what PhotoShell shows: a RAW's sidecar values win, a field hidden in PhotoShell is gone (Protect RAW originals)
+_sfs = importlib.util.spec_from_file_location('sidecar_fields', os.path.join(sys.argv[7], 'sidecar_fields.py'))
+sf = importlib.util.module_from_spec(_sfs)
+_sfs.loader.exec_module(sf)
+_recs = {r.get('SourceFile', ''): r for r in data if r.get('SourceFile')}
+_sides = sf.read([p for p in _recs if sf.is_raw(p)])
+_recs = {p: sf.overlay(r, _sides[p]) if p in _sides else r for p, r in _recs.items()}
+data = list(sf.resolve(_recs, _sides).values())
 
 # Build corpus: filename -> value
 corpus = {}
@@ -334,19 +347,31 @@ if fix_mode and all_findings:
             if not path or not suggested:
                 continue
             fname = os.path.basename(path)
+            target = path
             try:
-                if not ensure_iptc_utf8(path):
+                # (a protected RAW: its shadow, then its sidecar: Protect RAW originals)
+                target = rp.begin(path)
+                if not ensure_iptc_utf8(target):
                     raise RuntimeError('could not convert existing IPTC to UTF-8')
                 proc = subprocess.run(
                     ['exiftool', '-overwrite_original', '-codedcharacterset=utf8',
-                     f'-{field}={suggested}', path],
+                     f'-{field}={suggested}', target],
                     capture_output=True, text=True, timeout=10
                 )
                 if proc.returncode != 0:
                     raise RuntimeError('exiftool write error')
+                name = rp.field_of_tag(field) or field
+                if target != path:
+                    if name in rp.commit_shadow(path, target, [name]):
+                        raise RuntimeError(f'{field} has no place in a RAW\'s sidecar')
+                else:
+                    rp.written(path, [name])
                 print(f'  FIXED  {fname}')
                 applied += 1
             except Exception as e:
+                if target != path:
+                    import shutil
+                    shutil.rmtree(os.path.dirname(target), ignore_errors=True)
                 print(f'  FAIL   {fname}: {e}')
                 failed += 1
         print(f'\\nApplied {applied} fix(es), {failed} failed.')
@@ -356,7 +381,7 @@ elif not fix_mode:
     print(f'Found {len(all_findings)} inconsistencies in {non_empty} descriptions ({len(all_findings)*100//non_empty}%)')
     print('Use --fix to apply suggested corrections, or --dry-run --fix to preview.')
 
-" "${file_list}" "${FIELD}" "${MODEL}" "${FIX_MODE}" "${DRY_RUN}" "${BATCH_SIZE}"
+" "${file_list}" "${FIELD}" "${MODEL}" "${FIX_MODE}" "${DRY_RUN}" "${BATCH_SIZE}" "${_PS_LIB_DIR}"
 }
 
 # ---------------------------------------------------------------------------
@@ -434,6 +459,10 @@ log ""
 tmpfile="$(mktemp)"
 trap 'rm -f "${tmpfile}"' EXIT
 ps_discover_files "${tmpfile}" "${INPUT_DIR}" "${FILE_TYPES:-${DEFAULT_TYPES}}" "${RECURSIVE}" "${PS_FILES_FROM}"
+# Protect RAW originals: fixing writes; refused camera files stop the step before its first write
+if [[ "${FIX_MODE}" -eq 1 ]]; then
+  ps_refuse_gate_file "${tmpfile}" "${DRY_RUN}" || exit $?
+fi
 total="${PS_FOUND}"
 log "Files found: ${total}"
 

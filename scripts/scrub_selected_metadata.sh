@@ -216,6 +216,10 @@ else
   done < <(find "${FIND_ARGS[@]}" | LC_ALL=C sort -z)
 fi
 
+# Protect RAW originals: Scrub changes the file itself; a protected camera file stops it before its first
+# write (or, left out, is not scrubbed)
+ps_refuse_gate FILES "${DRY_RUN}" --in-file || exit $?
+
 if [[ "${#FILES[@]}" -eq 0 ]]; then
   echo "No matching image files found in: ${TARGET_DIR}"
   ps_exit_status
