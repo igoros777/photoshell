@@ -3743,7 +3743,15 @@ body.ps-viewer-open { overflow: hidden; }
                      color: var(--ps-text-muted); }
 .ps-raw-shoot-switch { display: inline-flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; }
 .ps-raw-refusal { max-width: 560px; }
+.ps-raw-refusal .ps-dialog-footer { gap: var(--ps-space-sm); }
 .ps-raw-refusal-list { margin: 0 0 12px; padding-left: 18px; max-height: 240px; overflow: auto; font-size: 12px; }
 .ps-raw-refusal-list li { margin-bottom: 4px; }
 .ps-raw-refusal-reason { color: var(--ps-text-muted); }
 .preview-section-refused { color: var(--ps-warning, #d9a441); }
+/* Protect RAW originals: the viewer's hidden fields */
+.ps-viewer-hidden { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.ps-viewer-hidden[hidden] { display: none; }
+.ps-viewer-hidden-row { border: 1px solid var(--ps-border); border-radius: 6px; padding: 6px 8px; }
+.ps-viewer-hidden-conflict { border-color: var(--ps-warning, #d9a441); }
+.ps-viewer-hidden-note { display: block; color: var(--ps-text-muted); }
+.ps-viewer-hidden-actions { display: flex; gap: 6px; margin-top: 4px; }

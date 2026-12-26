@@ -1706,8 +1706,10 @@
         <h2 class="ps-dialog-title" id="ps-raw-refusal-title"><i class="bi bi-shield-lock" aria-hidden="true"></i>
             Camera files are protected</h2>
     </div>
-    <p class="ps-dialog-help">Nothing was changed. Protect RAW originals keeps these as shot:</p>
-    <ul class="ps-raw-refusal-list" id="ps-raw-refusal-list"></ul>
+    <section class="ps-dialog-section">
+        <p class="ps-dialog-help">Nothing was changed. Protect RAW originals keeps these as shot:</p>
+        <ul class="ps-raw-refusal-list" id="ps-raw-refusal-list"></ul>
+    </section>
     <div class="ps-dialog-footer">
         <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-cancel">Cancel</button>
         <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-leave">Leave these out and run</button>
@@ -1944,6 +1946,7 @@
                     <input type="text" class="ps-keyword-input" id="ps-viewer-keyword-input" aria-label="Add keywords (Enter or comma)" placeholder="Add keyword" autocomplete="off">
                 </div>
                 <div class="ps-suggestion" id="ps-suggest-keywords" aria-live="polite" hidden></div>
+                <div class="ps-viewer-hidden" id="ps-viewer-hidden" aria-live="polite" hidden></div>
                 <div class="ps-viewer-status" id="ps-viewer-status" aria-live="polite"></div>
             </div>
             <section class="ps-viewer-similar" id="ps-viewer-similar" aria-labelledby="ps-viewer-similar-label" hidden>
