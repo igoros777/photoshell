@@ -690,18 +690,7 @@ def begin(path):
     try:
         # (no maker notes: a Z 9's push the shadow's EXIF past one segment; no step needs them)
         _exiftool(["-q", "-q", "-m", "-tagsFromFile", path, "-all:all", "--makernotes", "-o", shadow])
-        side = sidecar_path(path)
-        args = []
-        if os.path.isfile(side):
-            args += ["-tagsFromFile", side]
-            for twins in SOURCES.values():
-                for twin, sources in twins.items():
-                    args += ["-%s<%s" % (src, twin) for src in sources]
-        for field in markers(path):
-            for sources in SOURCES.get(field, {}).values():
-                args += ["-%s=" % src for src in sources]
-        if args:
-            _exiftool(["-q", "-q", "-m", "-overwrite_original"] + args + [shadow])
+        apply_view(path, shadow)
         before = _read_tags(shadow, _all_tags())
         with open(shadow + ".json", "w", encoding="utf-8", errors="surrogateescape") as fh:
             json.dump({"file": path, "before": before}, fh, ensure_ascii=False)
@@ -710,6 +699,23 @@ def begin(path):
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return shadow
+
+
+def apply_view(path, target):
+    """Make ``target`` (a copy of ``path``'s metadata: a shadow, a synced export) hold what PhotoShell shows
+    for ``path``: its sidecar's values in every source tag, its hidden fields gone."""
+    side = sidecar_path(path)
+    args = []
+    if is_raw(path) and os.path.isfile(side):
+        args += ["-tagsFromFile", side]
+        for twins in SOURCES.values():
+            for twin, sources in twins.items():
+                args += ["-%s<%s" % (src, twin) for src in sources]
+    for field in markers(path):
+        for sources in SOURCES.get(field, {}).values():
+            args += ["-%s=" % src for src in sources]
+    if args:
+        _exiftool(["-q", "-q", "-m", "-overwrite_original"] + args + [target])
 
 
 def _changed(before, after, sources):
@@ -951,6 +957,13 @@ def main(argv):
         return 0
     if cmd == "written":                      # written FILE FIELD...
         written(args[0], args[1:])
+        return 0
+    if cmd == "apply-view":                   # apply-view PHOTO TARGET (Sync: the export of PHOTO)
+        try:
+            apply_view(args[0], args[1])
+        except RuntimeError as exc:
+            sys.stderr.write("%s: %s\n" % (os.path.basename(args[0]), exc))
+            return 1
         return 0
     if cmd == "kind":                         # kind FILE: file | sidecar | refuse
         _say(write_target(args[0])["kind"] if protected() else "file")
