@@ -517,6 +517,56 @@ def rename(old, new):
 
 
 # ---------------------------------------------------------------------------
+# Runs and undo: a run records its folders' markers before and after
+# ---------------------------------------------------------------------------
+
+def folders_state(folders):
+    """{folder: {name: {field: entry}}} of each folder's markers now."""
+    return {folder: _read(folder) for folder in folders}
+
+
+def marker_diff(before, after):
+    """[{folder, name, field, before, after}] for every marker a run changed (entries or None)."""
+    out = []
+    for folder in sorted(set(before) | set(after)):
+        old, new = before.get(folder) or {}, after.get(folder) or {}
+        for name in sorted(set(old) | set(new)):
+            a, b = old.get(name) or {}, new.get(name) or {}
+            for field in sorted(set(a) | set(b)):
+                if a.get(field) != b.get(field):
+                    out.append({"folder": folder, "name": name, "field": field,
+                                "before": a.get(field), "after": b.get(field)})
+    return out
+
+
+def undo_markers(changes):
+    """Put each marker back as it was before the run, where it is still as the run left it.
+    Returns (done, skipped): the changes undone, and those changed since."""
+    done, skipped = [], []
+    by_folder = {}
+    for change in changes:
+        by_folder.setdefault(change["folder"], []).append(change)
+    for folder, items in by_folder.items():
+        with _locked(folder):
+            photos = _read(folder)
+            touched = set()
+            for change in items:
+                fields = photos.setdefault(change["name"], {})
+                if fields.get(change["field"]) != change["after"]:
+                    skipped.append(change)
+                    continue
+                if change["before"] is None:
+                    fields.pop(change["field"], None)
+                else:
+                    fields[change["field"]] = change["before"]
+                touched.add(change["name"])
+                done.append(change)
+            if touched:
+                _save(folder, photos, sorted(touched))
+    return done, skipped
+
+
+# ---------------------------------------------------------------------------
 # The read rule
 # ---------------------------------------------------------------------------
 

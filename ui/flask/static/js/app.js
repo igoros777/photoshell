@@ -1606,9 +1606,20 @@ document.addEventListener("DOMContentLoaded", function() {
             "Anything edited since the run is left as it is and listed in the log.";
         if (!confirm(msg)) return;
         runFolders = [run.folder || lastResolvedPath];
-        postJson("/api/runs/" + run.id + "/undo", {dir: run.folder || lastResolvedPath,
-                                                   library: window.PS_STORE ? window.PS_STORE.get().library : ""})
+        sendUndo(run, false);
+    }
+
+    function sendUndo(run, cameraOk) {
+        var body = {dir: run.folder || lastResolvedPath,
+                    library: window.PS_STORE ? window.PS_STORE.get().library : ""};
+        if (cameraOk) body.confirm_camera_writes = true;
+        postJson("/api/runs/" + run.id + "/undo", body)
             .then(function(r) {
+                if (r.status === 409 && r.body && r.body.needs_camera_confirm) {
+                    // Protect RAW originals: this undo writes into camera files changed before protection
+                    if (confirm(r.body.error)) sendUndo(run, true);
+                    return;
+                }
                 if (r.status === 202) {
                     attachToJob(r.body.job_id, ["Undo"], "Undoing run " + run.id + "...\n");
                     refreshRuns();

@@ -6306,7 +6306,9 @@ def _undo_one(job_id, run, undo_run):
     except (OSError, ValueError):
         changes = []
     files = [run_recorder.canonical(c.get("new_path") or c["path"]) for c in changes]
-    recorder = run_recorder.RunRecorder(undo_run, [f for f in files if os.path.exists(f)], writes=True)
+    marker_changes = run_recorder.read_marker_changes(run)
+    recorder = run_recorder.RunRecorder(undo_run, [f for f in files if os.path.exists(f)], writes=True,
+                                        marker_folders={m["folder"] for m in marker_changes})
     with job_manager.edit(job_id) as job:
         job.setdefault("run_ids", []).append(undo_run["id"])
     outcome = "done"
@@ -6326,6 +6328,13 @@ def _undo_one(job_id, run, undo_run):
             for frm, to in result["renames"]:
                 recorder.on_rename(frm, to)
                 _note_rename(job_id, frm, to)
+            if marker_changes and not result.get("cancelled"):
+                # Protect RAW originals' markers: back as they were, where still as the run left them
+                done_markers, changed_since = raw_policy.lib().undo_markers(marker_changes)
+                result["restored_markers"] = len(done_markers)
+                for change in changed_since:
+                    result["skipped"].append({"path": os.path.join(change["folder"], change["name"]),
+                                              "what": "hidden " + change["field"], "reason": "changed since"})
             if result.get("cancelled"):
                 outcome = "cancelled"
                 job_manager.append(job_id, "Undo cancelled: what was restored so far is recorded (and can be undone)\n")
@@ -6418,6 +6427,28 @@ def _run_undo(job_id, run, undo_run):
         _finish_job(job_id, "Undo completed")
 
 
+def _camera_writes(run):
+    """How many camera files undoing ``run`` would write into that Protect RAW originals now keeps as shot
+    (a run from before protection, or its redo); 0 when protection is off."""
+    import snapshots
+    rp = raw_policy.lib()
+    if not rp.protected():
+        return 0
+    if run.get("kind") == "project":
+        total = 0
+        for folder, child_id in run.get("children", []):
+            child = runs.load_run(folder, child_id)
+            if child is not None and not child.get("undone_by"):
+                total += _camera_writes(child)
+        return total
+    try:
+        changes = snapshots.read_changes(os.path.join(runs.run_dir(run), "changes.json.gz"))
+    except (OSError, ValueError):
+        return 0
+    paths = {c.get("new_path") or c["path"] for c in changes if c.get("tags")}
+    return sum(1 for p in paths if rp.is_camera_file(p) and rp.write_target(p)["kind"] != "file")
+
+
 @app.route("/api/runs/<run_id>/undo", methods=["POST"])
 def api_run_undo(run_id):
     """Undo a run (or an undo); returns 202 with the undo job and its run record."""
@@ -6441,6 +6472,12 @@ def api_run_undo(run_id):
     recoverable = os.path.exists(os.path.join(runs.run_dir(run), "before.json.gz"))
     if run.get("kind") != "project" and not run.get("has_changes") and not recoverable:
         return jsonify({"error": "This run changed nothing that can be undone"}), 409
+    if body.get("confirm_camera_writes") is not True:
+        count = _camera_writes(run)
+        if count:
+            return jsonify({"needs_camera_confirm": True, "count": count, "error": (
+                "This undo writes into %d camera files changed before protection was on: their metadata goes "
+                "back, but their bytes won't match the original exactly. Undo anyway?" % count)}), 409
     try:
         job_id = job_manager.create("undo", ["Undo"], folder=folder, lock="exclusive",
                                     library=_library_arg(body.get("library")), undo_of=run_id)

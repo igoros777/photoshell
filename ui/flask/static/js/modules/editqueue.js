@@ -127,7 +127,8 @@ async function readJson(res) {
 
 // The server side of an edit: /api/run (Edit metadata), /api/picks, or a run's undo.
 export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts), pollMs = 300,
-                               sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+                               sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+                               confirmFn = (text) => (typeof confirm === "function" ? confirm(text) : false) }) {
   const post = (url, body) => fetchFn(url, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -168,9 +169,16 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
       return job.warnings ? { ...done, warning: "Some shots weren't moved (see the Log)" } : done;
     }
     if (edit.kind === "undo") {
-      const res = await post("/api/runs/" + encodeURIComponent(edit.runId) + "/undo",
-                             { dir: edit.dir, library: edit.library || undefined });
-      const data = await readJson(res);
+      const url = "/api/runs/" + encodeURIComponent(edit.runId) + "/undo";
+      const body = { dir: edit.dir, library: edit.library || undefined };
+      let res = await post(url, body);
+      let data = await readJson(res);
+      if (res.status === 409 && data.needs_camera_confirm) {
+        // Protect RAW originals: a run from before protection wrote into camera files; undoing it does too
+        if (!confirmFn(data.error)) return { error: "Undo cancelled: the camera files are left as they are" };
+        res = await post(url, { ...body, confirm_camera_writes: true });
+        data = await readJson(res);
+      }
       if (!res.ok) return refused(res.status, data, "undo");
       const job = await finished(data.job_id, report);
       return job.status === "done" ? { ok: true, runId: data.run_id, dir: edit.dir } : { error: "The undo failed (see the Log)" };

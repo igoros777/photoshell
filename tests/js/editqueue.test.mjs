@@ -388,3 +388,20 @@ test("editStateEvents: the queue's states reach the page as ps:edit-state, progr
   assert.equal(sent[0].detail.edit, edit);
   assert.deepEqual(sent[1].detail, { state: "idle" });
 });
+
+test("createSender: an undo that would write into camera files asks first (Protect RAW originals)", async () => {
+  const ask = "This undo writes into 2 camera files changed before protection was on: …";
+  const server = fakeServer((url, n) => n === 1 ? [409, { needs_camera_confirm: true, count: 2, error: ask }]
+    : url.startsWith("/api/runs/") ? [202, { job_id: "u1", run_id: "r9" }] : [200, { status: "done", log: "" }]);
+  const asked = [];
+  const yes = createSender({ postRun: null, fetchFn: server.fetchFn, sleep: async () => {},
+                             confirmFn: (text) => { asked.push(text); return true; } });
+  assert.deepEqual(await yes({ kind: "undo", runId: "p1", dir: "/lib" }), { ok: true, runId: "r9", dir: "/lib" });
+  assert.deepEqual(asked, [ask]);
+  assert.deepEqual(server.calls[1], ["/api/runs/p1/undo", { dir: "/lib", confirm_camera_writes: true }]);
+  const again = fakeServer(() => [409, { needs_camera_confirm: true, count: 2, error: ask }]);
+  const no = createSender({ postRun: null, fetchFn: again.fetchFn, confirmFn: () => false });
+  assert.deepEqual(await no({ kind: "undo", runId: "p1", dir: "/lib" }),
+                   { error: "Undo cancelled: the camera files are left as they are" });
+  assert.equal(again.calls.length, 1);
+});
