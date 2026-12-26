@@ -626,6 +626,49 @@ ps_sidecar_sync() {
   exiftool -q -q -overwrite_original "${clear[@]}" -tagsFromFile "${file}" "${copy[@]}" "${side}" >/dev/null 2>&1
 }
 
+# Protect RAW originals (scripts/lib/raw_protect.py), for the batch steps:
+#   target="$(ps_write_begin FILE)" || ...   the file a step writes into: FILE
+#       itself, or for a protected RAW a metadata-only shadow (.exv) of it as
+#       PhotoShell shows it; 4 when refused (the reason on stderr)
+#   ps_write_commit FILE TARGET FIELD...     after the step's write: FILE itself
+#       → its sidecar follows as before (ps_sidecar_sync); a shadow → what
+#       changed goes to the sidecar (a cleared value the RAW holds is hidden in
+#       PhotoShell), the shadow is removed; prints "skipped FIELD" for a field
+#       with no sidecar twin (usercomment, imagedescription)
+#   ps_refuse_check LISTFILE                 @@refused lines for the camera
+#       files the write rule refuses; 4 when there are any
+_ps_is_camera_file() {
+  local ext="${1##*.}"
+  ps_is_raw "$1" || [[ "${ext,,}" == "dng" ]]
+}
+
+ps_write_begin() {
+  local file="$1"
+  if ! _ps_is_camera_file "${file}" && ! ps_is_raw "${file}"; then
+    printf '%s' "${file}"
+    return 0
+  fi
+  python3 -I "${_PS_LIB_DIR}/raw_protect.py" begin "${file}" | tr -d '\n'
+  return "${PIPESTATUS[0]}"
+}
+
+ps_write_commit() {
+  local file="$1" target="$2"
+  shift 2
+  if [[ "${target}" == "${file}" ]]; then
+    ps_sidecar_sync "${file}" "$@" || true
+    if [[ -f "$(dirname -- "${file}")/.photoshell/hidden.json" ]]; then
+      python3 -I "${_PS_LIB_DIR}/raw_protect.py" written "${file}" "$@" || true
+    fi
+    return 0
+  fi
+  python3 -I "${_PS_LIB_DIR}/raw_protect.py" commit-shadow "${file}" "${target}" "$@"
+}
+
+ps_refuse_check() {
+  python3 -I "${_PS_LIB_DIR}/raw_protect.py" check --files-from "$1"
+}
+
 # ps_clear_gps FILE: remove FILE's GPS coordinates (EXIF and XMP).
 ps_clear_gps() {
   exiftool -q -q -overwrite_original -GPS:GPSLatitude= -GPS:GPSLatitudeRef= -GPS:GPSLongitude= \

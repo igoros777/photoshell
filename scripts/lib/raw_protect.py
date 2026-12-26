@@ -65,10 +65,38 @@ FIELDS = {
     "credit": {"sidecar": ["XMP-photoshop:Credit"], "keys": ["Credit"]},
     "title": {"sidecar": ["XMP-dc:Title"], "keys": ["ObjectName", "Title"]},
     "source": {"sidecar": ["XMP-photoshop:Source"], "keys": ["Source"]},
-    "creator_contact": {"sidecar": ["XMP-iptcCore:CreatorContactInfo"], "keys": ["CreatorContactInfo"]},
+    "creator_contact": {"sidecar": ["XMP-iptcCore:CreatorWorkEmail", "XMP-iptcCore:CreatorWorkURL"],
+                        "keys": ["CreatorWorkEmail", "CreatorWorkURL"]},
     "alt_text": {"sidecar": ["XMP-iptcCore:AltTextAccessibility"], "keys": ["AltTextAccessibility"]},
     "sublocation": {"sidecar": ["XMP-iptcCore:Location"], "keys": ["Sub-location", "Location"]},
 }
+
+# field -> the tags of a photo's own metadata that hold it (what a step writes), per sidecar twin tag:
+# {twin: [sources]}; the shadow of a protected RAW gets the sidecar's value in every source
+SOURCES = {
+    "caption": {"XMP-dc:Description": ["XMP-dc:Description", "IPTC:Caption-Abstract"]},
+    "headline": {"XMP-photoshop:Headline": ["XMP-photoshop:Headline", "IPTC:Headline"]},
+    "keywords": {"XMP-dc:Subject": ["XMP-dc:Subject", "IPTC:Keywords"]},
+    "rating": {"XMP-xmp:Rating": ["XMP-xmp:Rating"]},
+    "gps": {"XMP-exif:GPSLatitude": ["XMP-exif:GPSLatitude", "GPS:GPSLatitude", "GPS:GPSLatitudeRef"],
+            "XMP-exif:GPSLongitude": ["XMP-exif:GPSLongitude", "GPS:GPSLongitude", "GPS:GPSLongitudeRef"]},
+    "city": {"XMP-photoshop:City": ["XMP-photoshop:City", "IPTC:City"]},
+    "state": {"XMP-photoshop:State": ["XMP-photoshop:State", "IPTC:Province-State"]},
+    "country": {"XMP-photoshop:Country": ["XMP-photoshop:Country", "IPTC:Country-PrimaryLocationName"]},
+    "copyright": {"XMP-dc:Rights": ["XMP-dc:Rights", "IFD0:Copyright", "IPTC:CopyrightNotice"]},
+    "creator": {"XMP-dc:Creator": ["XMP-dc:Creator", "IFD0:Artist", "IPTC:By-line"]},
+    "credit": {"XMP-photoshop:Credit": ["XMP-photoshop:Credit", "IPTC:Credit"]},
+    "title": {"XMP-dc:Title": ["XMP-dc:Title", "IPTC:ObjectName"]},
+    "source": {"XMP-photoshop:Source": ["XMP-photoshop:Source", "IPTC:Source"]},
+    "creator_contact": {"XMP-iptcCore:CreatorWorkEmail": ["XMP-iptcCore:CreatorWorkEmail"],
+                        "XMP-iptcCore:CreatorWorkURL": ["XMP-iptcCore:CreatorWorkURL"]},
+    "alt_text": {"XMP-iptcCore:AltTextAccessibility": ["XMP-iptcCore:AltTextAccessibility"]},
+    "sublocation": {"XMP-iptcCore:Location": ["XMP-iptcCore:Location", "IPTC:Sub-location"]},
+}
+# fields a step may write that have no sidecar twin: skipped for a protected RAW (a Log line)
+NO_TWIN = {"usercomment": ["ExifIFD:UserComment", "XMP-exif:UserComment"],
+           "imagedescription": ["IFD0:ImageDescription"]}
+# (tags by exiftool's family-1 groups, as -G1 reads them: EXIF's are IFD0:/ExifIFD:)
 
 _locks = {}
 _locks_lock = threading.Lock()
@@ -545,6 +573,199 @@ def resolve_all(records, sides=None):
 
 
 # ---------------------------------------------------------------------------
+# Batch steps: the shadow of a protected RAW (ps_write_begin / ps_write_commit)
+# ---------------------------------------------------------------------------
+
+class Refused(Exception):
+    pass
+
+
+def _exiftool(args, check=True):
+    import subprocess
+    proc = subprocess.run(["exiftool"] + args, capture_output=True, text=True, errors="surrogateescape")
+    if check and proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "exiftool failed").strip().splitlines()[-1])
+    return proc
+
+
+def _read_tags(path, tags):
+    """{tag: value} of ``path`` (-G1 names, numbers as numbers)."""
+    proc = _exiftool(["-j", "-n", "-G1", "-q", "-q"] + ["-" + t for t in tags] + [path], check=False)
+    try:
+        data = json.loads(proc.stdout or "[]")
+    except ValueError:
+        data = []
+    record = data[0] if data and isinstance(data[0], dict) else {}
+    record.pop("SourceFile", None)
+    return record
+
+
+def _all_tags():
+    tags = set()
+    for twins in SOURCES.values():
+        for twin, sources in twins.items():
+            tags.add(twin)
+            tags.update(sources)
+    for sources in NO_TWIN.values():
+        tags.update(sources)
+    return sorted(tags)
+
+
+def _empty(value):
+    return value is None or (isinstance(value, str) and not value.strip()) or value == []
+
+
+def begin(path):
+    """The file a batch step writes into for ``path``: itself, or for a RAW protected into its sidecar a
+    metadata-only shadow (.exv, in TMPDIR) of it as PhotoShell shows it — the sidecar's values in every
+    source tag, hidden fields gone. Raises Refused (with the reason). Not protected: the photo itself
+    (a batch step writes into it, then its sidecar follows, as before)."""
+    if not protected():
+        return path
+    target = write_target(path)
+    if target["kind"] == "refuse":
+        raise Refused(target["reason"])
+    if target["kind"] == "file":
+        return path
+    folder = tempfile.mkdtemp(prefix="ps-shadow-")
+    shadow = os.path.join(folder, os.path.splitext(os.path.basename(path))[0] + ".exv")
+    try:
+        # (no maker notes: a Z 9's push the shadow's EXIF past one segment; no step needs them)
+        _exiftool(["-q", "-q", "-m", "-tagsFromFile", path, "-all:all", "--makernotes", "-o", shadow])
+        side = sidecar_path(path)
+        args = []
+        if os.path.isfile(side):
+            args += ["-tagsFromFile", side]
+            for twins in SOURCES.values():
+                for twin, sources in twins.items():
+                    args += ["-%s<%s" % (src, twin) for src in sources]
+        for field in markers(path):
+            for sources in SOURCES.get(field, {}).values():
+                args += ["-%s=" % src for src in sources]
+        if args:
+            _exiftool(["-q", "-q", "-m", "-overwrite_original"] + args + [shadow])
+        before = _read_tags(shadow, _all_tags())
+        with open(shadow + ".json", "w", encoding="utf-8", errors="surrogateescape") as fh:
+            json.dump({"file": path, "before": before}, fh, ensure_ascii=False)
+    except BaseException:
+        import shutil
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return shadow
+
+
+def _changed(before, after, sources):
+    """The new value of a twin from its sources (the last source whose value changed), or (False, None)."""
+    found, value = False, None
+    for src in sources:
+        if after.get(src) != before.get(src):
+            found, value = True, after.get(src)
+    return found, value
+
+
+def _gps_value(record):
+    lat, lon = record.get("GPS:GPSLatitude"), record.get("GPS:GPSLongitude")
+    if lat in (None, "") or lon in (None, ""):
+        lat, lon = record.get("XMP-exif:GPSLatitude"), record.get("XMP-exif:GPSLongitude")
+    else:
+        if str(record.get("GPS:GPSLatitudeRef", "N")).upper().startswith("S"):
+            lat = -abs(float(lat))
+        if str(record.get("GPS:GPSLongitudeRef", "E")).upper().startswith("W"):
+            lon = -abs(float(lon))
+    return None if lat in (None, "") or lon in (None, "") else (float(lat), float(lon))
+
+
+def commit_shadow(path, shadow, fields):
+    """Turn what a step changed in ``shadow`` into ``path``'s sidecar values and markers (one exiftool
+    write of the sidecar, the markers journaled around it); returns the fields skipped (no twin)."""
+    import shutil
+    try:
+        with open(shadow + ".json", encoding="utf-8", errors="surrogateescape") as fh:
+            before = json.load(fh)["before"]
+        after = _read_tags(shadow, _all_tags())
+        side = sidecar_path(path)
+        sets, clears, ops, skipped, cleared = [], [], [], [], []
+        for field in fields:
+            if field not in SOURCES:
+                if field in NO_TWIN and any(after.get(t) != before.get(t) for t in NO_TWIN[field]):
+                    skipped.append(field)
+                elif field not in NO_TWIN:
+                    skipped.append(field)
+                continue
+            if field == "gps":
+                old, new = _gps_value(before), _gps_value(after)
+                if old == new:
+                    continue
+                if new is None:
+                    clears += ["-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude="]
+                    cleared.append(field)
+                else:
+                    sets += ["-XMP-exif:GPSLatitude=%s" % new[0], "-XMP-exif:GPSLongitude=%s" % new[1]]
+                    ops.append(("set", field))
+                continue
+            touched = False
+            empty_after = True
+            for twin, sources in SOURCES[field].items():
+                found, value = _changed(before, after, sources)
+                if not found:
+                    if not _empty(after.get(twin)) or any(not _empty(after.get(s)) for s in sources):
+                        empty_after = False
+                    continue
+                touched = True
+                if _empty(value):
+                    clears.append("-%s=" % twin)
+                elif isinstance(value, list):
+                    sets.append("-%s=" % twin)
+                    sets += ["-%s=%s" % (twin, v) for v in value]
+                    empty_after = False
+                else:
+                    sets.append("-%s=%s" % (twin, value))
+                    empty_after = False
+            if not touched:
+                continue
+            if empty_after:
+                cleared.append(field)
+            else:
+                ops.append(("set", field))
+        if cleared:
+            own = _read_tags(path, [src for f in cleared for twins in SOURCES[f].values() for src in twins])
+            for field in cleared:
+                held = {src: own.get(src) for twins in SOURCES[field].values() for src in twins
+                        if not _empty(own.get(src))}
+                if field == "gps":
+                    raw_value = _gps_value(own)
+                    raw_value = None if raw_value is None else "%s,%s" % raw_value
+                else:
+                    raw_value = next(iter(held.values()), None)
+                ops.append(("hide", field, raw_value, None) if raw_value is not None else ("unhide", field))
+        if not sets and not clears and not ops:
+            return skipped
+        stage(path, ops)
+        try:
+            if sets or clears:
+                if not os.path.isfile(side):
+                    # a new sidecar from the RAW's own XMP: nothing the camera or another app wrote is lost
+                    _exiftool(["-q", "-q", "-m", "-tagsFromFile", path, "-xmp:all", "-o", side, path], check=False)
+                _exiftool(["-q", "-q", "-m", "-overwrite_original", "-n"] + clears + sets + [side])
+        except BaseException:
+            abort(path)
+            raise
+        commit(path)
+        return skipped
+    finally:
+        shutil.rmtree(os.path.dirname(shadow), ignore_errors=True)
+
+
+def written(path, fields):
+    """A step wrote ``fields`` into the photo itself (not protected): its value is the truth, markers go."""
+    marks = markers(path)
+    gone = [f for f in fields if f in marks]
+    if gone:
+        stage(path, [("set", f) for f in gone])
+        commit(path)
+
+
+# ---------------------------------------------------------------------------
 # CLI (the scripts)
 # ---------------------------------------------------------------------------
 
@@ -568,6 +789,27 @@ def main(argv):
         for item in found:
             _say("@@refused " + json.dumps(item, ensure_ascii=False))
         return 4 if found else 0
+    if cmd == "begin":                        # begin FILE: prints the step's target (4: refused)
+        try:
+            _say(begin(args[0]))
+        except Refused as exc:
+            sys.stderr.write("%s: %s\n" % (os.path.basename(args[0]), exc))
+            return 4
+        except RuntimeError as exc:
+            sys.stderr.write("%s: %s\n" % (os.path.basename(args[0]), exc))
+            return 1
+        return 0
+    if cmd == "commit-shadow":                # commit-shadow FILE SHADOW FIELD...
+        try:
+            for field in commit_shadow(args[0], args[1], args[2:]):
+                _say("skipped %s" % field)
+        except RuntimeError as exc:
+            sys.stderr.write("%s: %s\n" % (os.path.basename(args[0]), exc))
+            return 1
+        return 0
+    if cmd == "written":                      # written FILE FIELD...
+        written(args[0], args[1:])
+        return 0
     if cmd == "target":
         _say(json.dumps(write_target(args[0]), ensure_ascii=False))
         return 0
