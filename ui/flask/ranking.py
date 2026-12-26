@@ -16,6 +16,7 @@ latest per set of photos (lookup()). Ranking writes nothing to the photos.
 
 import json
 import os
+import re
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -67,6 +68,9 @@ def _request_text(paths, records, sharpness):
             parts.append("Measured sharpness at the focus point: %.2f (0-1; the set's range %.2f-%.2f)"
                          % (known[path], min(known.values()), max(known.values())))
         lines.append("Photo %s (%s): %s" % (label, os.path.basename(path), "; ".join(parts) or "no details"))
+    if not known:
+        lines.append("No measured sharpness is available for these photos: judge sharpness from the photos "
+                     "themselves, and don't refer to a measurement.")
     return (
         "You are an experienced photo editor helping a photographer choose the best of several shots of the "
         "same scene.\n\nThe photos, as labelled above:\n%s\n\n"
@@ -77,9 +81,19 @@ def _request_text(paths, records, sharpness):
         "- technical: exposure, noise, motion blur, focus where it matters (a measured sharpness, when given, "
         "is more reliable than what you see in these downsized copies).\n"
         "Give each an overall score (1-10) and a reason in one or two sentences that says what sets it apart "
-        "from the others. Then rank all the photos by label, best first, and sum up in two or three sentences "
+        "from the others. Then rank all the photos, best first, by their letter alone (A, B, C...; also in "
+        "each photo's label field), and sum up in two or three sentences "
         "why the first one wins. Judge the photographs, not the people in them; never identify anyone."
         % "\n".join(lines))
+
+
+_LABEL = re.compile(r"^\s*(?:photo\s+)?([A-J])\b", re.IGNORECASE)
+
+
+def _label(value):
+    """The letter of a label as the model wrote it ("B", "Photo B", "Photo B (DSC_0002.jpg)")."""
+    match = _LABEL.match(str(value or ""))
+    return match.group(1).upper() if match else str(value or "").strip()
 
 
 def _score(value):
@@ -107,14 +121,14 @@ def rank_set(paths, model_id, key, sharpness=None, left_out=()):
         raise RankError(lib.scrub(str(exc), key)) from None
     answer = out["json"] or {}
     by_label = dict(zip(LABELS, paths))
-    ranking = [str(x).strip() for x in answer.get("ranking") or []]
+    ranking = [_label(x) for x in answer.get("ranking") or []]
     unknown = [x for x in ranking if x not in by_label]
     if unknown or sorted(ranking) != sorted(by_label):
         raise RankError("The model's ranking named photos that weren't sent or left some out (%s)"
                         % ", ".join(unknown or ranking))
     photos = {}
     for item in answer.get("photos") or []:
-        label = str(item.get("label", "")).strip()
+        label = _label(item.get("label"))
         if label not in by_label:
             raise RankError("The model scored a photo that wasn't sent (%s)" % label)
         photos[by_label[label]] = {"label": label, "scores": {c: _score(item.get(c)) for c in CRITERIA},

@@ -11,7 +11,7 @@
 // library, as the Cull's Pick best), through the edit queue: undoable.
 //
 // rankingRows(), pickEdit(), pickForCull(), rankButtonState(), heatColor(),
-// rankEstimate() and relativeTime() are pure and unit-tested; initRanking()
+// rankEstimate(), failureText() and relativeTime() are pure and unit-tested; initRanking()
 // wires the page.
 
 import { escapeHtml, formatCount } from "./util.js";
@@ -71,6 +71,14 @@ export function rankEstimate({ photos, model }) {
   const dollars = (tokensIn * model.price.in + tokensOut * model.price.out) / 1e6;
   const cost = dollars < 0.01 ? "under $0.01" : `\u2248 $${dollars.toFixed(2)}`;
   return { tokensIn, tokensOut, dollars, text: `${formatCount(photos)} photos \u00b7 ${cost} with ${model.label} (estimate)` };
+}
+
+// Why a ranking job failed: its "Couldn't rank" line (the status's log is one string of lines)
+export function failureText(job) {
+  const log = job && job.log;
+  const lines = Array.isArray(log) ? log : String(log || "").split("\n");
+  const line = lines.filter((l) => /Couldn't rank/.test(l)).pop();
+  return line ? line.trim() : "Couldn't rank the photos (see the Log)";
 }
 
 export function relativeTime(iso, now = Date.now()) {
@@ -228,10 +236,7 @@ export function initRanking({ store, legacy, edits, viewer, settings, doc = docu
         if (job.status !== "running") break;
         await new Promise((r) => setTimeout(r, 1000));
       }
-      if (job.status !== "done" || !job.result) {
-        const line = (job.log || []).filter((l) => /Couldn't rank/.test(l)).pop();
-        throw new Error(line ? line.trim() : "Couldn't rank the photos (see the Log)");
-      }
+      if (job.status !== "done" || !job.result) throw new Error(failureText(job));
     } catch (e) {
       if (mine !== request) return;
       status.textContent = e.message;

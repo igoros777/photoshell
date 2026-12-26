@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.5.0 — 2026-12-25
+
+Cloud vision models, when you add a provider's key: Anthropic (Claude), OpenAI (GPT), Google (Gemini).
+
+### Cloud AI
+- **Settings › AI:** a key per provider (Save, Test, Remove), stored encrypted with its key in `~/.config/photoshell/key`; never shown back. Environment keys work too. `cryptography` is now a requirement.
+- **Annotate on a cloud model:** the steps' Model menus list Claude Haiku 5.5 / Sonnet 5.6 / Opus 5.6, GPT-5.4 nano / mini / GPT-5.5 and Gemini 3.1 Flash-Lite / 3.8 Flash / 3.1 Pro, with a cost estimate for the run. Each photo goes up once (at most 1,568 px, without its metadata) for caption, keywords and headline together, four at a time, with the place (photo summary, else Geocod.io or the offline places for its GPS, else the Location Fallback) and its camera settings as text. Inbox, Overwrite, copies, sidecars and Undo as before; no Ollama needed; the Log says what it cost.
+- **AI search** can use a cloud model (only the query is sent): Settings › AI › AI search uses.
+- **Rank with AI** (new): 2–10 shots of a scene, from the Cull's toolbar (its 10 sharpest not rejected) or the grid's selection. Scores for composition, light, subject & moment and technical quality, a reason per photo, a summary, a score table and score bars; Pick #1 (undoable). The last ranking of a set is kept beside the photos.
+
+### Also
+- The local (Ollama) Annotate steps get a photo's place from the reverse geocoder when it has GPS but no photo summary.
+- The Annotate script's `--print-prompt` prints the prompt a run would use.
+
 ## 2.4.3 — 2026-12-25
 
 ### Pipeline

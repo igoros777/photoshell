@@ -138,3 +138,28 @@ def test_the_page_may_send_the_chosen_photos_their_sharpness_and_whats_left_out(
     assert job["result"]["left_out"] == [str(photos[2])]
     text = cloud_stub.posts()[0]["body"]["messages"][0]["content"][-1]["text"]
     assert "0.42" in text
+
+
+def test_labels_written_out_in_full_are_understood(keyed, tmp_path, cloud_stub):
+    """Live: GPT-5.5 and Gemini 3.1 Pro answered "Photo D (DSC_1313.JPG)" where Claude answered "D"."""
+    photos = _photos(tmp_path, 2)
+    answer = json.loads(_answer(["B", "A"]))
+    answer["ranking"] = ["Photo B (DSC_0002.jpg)", "Photo A (DSC_0001.jpg)"]
+    for item in answer["photos"]:
+        item["label"] = "Photo %s" % item["label"]
+    cloud_stub.reply = lambda req, n: (200, wrap(req["path"], json.dumps(answer)), {})
+    job = _rank(keyed, {"paths": [str(p) for p in photos], "model": MODEL})
+    assert job["status"] == "done", app_module.job_manager.log_text(job["id"])
+    assert job["result"]["order"] == [str(photos[1]), str(photos[0])]
+    assert job["result"]["photos"][str(photos[1])]["label"] == "B"
+    text = cloud_stub.posts()[0]["body"]["messages"][0]["content"][-1]["text"]
+    assert "letter" in text.lower()
+
+
+def test_without_measured_sharpness_the_model_is_told_so(keyed, tmp_path, cloud_stub):
+    """Live: Gemini 3.1 Pro cited "the highest measured sharpness" when none had been sent."""
+    photos = _photos(tmp_path, 2)
+    cloud_stub.reply = lambda req, n: (200, wrap(req["path"], _answer(["A", "B"])), {})
+    _rank(keyed, {"paths": [str(p) for p in photos], "model": MODEL})
+    text = cloud_stub.posts()[0]["body"]["messages"][0]["content"][-1]["text"]
+    assert "No measured sharpness" in text and "judge sharpness from the photos" in text

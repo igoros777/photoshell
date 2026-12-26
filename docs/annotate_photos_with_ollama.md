@@ -11,6 +11,19 @@ All AI-generated metadata stays in IPTC fields. The EXIF fields (`ImageDescripti
 
 ![](../images/cdnmf5r4z6m6vie6gpeyfy8i0n1.jpg)
 
+## Cloud models
+
+A model named `cloud:<provider>/<model>` (e.g. `cloud:anthropic/claude-haiku-5-5`) is asked through
+`scripts/lib/cloud_ai.py` instead of Ollama. Such a run comes from PhotoShell's web UI, which gives the
+step its plan (every Annotate step of the run on that model, with its prompt), a cache folder and the
+provider's key in its environment (`PHOTOSHELL_AI_PLAN`, `PHOTOSHELL_AI_CACHE`, `PHOTOSHELL_AI_KEY`).
+Before its loop the script asks the model about every photo, four at a time, all the run's fields in
+one request, and the loop takes each answer from the cache. `--print-prompt` prints the prompt a run
+would use and exits (the web UI builds the plan with it).
+
+Photos without a photo summary now get their place from the reverse geocoder (Geocod.io or the offline
+places) when they have GPS, for local and cloud models alike.
+
 ## Why This Script Exists
 
 Photo collections often have inconsistent captions and missing keyword tags.

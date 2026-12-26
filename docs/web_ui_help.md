@@ -91,13 +91,25 @@ The left column shows the **pipeline**: the steps that will run, numbered, in th
 
 ## Ollama Integration
 
-The **Annotate - Description**, **Annotate - Keywords**, **Annotate - Headline**, and **Consistency Audit** steps use [Ollama](https://ollama.com) to analyze photos with a local vision model.
+The **Annotate - Description**, **Annotate - Keywords**, **Annotate - Headline**, and **Consistency Audit** steps use [Ollama](https://ollama.com) to analyze photos with a local vision model. The three Annotate steps can use a cloud model instead (see Cloud AI models below).
 
 - The **Model** dropdown auto-discovers installed Ollama models
 - **Vision models** (those with image understanding) are shown first with a "recommended" label
 - The preflight check verifies that `ollama serve` is running before execution
 - **Prompts** can be browsed, previewed, edited temporarily, or saved to the prompts file
 - **Send to the inbox (don't write the photos)** — on by default for the three Annotate steps: the model's text goes to the **Inbox** tab for you to approve, edit or discard (see below), and photos whose field is already filled are asked about too. Untick it to write the photos directly (then **Overwrite** decides about filled fields).
+
+## Cloud AI models (Settings › AI)
+
+The Annotate steps, AI search and **Rank with AI** can use cloud models — Anthropic's Claude, OpenAI's GPT, Google's Gemini — when you add a provider's API key. Your local Ollama models keep working as before.
+
+- **Keys:** Settings › AI has a row per provider: paste the key, **Save**, then **Test** ("Works: 41 models"). A key is stored encrypted (`ai-keys.enc` in PhotoShell's data folder, with its key in `~/.config/photoshell/key`, readable only by you) and never comes back to the page, which shows its last four characters. A key in the environment works too (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`); a saved one wins. **Remove** deletes a saved key.
+- **What's sent:** each photo as a JPEG at most 1,568 px on its long side, turned upright, **without its metadata** (no EXIF, no GPS); a RAW goes as its embedded preview, never the RAW itself. With it goes a short text: the shoot's folder, date and time of day, camera and lens, focal length, aperture, shutter, ISO, and the **place**: the photo summary's place, else its GPS through Geocod.io or the offline places (as Settings › Places says), else the Location Fallback. The model is told to use that place and never to guess one, and to use the camera details to understand the photo without quoting them.
+- **Privacy:** Anthropic and OpenAI don't use API data to train their models. **On Google's free tier, Google may use what you send to improve its products**; on a paid tier it doesn't.
+- **Annotate:** choose a cloud model in a step's **Model** menu (after your local models: Claude Haiku 5.5, Sonnet 5.6, Opus 5.6; GPT-5.4 nano, mini, GPT-5.5; Gemini 3.1 Flash-Lite, 3.8 Flash, 3.1 Pro). Under it: "About 482 photos · ≈ $0.20 with Claude Haiku 5.5 (estimate)". When Description, Keywords and Headline use the same cloud model, **each photo is sent once** for all three; four photos are asked at a time. Send to the inbox, Overwrite, prompts, copies, sidecars and Undo work as with a local model. The Log ends with what it cost: "Cloud: 482 photos asked, 1,266,696 tokens in, 144,600 out, ≈ $0.20". A cloud model doesn't need Ollama.
+- **What it costs** (measured 2026-12-25, caption + keywords + headline in one request per photo): Claude Haiku 5.5 about $0.50 per 1,000 photos, Gemini 3.8 Flash about $1.30 (its price doubles on 2027-01-01), GPT-5.4 mini about $2.30. Prices are in `scripts/lib/cloud_models.json`.
+- **AI search:** Settings › AI › **AI search uses** — the local model (default) or a cloud model. Only your typed query goes to it.
+- **Rank with AI:** in the Cull's toolbar (the scene's 10 sharpest shots that aren't rejected; the rest are named as left out) or in the grid's selection bar with 2–10 photos selected. One request with every photo; the model scores each 1–10 on composition, light, subject & moment and technical quality (the Cull's measured sharpness goes with each photo when there is one), gives an overall score, a reason per photo and a summary of why #1 wins. The result shows a score table (shaded: lighter is higher), a card per photo in rank order with its score bars and reason, **Pick #1** (5 stars outside a library, as the Cull's Pick best; undoable) and **Open #1 in the viewer**. The last ranking of the same photos is kept beside them and shown when you open it again ("Ranked 2 h ago"). Settings › AI › **Rank with AI uses** chooses the model (default: the best model of a provider with a key). Different models can disagree: that's taste.
 
 ## AI inbox
 

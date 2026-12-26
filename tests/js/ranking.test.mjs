@@ -60,3 +60,13 @@ test("rankEstimate: one request with every photo", () => {
   assert.equal(e.tokensIn, 6 * (2128 + 150) + 900);
   assert.equal(e.text, "6 photos \u00b7 \u2248 $0.10 with Claude Opus 5.6 (estimate)");
 });
+
+import { failureText } from "../../ui/flask/static/js/modules/ranking.js";
+
+test("failureText: the job's reason from its log (a string of lines), else a pointer to the Log", () => {
+  assert.equal(failureText({ log: "Rank with AI\nCouldn't rank the photos: no usable preview\n" }),
+               "Couldn't rank the photos: no usable preview");
+  assert.equal(failureText({ log: ["x", "Couldn't rank the photos: y"] }), "Couldn't rank the photos: y");
+  assert.equal(failureText({ log: "" }), "Couldn't rank the photos (see the Log)");
+  assert.equal(failureText({}), "Couldn't rank the photos (see the Log)");
+});
