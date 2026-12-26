@@ -165,3 +165,8 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 - `-n`, `--dry-run`: show what would change without writing anything.
 - `--files-from FILE`: only the photos listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). They must be in FOLDER; missing entries count as failures.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).
+
+
+## Protect RAW originals
+
+With Protect RAW originals on, a camera file is renamed (with its sidecar and its "Hidden in PhotoShell" markers) but not rewritten: its old name goes to `XMP-xmpMM:PreservedFileName` in its sidecar, or isn't recorded where no sidecar may be made (a line says so).

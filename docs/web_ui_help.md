@@ -295,9 +295,22 @@ The ingest is listed in the shoot's Runs ("N copied · can't be undone": the car
 - **Place names from:** "Geocod.io, offline places as a fallback" or "Offline places only". The geo steps say which source they'll use, and are off only when there's neither a key nor offline places.
 - **Update** downloads them again; **Remove** deletes them. Offline answers aren't cached, so a key added later gets Geocod.io's precise address.
 
+## Protect RAW originals
+
+With **Settings › RAW edits › Protect RAW originals** on, nothing PhotoShell does changes a camera file's bytes: a proprietary RAW (NEF, CR3, ARW…) or a DNG stays exactly as shot. It is on for a new installation; an installation upgraded from 2.5 keeps its old behaviour until you turn it on (a notice at the top of the page offers it once).
+
+- **Where an edit goes.** A RAW's edits (the viewer, the Inbox, and every step that writes metadata) go to its XMP sidecar: the one it has, or a new one, made from the RAW's own XMP, for a RAW PhotoShell ingested. A RAW from an older shoot without a sidecar is **refused** (Lightroom may already know it, and a new sidecar could reset its develop settings when Lightroom reads it); a DNG keeps its metadata inside and is refused too.
+- **Refused before anything runs.** A run that would change a refused file doesn't start. A dialog names the files and offers **Allow sidecars for this shoot**, **Allow edits inside DNGs** (for a DNG's shoot), **Leave these out and run**, or **Cancel**. The shoots you allowed are listed under Settings › RAW edits, where each can be turned off again. A shoot is the folder holding `originals/` and `processed/` (else the photo's own folder); its switches live in `<shoot>/.photoshell/raw_policy.json`.
+- **Clearing a value the RAW holds hides it.** PhotoShell can't remove a caption or a GPS position from the camera file, so it hides it: the viewer shows **Hidden in PhotoShell** ("Other apps reading the camera file may still see it") with **Restore**. Hidden fields are left out everywhere PhotoShell shows or uses the photo: badges, both searches, the catalog, the map, the AI's context, exports (Sync) and the steps' "already filled" checks. The markers live in `<folder>/.photoshell/hidden.json`, follow renames, and keep their meaning when protection is turned off.
+- **Changed outside PhotoShell.** When another app (Lightroom) writes a value into the sidecar of a field you hid, the viewer says so, with **Keep hidden** and **Use the new value**.
+- **Preview** shows where each change goes ("DSC_0001.NEF → DSC_0001.xmp"; a removal there is "hidden in PhotoShell") and lists the refused files.
+- **Steps:** Copyright, Set GPS Location, GPS Gap Fill, Replace, the Annotate steps and Consistency write a RAW's sidecar (through a metadata-only copy of the RAW, never the RAW). A field a sidecar has no place for (EXIF `ImageDescription`, `UserComment`) is skipped with a line in the Log; Extract Photo Summary therefore skips protected camera files. **Scrub** refuses them (it must change the file itself): use **Copy without location** to share one. Geo Rename renames the RAW and its sidecar together and records the old name in the sidecar.
+- **Undo** puts sidecars and markers back together; a marker changed since is left and reported. Undoing a run made before protection that wrote into camera files asks first ("This undo writes into N camera files changed before protection was on…"); redo asks the same.
+- **Copy without location** (beside Copy selected to…) copies the selected photos (and a RAW's sidecar) without GPS or place names. Each copy is read back; one that still has a location field is named in a red notice.
+
 ## RAW files and sidecars
 
-Stars, rejects, captions, headlines, keywords and GPS set in PhotoShell on a camera RAW file (NEF, NRW, CR2, CR3, ARW, ORF, RAF, RW2, PEF, SRW, X3F) go where Lightroom will find them:
+With Protect RAW originals off, stars, rejects, captions, headlines, keywords and GPS set in PhotoShell on a camera RAW file (NEF, NRW, CR2, CR3, ARW, ORF, RAF, RW2, PEF, SRW, X3F) go where Lightroom will find them:
 
 1. **The RAW has an XMP sidecar** (`DSC_0001.xmp` beside `DSC_0001.NEF`, from Lightroom, Bridge or PhotoShell): the edit goes into the sidecar. Everything else in it is kept, Lightroom's develop settings included.
 2. **The RAW came in through PhotoShell's Ingest from card**: a new sidecar is made, starting from the RAW's own XMP, and the edit goes there.

@@ -124,3 +124,8 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 - `--files-from FILE`: tag only the photos listed in FILE (one per line, relative to the list's folder). GPS can still come from any photo in the folder. Missing entries count as failures.
 - No `-r`.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).
+
+
+## Protect RAW originals
+
+With Protect RAW originals on, a camera file this step would write is refused before its first write (an older shoot's RAW without a sidecar, a DNG): `REFUSED` and `@@refused` lines, exit 4; with `PHOTOSHELL_RAW_LEAVE_OUT=1` (the web UI's "Leave these out and run") or in a dry run they are left out. Any other RAW is written through a metadata-only copy and its changes go to its XMP sidecar; the RAW's bytes never change. See the web UI help, *Protect RAW originals*.
