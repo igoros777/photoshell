@@ -5649,13 +5649,44 @@ def api_copy_files():
         return jsonify({"error": error or "Choose where to copy the photos"}), 400
     if ".photoshell" in os.path.realpath(dest).split(os.sep):
         return jsonify({"error": "Photos can't be copied into PhotoShell's own .photoshell folder"}), 400
+    without = body.get("without_location") is True
     try:
         job_id = job_manager.create("copy", ["Copy photos"], folder=dest, lock="exclusive",
-                                    log="Copying %d photo(s) to %s\n" % (len(files), dest))
+                                    log="Copying %d photo(s) to %s%s\n" % (len(files), dest,
+                                                                         " without location" if without else ""))
     except FolderBusy as busy:
         return _busy_response(busy)
-    job_manager.start_thread(job_id, _copy_files_job, job_id, files, dest)
+    job_manager.start_thread(job_id, _copy_files_job, job_id, files, dest, without)
     return jsonify({"job_id": job_id}), 202
+
+
+# Copy without location: what a copy loses (never the original), and how it is checked afterwards
+LOCATION_DELETIONS = ["-gps:all=", "-XMP-exif:GPS*=", "-XMP-iptcExt:LocationShown=",
+                      "-XMP-iptcExt:LocationCreated=", "-IPTC:City=", "-IPTC:Province-State=",
+                      "-IPTC:Country-PrimaryLocationName=", "-IPTC:Country-PrimaryLocationCode=",
+                      "-IPTC:Sub-location=", "-XMP-photoshop:City=", "-XMP-photoshop:State=",
+                      "-XMP-photoshop:Country=", "-XMP-iptcCore:Location=", "-XMP-iptcCore:CountryCode=",
+                      "-MakerNotes:GPS*="]
+_LOCATION_NAMES = re.compile(r"^(GPS.*|City|Province-State|State|Country.*|Sub-location|Location.*)$")
+
+
+def _strip_location(path):
+    """Remove GPS and location fields from a copy (or its sidecar's copy); [Group:Tag] still there after."""
+    subprocess.run(["exiftool", "-q", "-q", "-m", "-overwrite_original"] + LOCATION_DELETIONS + [path],
+                   capture_output=True, timeout=120)
+    proc = subprocess.run(["exiftool", "-j", "-G1", "-a", "-q", "-q", path], capture_output=True, timeout=120)
+    try:
+        record = (json.loads(proc.stdout.decode("utf-8", "replace") or "[]") or [{}])[0]
+    except ValueError:
+        return ["(couldn't be read back)"]
+    left = []
+    for key in record:
+        group, _sep, name = key.rpartition(":")
+        if group in ("File", "System", "ExifTool", "Composite", "") or key == "SourceFile":
+            continue
+        if _LOCATION_NAMES.match(name):
+            left.append(key)
+    return left
 
 
 def _copy_one(raw, dest):
@@ -5692,9 +5723,11 @@ def _copy_one(raw, dest):
     return target, None
 
 
-def _copy_files_job(job_id, files, dest):
-    """The copy job: one photo at a time, with progress; the result goes in the job."""
-    copied, skipped = [], []
+def _copy_files_job(job_id, files, dest, without_location=False):
+    """The copy job: one photo at a time, with progress; the result goes in the job. ``without_location``:
+    each copy (and its sidecar's) loses its location fields and is read back for any left."""
+    import sidecars
+    copied, skipped, located = [], [], []
     total = len(files)
     crashed = True                  # until the loop ends normally
     try:
@@ -5704,6 +5737,13 @@ def _copy_files_job(job_id, files, dest):
             target, reason = _copy_one(raw, dest)
             if target:
                 copied.append(target)
+                if without_location:
+                    for path in [target] + [p for p in [sidecars.sidecar_of(target)] if p]:
+                        left = _strip_location(path)
+                        if left:
+                            located.append({"file": path, "fields": left})
+                            job_manager.append(job_id, "Still has a location: %s (%s)\n"
+                                               % (os.path.basename(path), ", ".join(left)))
             else:
                 skipped.append({"path": raw if reason == "not a valid path" else _display_path(raw),
                                 "reason": reason})
@@ -5712,8 +5752,13 @@ def _copy_files_job(job_id, files, dest):
         crashed = False
     finally:
         job_manager.append(job_id, "Copied %d, skipped %d\n" % (len(copied), len(skipped)))
-        job_manager.update(job_id, result={"copied": len(copied), "files": copied, "skipped": skipped,
-                                           "dest": dest})
+        result = {"copied": len(copied), "files": copied, "skipped": skipped, "dest": dest}
+        if without_location:
+            result["still_located"] = located
+            if located:
+                with job_manager.edit(job_id) as job:
+                    job["warnings"] = job.get("warnings", 0) + 1
+        job_manager.update(job_id, result=result)
         if crashed:
             job_manager.update(job_id, status="failed")      # (the error itself goes to the log)
         elif not _cancel_requested(job_id):

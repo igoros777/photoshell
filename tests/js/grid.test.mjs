@@ -81,3 +81,15 @@ test("badgesFromSummary: a re-read photo's stars, pick, keywords, caption and GP
                    { rating: null, pick: null, keywords: ["one"], caption: "", gps: null });
   assert.deepEqual(badgesFromSummary({}), { rating: null, pick: null, keywords: [], caption: "", gps: null });
 });
+
+import { copyResultToast } from "../../ui/flask/static/js/modules/grid.js";
+
+test("copyResultToast: copies, skips, and a copy that still has a location", () => {
+  assert.deepEqual(copyResultToast({ copied: 2, skipped: [] }, "/p/share"), ["Copied 2 photos to share", "success"]);
+  assert.deepEqual(copyResultToast({ copied: 1, skipped: [{}] }, "/p/share/"), ["Copied 1 photo to share · 1 skipped", "warning"]);
+  assert.deepEqual(copyResultToast({ copied: 2, skipped: [], still_located: [] }, "/p/share"),
+                   ["Copied 2 photos to share without location", "success"]);
+  assert.deepEqual(copyResultToast({ copied: 2, skipped: [], still_located: [
+    { file: "/p/share/DSC_0001.NEF", fields: ["MakerNotes:GPSLatitude", "IPTC:City"] }] }, "/p/share"),
+  ["Still has a location: DSC_0001.NEF (MakerNotes:GPSLatitude, IPTC:City). Check it before sharing.", "danger"]);
+});
