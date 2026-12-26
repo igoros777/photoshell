@@ -748,7 +748,7 @@ ps_refuse_gate() {
   if [[ "${dry}" -eq 1 || "${PHOTOSHELL_RAW_LEAVE_OUT:-}" == "1" ]]; then
     local -a kept=()
     for f in "${_ps_gate_files[@]}"; do
-      [[ -n "${refused[${f}]:-}" ]] || kept+=("${f}")
+      [[ -n "${refused[$(ps_abspath "${f}")]:-}" ]] || kept+=("${f}")
     done
     _ps_gate_files=("${kept[@]+"${kept[@]}"}")
     echo "Left out ${#refused[@]} protected camera file(s)."

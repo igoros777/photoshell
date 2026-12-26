@@ -1699,6 +1699,21 @@
         <button type="button" class="btn btn-primary-ps" id="ps-rank-go" hidden>Rank</button>
     </div>
 </dialog>
+<dialog class="ps-dialog ps-raw-refusal" id="ps-raw-refusal" aria-labelledby="ps-raw-refusal-title">
+    <!-- Protect RAW originals (rawrefusal.js): a run that would change a refused camera file -->
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-raw-refusal-title"><i class="bi bi-shield-lock" aria-hidden="true"></i>
+            Camera files are protected</h2>
+    </div>
+    <p class="ps-dialog-help">Nothing was changed. Protect RAW originals keeps these as shot:</p>
+    <ul class="ps-raw-refusal-list" id="ps-raw-refusal-list"></ul>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-cancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-leave">Leave these out and run</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-dng">Allow edits inside DNGs</button>
+        <button type="button" class="btn btn-primary-ps" id="ps-raw-refusal-sidecars">Allow sidecars for this shoot</button>
+    </div>
+</dialog>
 <dialog class="ps-dialog" id="ps-settings" aria-labelledby="ps-settings-title">
     <div class="ps-dialog-header">
         <h2 class="ps-dialog-title" id="ps-settings-title"><i class="bi bi-gear" aria-hidden="true"></i> Settings</h2>

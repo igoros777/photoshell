@@ -266,6 +266,12 @@ def _handle_machine_line(job_id, step_index, line):
     if suggest is not None:
         _keep_suggestion(job_id, suggest)
         return True
+    refused = _parse_at_line(line, "refused")
+    if refused is not None and isinstance(refused.get("file"), str):
+        hook = job_manager.hook(job_id, "on_refused")
+        if hook:
+            hook(refused)
+        return True
     for kind in ("ingest", "ingest-summary", "ingested"):
         item = _parse_at_line(line, kind)
         if item is not None:
@@ -906,9 +912,68 @@ def _originals_env(job_id, folder):
     and rejects folders out always ("ci": on a case-insensitive volume, any spelling counts)."""
     from functions.constants import case_insensitive
     mode = "ci" if case_insensitive(folder) else "1"
+    # (Protect RAW originals: "Leave these out and run" — the steps skip the refused camera files)
+    leave_out = {"PHOTOSHELL_RAW_LEAVE_OUT": "1"} if job_manager.hook(job_id, "raw_leave_out") else {}
     if job_manager.hook(job_id, "include_originals"):
-        return {"PHOTOSHELL_SKIP_ORIGINALS": "0", "PHOTOSHELL_SKIP_REJECTS": mode}
-    return {"PHOTOSHELL_SKIP_ORIGINALS": mode, "PHOTOSHELL_SKIP_REJECTS": mode}
+        return dict(leave_out, PHOTOSHELL_SKIP_ORIGINALS="0", PHOTOSHELL_SKIP_REJECTS=mode)
+    return dict(leave_out, PHOTOSHELL_SKIP_ORIGINALS=mode, PHOTOSHELL_SKIP_REJECTS=mode)
+
+
+# Steps whose writes follow Protect RAW originals' write rule: a refused camera file stops them (Summary
+# skips protected camera files, Geo Rename and Sync change names and exports only)
+RAW_GATED_STEPS = frozenset([
+    "enable_edit_metadata", "enable_gps_gap_fill", "enable_gps_set_loc", "enable_annotate_desc",
+    "enable_annotate_kw", "enable_annotate_hl", "enable_metadata_replace", "enable_metadata_copyright",
+    "enable_scrub", "enable_metadata_consistency",
+])
+
+
+def _raw_refusals(steps, data, folders, files_by_folder):
+    """The camera files a run would change that Protect RAW originals refuses ([{file, reason, switch,
+    shoot}]): the ticked photos, else each folder's files as the writing steps see them."""
+    rp = raw_policy.lib()
+    if not rp.protected():
+        return []
+    gated = [s for s in steps if s.get("writes") and s["key"] in RAW_GATED_STEPS
+             and "--restore" not in s["cmd"] and "--conflict" not in s["cmd"]]
+    if not gated:
+        return []
+    recursive = any(s.get("recursive") for s in gated)
+    skip = data.get("include_originals") is not True
+    candidates, seen = [], set()
+    if isinstance(data.get("edit_values"), list):
+        named = [_normalize_browser_path(str(v.get("file") or "")) for v in data["edit_values"] if isinstance(v, dict)]
+    else:
+        named = None
+    for folder in folders:
+        files = named
+        if files is None and files_by_folder is not None:
+            files = files_by_folder.get(os.path.realpath(folder)) or []
+        for path in run_recorder.target_files(folder, recursive, files, skip_originals=skip):
+            if rp.is_camera_file(path) and path not in seen:
+                seen.add(path)
+                candidates.append(path)
+    found = rp.refused(candidates)
+    if any(s["key"] == "enable_scrub" for s in gated):
+        listed = {f["file"] for f in found}
+        found += [f for f in rp.refused(candidates, in_file=True) if f["file"] not in listed]
+    return found
+
+
+def _raw_refused_response(found, data):
+    """None when the run may go on (nothing refused, or the user chose to leave exactly these out), else
+    the 409 the page answers with its dialog. Sets data["_raw_leave_out"]."""
+    if not found:
+        return None
+    left = data.get("exclude_refused")
+    if isinstance(left, list):
+        left = {run_recorder.canonical(_normalize_browser_path(str(p))) for p in left}
+        if {run_recorder.canonical(f["file"]) for f in found} <= left:
+            data["_raw_leave_out"] = True
+            return None
+    return jsonify({"refused": found,
+                    "error": "%d camera file(s) this run would change are protected (Protect RAW originals)"
+                             % len(found)}), 409
 
 
 def _edit_request_error(data):
@@ -4656,6 +4721,9 @@ def _api_run(temp):
             return jsonify({"error": str(exc)}), 400
         if files_by_folder is not None and not any(files_by_folder.values()):
             return jsonify({"error": "No photos are ticked"}), 400
+        refused = _raw_refused_response(_raw_refusals(steps, data, valid_folders, files_by_folder), data)
+        if refused:
+            return refused
         writes = any(s.get("writes") for s in steps)
         if photo_dir and writes and not data.get("no_undo"):
             without = [f for f in [photo_dir] + list(valid_folders) if not runs.can_record(f)]
@@ -4666,7 +4734,8 @@ def _api_run(temp):
                 "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
                 lock="exclusive" if photo_dir else None,
                 current_folder=0, folders=folder_info, library=library,
-                include_originals=data.get("include_originals") is True)
+                include_originals=data.get("include_originals") is True,
+                raw_leave_out=data.get("_raw_leave_out") is True)
         except FolderBusy as busy:
             return _busy_response(busy)
         project_run = None
@@ -4707,6 +4776,10 @@ def _api_run(temp):
     ticked = (files_by_folder or {}).get(os.path.realpath(photo_dir)) if files_by_folder is not None else None
     if files_by_folder is not None and not ticked:
         return jsonify({"error": "No photos are ticked"}), 400
+    if photo_dir:
+        refused = _raw_refused_response(_raw_refusals(steps, data, [photo_dir], files_by_folder), data)
+        if refused:
+            return refused
     writes = any(s.get("writes") for s in steps)
     if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
         return _needs_confirm_response()
@@ -4714,7 +4787,8 @@ def _api_run(temp):
         job_id = job_manager.create(
             "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
             lock="exclusive" if photo_dir else None, library=library,
-            include_originals=data.get("include_originals") is True)
+            include_originals=data.get("include_originals") is True,
+            raw_leave_out=data.get("_raw_leave_out") is True)
     except FolderBusy as busy:
         return _busy_response(busy)
     if ai_dirs:
@@ -4888,6 +4962,27 @@ def _same_value(a, b):
         return str(a) == str(b)
 
 
+def _raw_targets(rows):
+    """Preview rows of a protected camera file say where the change goes (``to``: its sidecar), and a
+    removal there is a field hidden in PhotoShell."""
+    rp = raw_policy.lib()
+    if not rp.protected():
+        return rows
+    kinds = {}
+    for row in rows:
+        path = row["file"]
+        if not rp.is_camera_file(path):
+            continue
+        if path not in kinds:
+            kinds[path] = rp.write_target(path)
+        target = kinds[path]
+        if target["kind"] == "sidecar":
+            row["to"] = os.path.basename(target["path"])
+            if row.get("new") is None and not row.get("ai") and not row.get("note") and row["tag"] != "FileName":
+                row["note"] = "hidden in PhotoShell"
+    return rows
+
+
 def _preview_rows(folder, step_label, plans, renames):
     """Plan lines + renames -> table rows with current values; no-op rows dropped."""
     merged = {}
@@ -4970,13 +5065,17 @@ def _preview_steps(job_id, folder, steps, sections, rows):
         elif not step["writes"]:
             section["note"] = "doesn't change photos"
         else:
-            plans, renames = [], []
+            plans, renames, refused = [], [], []
             job_manager.update(job_id, on_plan=lambda _i, plan: plans.append(plan),
-                               on_rename=lambda frm, to: renames.append((frm, to)))
+                               on_rename=lambda frm, to: renames.append((frm, to)),
+                               on_refused=lambda item: refused.append(item))
             cmd = step["cmd"][:2] + ["-n"] + step["cmd"][2:]
             rc = _run_step(job_id, i, cmd, folder, _originals_env(job_id, folder))
-            step_rows = _preview_rows(folder, step["label"], plans, renames)
+            step_rows = _raw_targets(_preview_rows(folder, step["label"], plans, renames))
             section["rows_total"] = len(step_rows)
+            if refused:
+                # (Protect RAW originals: left out of the plan; Run asks what to do with them)
+                section["refused"] = list({item["file"]: item for item in refused}.values())
             if rc not in (0, PARTIAL_FAILURE_EXIT):
                 section["error"] = "the dry run failed (exit %d); see the log" % rc
             rows.extend(step_rows)

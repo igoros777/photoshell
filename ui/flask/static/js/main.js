@@ -18,6 +18,7 @@ import { initGpsNote } from "./modules/gpsnote.js";
 import { initCloudModels } from "./modules/cloudai.js";
 import { initRanking } from "./modules/ranking.js";
 import { initRawNotice } from "./modules/rawnotice.js";
+import { initRawRefusal } from "./modules/rawrefusal.js";
 import { initIngest } from "./modules/ingest.js";
 import { initCull } from "./modules/cull.js";
 import { createEditQueue, createSender, editStateEvents, selectionEdits } from "./modules/editqueue.js";
@@ -151,6 +152,7 @@ legacy().then((bridge) => {
     cloudModels: initCloudModels({ store, grid }),
     ranking: initRanking({ store, legacy: bridge, edits, viewer, settings }),
     rawNotice: initRawNotice({ legacy: bridge }),
+    rawRefusal: initRawRefusal({ legacy: bridge }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),
     builder: initBuilder({ legacy: bridge }),
     map: initMap({ store, legacy: bridge, grid, edits }),

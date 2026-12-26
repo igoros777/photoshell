@@ -243,10 +243,10 @@ def refused(paths, protect=None, in_file=False):
     for path in paths:
         target = write_target(path, protect)
         if target["kind"] == "refuse" and not in_file:
-            out.append({"file": path, "reason": target["reason"], "switch": target["switch"],
+            out.append({"file": os.path.abspath(path), "reason": target["reason"], "switch": target["switch"],
                         "shoot": shoot_of(path)})
         elif in_file and target["kind"] != "file" and (protected() if protect is None else protect):
-            out.append({"file": path, "reason": IN_FILE_REASON,
+            out.append({"file": os.path.abspath(path), "reason": IN_FILE_REASON,
                         "switch": "dng_inside" if is_dng(path) else None, "shoot": shoot_of(path)})
     return out
 

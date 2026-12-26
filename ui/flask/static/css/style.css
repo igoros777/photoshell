@@ -3742,3 +3742,8 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-raw-shoot-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                      color: var(--ps-text-muted); }
 .ps-raw-shoot-switch { display: inline-flex; align-items: center; gap: 4px; margin: 0; white-space: nowrap; }
+.ps-raw-refusal { max-width: 560px; }
+.ps-raw-refusal-list { margin: 0 0 12px; padding-left: 18px; max-height: 240px; overflow: auto; font-size: 12px; }
+.ps-raw-refusal-list li { margin-bottom: 4px; }
+.ps-raw-refusal-reason { color: var(--ps-text-muted); }
+.preview-section-refused { color: var(--ps-warning, #d9a441); }
