@@ -21,12 +21,22 @@ export const CRITERIA = [["composition", "Composition"], ["light", "Light"], ["m
                          ["technical", "Technical"]];
 export const MAX_PHOTOS = 10;
 
+// a score as a number 1-10, whatever a kept file says (rankings.json travels with the photos)
+const score = (v) => Math.max(1, Math.min(10, Math.round(Number(v)) || 1));
+
 export function rankingRows(result) {
   return (result.order || []).map((path, i) => {
-    const p = result.photos[path];
-    return { path, rank: i + 1, label: p.label, name: path.split("/").pop(), overall: p.overall, reason: p.reason,
-             scores: { ...p.scores } };
+    const p = result.photos[path] || {};
+    const scores = Object.fromEntries(CRITERIA.map(([key]) => [key, score((p.scores || {})[key])]));
+    return { path, rank: i + 1, label: String(p.label || ""), name: path.split("/").pop(), overall: score(p.overall),
+             reason: String(p.reason || ""), scores };
   });
+}
+
+// The model to rank with: Settings' when its provider has a key (it's listed), else the default
+export function rankModelFor(userSettings, models) {
+  const listed = (id) => (models.cloud || []).find((m) => m.id === id) || null;
+  return listed((userSettings || {}).ai_rank_model) || listed(models.rank_default);
 }
 
 // The winner's edit: the P flag in a library, else 5 stars; ``filesOf``: a shot's files (NEF and JPG together)
@@ -196,8 +206,7 @@ export function initRanking({ store, legacy, edits, viewer, settings, doc = docu
       return;
     }
     if (mine !== request) return;
-    const id = userSettings.ai_rank_model || models.rank_default;
-    const model = (models.cloud || []).find((m) => m.id === id);
+    const model = rankModelFor(userSettings, models);
     if (!model) {
       status.innerHTML = 'Rank with AI needs a cloud model: add a key in Settings \u203a AI. '
         + '<button type="button" class="ps-link-button" data-rank-settings>Open Settings</button>';

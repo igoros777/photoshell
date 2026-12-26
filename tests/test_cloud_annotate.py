@@ -89,7 +89,8 @@ def test_a_filled_field_is_left_out_unless_overwrite_or_inbox(tmp_path, cloud_st
     assert proc.returncode == 0
 
 
-def test_the_fallback_place_and_a_rename_between_steps(tmp_path, cloud_stub):
+def test_the_fallback_place_and_a_photo_renamed_between_steps_is_asked_again(tmp_path, cloud_stub):
+    """(Answers are keyed by the photo's path, not its inode: see the final review's C1.)"""
     photos, listing = _photos(tmp_path, n=1)
     cache = tmp_path / "cache"
     plan = _plan(tmp_path, fallback="Longwood Gardens, PA")
@@ -98,7 +99,7 @@ def test_the_fallback_place_and_a_rename_between_steps(tmp_path, cloud_stub):
     renamed = photos[0].with_name("2026-10-10_Winterthur_0001.jpg")
     os.rename(photos[0], renamed)
     got = _run(cloud_stub, "get", "--plan", plan, "--cache", cache, "--file", renamed, "--field", "headline")
-    assert got.stdout.strip() == "Stub headline" and len(cloud_stub.posts()) == 1
+    assert got.stdout.strip() == "Stub headline" and len(cloud_stub.posts()) == 2
 
 
 def test_a_photo_that_failed_is_asked_again_by_its_step(tmp_path, cloud_stub):
@@ -262,3 +263,102 @@ def test_the_ollama_path_gets_the_place_from_the_geocoder_without_a_summary(tmp_
                                                          "OLLAMA_REPLY": "A garden"})
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "Greenville, DE, USA" in log.read_text()
+
+
+# ---- final review fixes ----
+
+import base64 as _b64  # noqa: E402
+import hashlib  # noqa: E402
+
+
+def _per_photo_answers(cloud_stub, paths, names):
+    """The stub answers each photo by what was sent (the prepared image's hash), so a mix-up shows."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cloud_ai_for_tags", CLI)
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    tag = {hashlib.md5(lib.prepare_image(str(p))).hexdigest(): name for p, name in zip(paths, names)}
+
+    def reply(request, n):
+        if request["method"] != "POST":
+            return None
+        body = request["body"]
+        image = [c for c in body["messages"][0]["content"] if c["type"] == "image"][0]["source"]["data"]
+        name = tag[hashlib.md5(_b64.b64decode(image)).hexdigest()]
+        props = body["output_config"]["format"]["schema"]["properties"]
+        answer = {}
+        if "caption" in props:
+            answer["caption"] = "caption " + name
+        if "keywords" in props:
+            answer["keywords"] = ["kw-" + name]
+        if "headline" in props:
+            answer["headline"] = "headline " + name
+        return (200, wrap(request["path"], json.dumps(answer)), {})
+    cloud_stub.reply = reply
+
+
+from cloud_stub import wrap  # noqa: E402
+
+
+def test_a_direct_write_run_gives_each_photo_its_own_answers(client, tmp_path, cloud_stub):
+    """Final review C1: exiftool rewrites a photo (a new inode), the next photo written may get the
+    old one, and an inode-keyed cache handed it the previous photo's answers."""
+    photos = tmp_path / "photos"
+    colors = ["red", "green", "blue", "yellow", "purple", "orange"]
+    paths = [make_jpeg(photos / ("DSC_%04d.jpg" % (i + 1)), color=c) for i, c in enumerate(colors)]
+    _per_photo_answers(cloud_stub, paths, colors)
+    client.put("/api/ai/keys/anthropic", data=json.dumps({"key": KEY}), content_type="application/json")
+    _cloud_run(client, photos)
+    assert len(cloud_stub.posts()) == 6
+    out = json.loads(subprocess.run(["exiftool", "-j", "-IPTC:Caption-Abstract", "-IPTC:Keywords", "-IPTC:Headline"]
+                                    + [str(p) for p in paths], capture_output=True, text=True).stdout)
+    for record, color in zip(out, colors):
+        assert record["Caption-Abstract"] == "caption " + color, record
+        assert record["Headline"] == "headline " + color, record
+        assert record["Keywords"] in ("kw-" + color, ["kw-" + color]), record
+
+
+def test_a_project_folders_run_on_a_cloud_model(client, tmp_path, cloud_stub):
+    """Final review I2: each folder's steps were rebuilt without the cloud plan."""
+    root = tmp_path / "shoot"
+    make_jpeg(root / "day1" / "a.jpg")
+    make_jpeg(root / "day2" / "b.jpg")
+    client.put("/api/ai/keys/anthropic", data=json.dumps({"key": KEY}), content_type="application/json")
+    r = _post(client, "/api/run", {"photo_dir": str(root), "project_folders": [str(root / "day1"), str(root / "day2")],
+                                   "enable_annotate_desc": True, "desc_model": MODEL, "desc_inbox": True})
+    assert r.status_code == 200, r.get_json()
+    job = _wait(r.get_json()["job_id"])
+    log = app_module.job_manager.log_text(job["id"])
+    assert job["status"] == "done", log
+    assert "runs from PhotoShell's web UI" not in log and len(cloud_stub.posts()) == 2
+
+
+def test_the_plan_carries_the_prompt_alone(client, tmp_path, cloud_stub):
+    """Final review I3: --print-prompt's stdout carried the script's log lines (and a local path)."""
+    photos = tmp_path / "photos"
+    make_jpeg(photos / "a.jpg")
+    client.put("/api/ai/keys/anthropic", data=json.dumps({"key": KEY}), content_type="application/json")
+    _cloud_run(client, photos, desc_prompt_id="1", kw_prompt_id="1", desc_inbox=True, kw_inbox=True, hl_inbox=True)
+    text = cloud_stub.posts()[0]["body"]["messages"][0]["content"][-1]["text"]
+    assert "Prompt file" not in text and "Using prompt ID" not in text and "/" + "root" not in text.split("Tasks:")[1]
+    prompts = (SCRIPTS / "annotate_photos_with_ollama.prompts.txt").read_text()
+    first = [l.split("|", 1)[1] for l in prompts.splitlines() if l.startswith("1|")][0]
+    assert ("caption: " + first.replace("LOCATION", "not known")) in text
+
+
+def test_a_rejected_key_stops_the_prefetch_at_once(tmp_path, cloud_stub):
+    """Final review I4: a 401 on every photo, then each photo asked again by the loop."""
+    photos, listing = _photos(tmp_path, n=8)
+    cloud_stub.reply = lambda req, n: (401, {"error": {"message": "invalid x-api-key"}}, {})
+    start = time.time()
+    proc = _run(cloud_stub, "prefetch", "--plan", _plan(tmp_path), "--cache", tmp_path / "cache", "--files-from", listing)
+    assert proc.returncode == 1 and "invalid x-api-key" in proc.stdout + proc.stderr
+    assert len(cloud_stub.posts()) <= 4 and time.time() - start < 20
+
+
+def test_failures_in_a_row_stop_the_prefetch(tmp_path, cloud_stub):
+    photos, listing = _photos(tmp_path, n=12)
+    cloud_stub.reply = lambda req, n: (529, {"error": {"message": "overloaded"}}, {"Retry-After": "0"})
+    proc = _run(cloud_stub, "prefetch", "--plan", _plan(tmp_path), "--cache", tmp_path / "cache", "--files-from", listing)
+    assert proc.returncode == 1 and "in a row" in proc.stdout
+    assert len(cloud_stub.posts()) < 12 * 4                                  # (4 tries each, not all 12 photos)

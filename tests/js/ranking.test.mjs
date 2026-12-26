@@ -70,3 +70,20 @@ test("failureText: the job's reason from its log (a string of lines), else a poi
   assert.equal(failureText({ log: "" }), "Couldn't rank the photos (see the Log)");
   assert.equal(failureText({}), "Couldn't rank the photos (see the Log)");
 });
+
+import { rankModelFor } from "../../ui/flask/static/js/modules/ranking.js";
+
+test("rankModelFor: Settings' model when its provider has a key, else the default", () => {
+  const models = { cloud: [{ id: "cloud:anthropic/claude-opus-5-6" }], rank_default: "cloud:anthropic/claude-opus-5-6" };
+  assert.equal(rankModelFor({ ai_rank_model: "cloud:openai/gpt-5.5" }, models).id, "cloud:anthropic/claude-opus-5-6");
+  assert.equal(rankModelFor({ ai_rank_model: "" }, models).id, "cloud:anthropic/claude-opus-5-6");
+  assert.equal(rankModelFor({}, { cloud: [], rank_default: null }), null);
+});
+
+test("rankingRows: scores are numbers 1-10 whatever a kept file says (it travels with the photos)", () => {
+  const evil = { order: ["/s/a.jpg"], photos: { "/s/a.jpg": { label: "A", overall: "<img src=x onerror=alert(1)>",
+    scores: { composition: "9<script>", light: 42, moment: -3, technical: null }, reason: "r" } } };
+  const [row] = rankingRows(evil);
+  assert.equal(row.overall, 1);
+  assert.deepEqual(row.scores, { composition: 1, light: 10, moment: 1, technical: 1 });
+});

@@ -39,8 +39,20 @@ def test_ai_search_on_a_cloud_model_sends_only_the_query(client, library, cloud_
     assert "User is searching for: water show" in content[-1]["text"]
 
 
-def test_ai_search_on_a_cloud_model_needs_its_key(client, library, cloud_stub, monkeypatch):  # noqa: F811
+def test_a_cloud_search_model_without_its_key_falls_back_to_the_local_model(client, library, cloud_stub,  # noqa: F811
+                                                                            monkeypatch):
+    """Final review I6: the key removed, Settings showed the local model while every search failed."""
     _use_cloud(client, monkeypatch)
-    data = _ai(client, status=400, scope="library", library=str(library))
+
+    class Reply:
+        def read(self):
+            return json.dumps({"response": '["fountain"]'}).encode()
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: Reply())
+    data = _ai(client, scope="library", library=str(library))
+    assert "fountain" in data["keywords"] and not cloud_stub.posts()
+
+
+def test_a_cloud_model_asked_for_explicitly_needs_its_key(client, library, cloud_stub, monkeypatch):  # noqa: F811
+    data = _ai(client, status=400, scope="library", library=str(library), model=MODEL)
     assert "OpenAI" in data["error"] and "Settings" in data["error"]
     assert not cloud_stub.posts()

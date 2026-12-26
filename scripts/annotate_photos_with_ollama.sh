@@ -138,7 +138,12 @@ die() {
 }
 
 log() {
-  echo "$*"
+  # (--print-prompt: stdout is the prompt alone)
+  if [[ "${PRINT_PROMPT:-0}" -eq 1 ]]; then
+    echo "$*" >&2
+  else
+    echo "$*"
+  fi
 }
 
 warn() {

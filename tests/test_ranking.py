@@ -163,3 +163,28 @@ def test_without_measured_sharpness_the_model_is_told_so(keyed, tmp_path, cloud_
     _rank(keyed, {"paths": [str(p) for p in photos], "model": MODEL})
     text = cloud_stub.posts()[0]["body"]["messages"][0]["content"][-1]["text"]
     assert "No measured sharpness" in text and "judge sharpness from the photos" in text
+
+
+def test_a_ranking_isnt_lost_when_its_folder_cant_be_written(keyed, tmp_path, cloud_stub, monkeypatch):
+    """Final review I5: keep() failing (a read-only card) crashed the job after the model was paid."""
+    import ranking
+
+    def read_only(result):
+        raise PermissionError(13, "Read-only file system")
+    monkeypatch.setattr(ranking, "keep", read_only)
+    photos = _photos(tmp_path, 2)
+    cloud_stub.reply = lambda req, n: (200, wrap(req["path"], _answer(["B", "A"])), {})
+    job = _rank(keyed, {"paths": [str(p) for p in photos], "model": MODEL})
+    assert job["status"] == "done" and job["result"]["order"][0] == str(photos[1])
+    assert "couldn't be kept" in app_module.job_manager.log_text(job["id"])
+
+
+def test_a_rank_model_without_its_key_falls_back_to_one_with_a_key(keyed, tmp_path, cloud_stub):
+    """Final review I6: Settings' model is OpenAI's but only an Anthropic key is saved."""
+    keyed.post("/api/user_settings", data=json.dumps({"ai_rank_model": "cloud:openai/gpt-5.5"}),
+               content_type="application/json")
+    photos = _photos(tmp_path, 2)
+    cloud_stub.reply = lambda req, n: (200, wrap(req["path"], _answer(["A", "B"])), {})
+    job = _rank(keyed, {"paths": [str(p) for p in photos]})
+    assert job["status"] == "done" and job["result"]["model"] == "cloud:anthropic/claude-opus-5-6"
+    assert cloud_stub.posts()[0]["path"] == "/v1/messages"

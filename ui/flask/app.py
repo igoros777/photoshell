@@ -795,7 +795,7 @@ def _run_project_pipeline(job_id, data, folders, project_run=None, files_by_fold
         # Build pipeline for this folder
         folder_data = dict(folder_base)
         folder_data["photo_dir"] = folder
-        steps = build_pipeline(folder_data)
+        steps = _reattach_cloud(build_pipeline(folder_data), data)
         if not steps:
             job_manager.append(job_id, "\n*** No steps to run for %s ***\n" % folder_name)
             with job_manager.edit(job_id) as job:
@@ -1117,7 +1117,17 @@ def _attach_cloud(steps, data, temp):
                "PHOTOSHELL_AI_KEY": key, "PHOTOSHELL_PYTHON": sys.executable}
         for step in group:
             step["env"] = env
+        data.setdefault("_cloud_env", {})[model_id] = env      # (a project run rebuilds each folder's steps)
     return None, made
+
+
+def _reattach_cloud(steps, data):
+    """A project run's folder steps, rebuilt: the Annotate steps on a cloud model get their run's plan again."""
+    envs = data.get("_cloud_env") or {}
+    for step in steps:
+        if step.get("cloud_model") in envs:
+            step["env"] = envs[step["cloud_model"]]
+    return steps
 
 
 def _suggest_step(label, cmd, data):
@@ -1784,6 +1794,14 @@ def api_ai_key_test(provider):
     return jsonify({"ok": True, "models": len(names)})
 
 
+def _model_has_key(model_id):
+    """Whether a cloud model's provider has a key."""
+    try:
+        return bool(ai_keys.get(ai_keys.cloud_lib().parse_id(model_id)[0]))
+    except ValueError:
+        return False
+
+
 def _rank_default(keys):
     """The best model of the first provider with a key (Claude Opus, then GPT-5.5, then Gemini Pro)."""
     lib = ai_keys.cloud_lib()
@@ -1847,7 +1865,10 @@ def api_ai_rank():
         return jsonify({"error": "Not found: %s" % ", ".join(os.path.basename(p) for p in missing[:3])}), 400
     lib = ai_keys.cloud_lib()
     keys = {p: bool(ai_keys.get(p)) for p in ai_keys.PROVIDERS}
-    model = body.get("model") or user_settings.load().get("ai_rank_model") or _rank_default(keys)
+    chosen = user_settings.load().get("ai_rank_model") or ""
+    if chosen and not _model_has_key(chosen):
+        chosen = ""                              # (its key was removed: the best model of a provider with one)
+    model = body.get("model") or chosen or _rank_default(keys)
     if not model:
         return jsonify({"error": "Add a key in Settings \u203a AI to rank with a cloud model"}), 400
     try:
@@ -1864,8 +1885,12 @@ def api_ai_rank():
     def run():
         try:
             result = ranking.rank_set(paths, model, key, sharp, left_out)
-            ranking.keep(result)
             job_manager.update(job_id, result=result)
+            try:
+                ranking.keep(result)
+            except OSError as exc:
+                job_manager.append(job_id, "The ranking couldn't be kept beside the photos (%s): it's shown now, "
+                                           "not when you open them again\n" % (exc.strerror or exc))
             job_manager.finish(job_id, "done")
         except ranking.RankError as exc:
             job_manager.append(job_id, "Couldn't rank the photos: %s\n" % exc)
@@ -3663,7 +3688,10 @@ def api_ai_search():
     if not query:
         return jsonify({"error": "No search query"}), 400
     # Settings › AI › "AI search uses": a cloud model there wins (only the query is sent)
-    cloud_model = user_settings.load().get("ai_search_model") or (model if _is_cloud_model(model) else "")
+    cloud_model = user_settings.load().get("ai_search_model") or ""
+    if cloud_model and not _model_has_key(cloud_model):
+        cloud_model = ""                         # (its key was removed: the local model, as Settings shows)
+    cloud_model = cloud_model or (model if _is_cloud_model(model) else "")
     if cloud_model:
         model = cloud_model
     if not model:

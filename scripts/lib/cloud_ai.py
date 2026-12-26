@@ -19,6 +19,7 @@ tests' stub server).
 """
 
 import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -515,8 +516,9 @@ def photo_context(path, record, place):
 # The plan (written by the server for the job): {"model", "fallback",
 # "fields": {"caption"|"keywords"|"headline": {"prompt", "overwrite",
 # "suggest"}}}. The key comes in PHOTOSHELL_AI_KEY. The cache folder holds one
-# <st_dev>-<st_ino>.json per photo (so a rename between steps keeps it):
-# {"fields": {...}, "usage": {...}}.
+# <sha1 of the photo's real path>.json per photo: {"path", "fields", "usage"}.
+# (Not its inode: exiftool rewrites a photo it writes, and the freed inode goes
+# to the next photo written; a photo renamed between steps is asked again.)
 
 import argparse  # noqa: E402
 import queue  # noqa: E402
@@ -526,6 +528,7 @@ import threading  # noqa: E402
 
 ANNOTATE_FIELDS = ("caption", "keywords", "headline")
 WORKERS = 4
+FAILURES_IN_A_ROW = 5          # the prefetch stops: the provider is down, out of quota, or refusing the key
 _FIELD_SCHEMA = {"caption": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}},
                  "headline": {"type": "string"}}
 _FIELD_TAGS = {"caption": ("Caption-Abstract", "Description"), "keywords": ("Keywords", "Subject"),
@@ -603,8 +606,8 @@ def _clean_answer(answer, fields):
 
 
 def _cache_file(cache, path):
-    st = os.stat(path)
-    return os.path.join(cache, "%d-%d.json" % (st.st_dev, st.st_ino))
+    real = os.path.realpath(path)
+    return os.path.join(cache, hashlib.sha1(real.encode("utf-8", "surrogateescape")).hexdigest() + ".json")
 
 
 def read_cache(cache, path):
@@ -619,6 +622,7 @@ def read_cache(cache, path):
 def write_cache(cache, path, fields, usage):
     os.makedirs(cache, exist_ok=True)
     data = read_cache(cache, path)
+    data["path"] = os.path.realpath(path)
     data.setdefault("fields", {}).update(fields)
     used = data.setdefault("usage", {"input": 0, "output": 0})
     used["input"] = used.get("input", 0) + usage.get("input", 0)
@@ -694,9 +698,11 @@ def cmd_prefetch(args):
             try:
                 answer, usage = ask_photo(plan, key, path, records.get(path) or {}, fields)
                 write_cache(args.cache, path, answer, usage)
-                done.put((path, None, usage))
-            except (CloudError, ImageUnavailable, OSError) as exc:
-                done.put((path, scrub(str(exc), key), None))
+                done.put((path, None, usage, None))
+            except CloudError as exc:
+                done.put((path, scrub(str(exc), key), None, exc.status))
+            except (ImageUnavailable, OSError) as exc:
+                done.put((path, scrub(str(exc), key), None, None))
 
     signal.signal(signal.SIGTERM, lambda *a: stop.set())
     for _ in range(min(WORKERS, len(jobs))):
@@ -704,19 +710,27 @@ def cmd_prefetch(args):
     progress = os.environ.get("PHOTOSHELL_PROGRESS") == "1"
     total, used, failed = len(jobs), {"input": 0, "output": 0}, 0
     finished = 0
+    in_a_row = 0
     while finished < total:
         if stop.is_set():
             _say("Stopped")
             return 143
         try:
-            path, error, usage = done.get(timeout=0.2)
+            path, error, usage, status = done.get(timeout=0.2)
         except queue.Empty:
             continue
         finished += 1
         if error:
             failed += 1
             _say("  FAIL  %s: %s" % (os.path.basename(path), error))
+            in_a_row = in_a_row + 1 if status is not None else 0
+            if status in (401, 403) or in_a_row >= FAILURES_IN_A_ROW:
+                stop.set()
+                why = "the key was refused" if status in (401, 403) else "%d failures in a row" % in_a_row
+                _say("Cloud: stopped asking %s (%s): %s" % (label, why, error))
+                return 1
         else:
+            in_a_row = 0
             used["input"] += usage.get("input", 0)
             used["output"] += usage.get("output", 0)
         if progress:
