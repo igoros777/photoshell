@@ -787,6 +787,47 @@ def preserve_name(path):
                "-XMP-xmpMM:PreservedFileName=%s" % os.path.splitext(os.path.basename(path))[0], side])
 
 
+def edit_ops(path, set_fields, clear_fields):
+    """The marker changes of an edit of a protected camera file: a set replaces a marker; a clear of a
+    value the file itself holds hides it (else any marker goes)."""
+    ops = [("set", f) for f in set_fields]
+    if clear_fields:
+        own = _read_tags(path, [src for f in clear_fields for twins in SOURCES.get(f, {}).values() for src in twins])
+        for field in clear_fields:
+            if field == "gps":
+                value = _gps_value(own)
+                value = None if value is None else "%s,%s" % value
+            else:
+                value = next((own[src] for twins in SOURCES.get(field, {}).values() for src in twins
+                              if not _empty(own.get(src))), None)
+            ops.append(("hide", field, value, None) if value is not None else ("unhide", field))
+    return ops
+
+
+def _sidecar_value(path, field):
+    """The field's value in the photo's sidecar now (as the read rule compares it), or None."""
+    side = sidecar_path(path)
+    if not os.path.isfile(side) or field not in FIELDS:
+        return None
+    proc = _exiftool(["-j", "-n", "-q", "-q"] + ["-" + t for t in FIELDS[field]["sidecar"]] + [side], check=False)
+    try:
+        record = (json.loads(proc.stdout or "[]") or [{}])[0]
+    except ValueError:
+        record = {}
+    return _record_value(record, field)
+
+
+def settle_conflict(path, field, choice):
+    """A value set outside PhotoShell after ``field`` was hidden: "keep" (stays hidden, this value too) or
+    "use" (the marker goes: the sidecar's value shows)."""
+    if choice == "keep":
+        keep_hidden(path, field, _sidecar_value(path, field))
+    elif choice == "use":
+        unhide(path, field)
+    else:
+        raise ValueError("keep or use")
+
+
 def written(path, fields):
     """A step wrote ``fields`` into the photo itself (not protected): its value is the truth, markers go."""
     marks = markers(path)
@@ -839,6 +880,18 @@ def main(argv):
         except RuntimeError as exc:
             sys.stderr.write("%s: %s\n" % (os.path.basename(args[0]), exc))
             return 1
+        return 0
+    if cmd == "stage-edit":                   # stage-edit FILE SET_FIELDS CLEAR_FIELDS (comma lists)
+        ops = edit_ops(args[0], [f for f in args[1].split(",") if f], [f for f in args[2].split(",") if f])
+        stage(args[0], ops, owner=os.getppid())
+        _say(" ".join(op[1] for op in ops if op[0] == "hide"))
+        return 0
+    if cmd == "restore":                      # restore FILE FIELD
+        stage(args[0], [("restore", args[1])])
+        commit(args[0])
+        return 0
+    if cmd == "conflict":                     # conflict FILE FIELD keep|use
+        settle_conflict(args[0], args[1], args[2])
         return 0
     if cmd == "preserve-name":                # preserve-name FILE (its sidecar)
         preserve_name(args[0])

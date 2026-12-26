@@ -72,6 +72,7 @@ SET_KEYWORDS=0; KEYWORDS=""
 SET_RATING=0; RATING=""
 SET_GPS=0; GPS_LAT=""; GPS_LON=""   # SET_GPS: 1 set, 2 clear
 VALUES_FROM=""
+MARKER_OP=""; MARKER_FIELD=""; MARKER_CHOICE=""    # --restore FIELD | --conflict FIELD keep|use
 FILES=()
 
 while [[ $# -gt 0 ]]; do
@@ -97,6 +98,16 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --clear-gps) SET_GPS=2; shift ;;
+    --restore)
+      [[ $# -ge 2 ]] || ps_die "--restore requires a field"
+      MARKER_OP=restore; MARKER_FIELD="$2"
+      shift 2
+      ;;
+    --conflict)
+      [[ $# -ge 3 && ( "$3" == keep || "$3" == use ) ]] || ps_die "--conflict requires a field and keep or use"
+      MARKER_OP=conflict; MARKER_FIELD="$2"; MARKER_CHOICE="$3"
+      shift 3
+      ;;
     --values-from)
       [[ $# -ge 2 ]] || ps_die "--values-from requires a file"
       VALUES_FROM="$2"
@@ -277,7 +288,18 @@ use_values() {
   build_args
 }
 
-if [[ -n "${VALUES_FROM}" ]]; then
+if [[ -n "${MARKER_OP}" ]]; then
+  # Protect RAW originals' markers only: nothing is written to a photo
+  [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING + SET_GPS)) -eq 0 && -z "${VALUES_FROM}" ]] \
+    || ps_die "--restore and --conflict change nothing else: don't add field options"
+  case "${MARKER_FIELD}" in
+    caption|headline|keywords|rating|gps|city|state|country|copyright|creator|credit|title|source|creator_contact|alt_text|sublocation) ;;
+    *) ps_die "unknown field: ${MARKER_FIELD}" ;;
+  esac
+  if [[ -z "${PS_FILES_FROM}" && "${#FILES[@]}" -eq 0 ]]; then
+    ps_die "name the photos (FILE... or --files-from LIST)"
+  fi
+elif [[ -n "${VALUES_FROM}" ]]; then
   [[ $((SET_HEADLINE + SET_CAPTION + SET_KEYWORDS + SET_RATING + SET_GPS)) -eq 0 ]] \
     || ps_die "--values-from gives each photo its values: don't add field options"
   command -v exiftool >/dev/null 2>&1 || ps_die "exiftool is not installed"
@@ -361,7 +383,17 @@ not_stored() {
 # IPTC twin is left out there. MODE "--plan": a sidecar isn't created yet.
 choose_target() {
   local file="$1" mode="${2:-}" i
-  TARGET="$(ps_edit_target "${file}" ${mode:+"${mode}"})"
+  if [[ "${PROTECTED}" -eq 1 ]] && ps_is_raw "${file}"; then
+    # Protect RAW originals: a RAW's edits go to its sidecar (the refused were stopped before the loop)
+    if ! TARGET="$(ps_sidecar_of "${file}")"; then
+      TARGET="${file%.*}.xmp"
+      if [[ "${mode}" != "--plan" ]]; then
+        exiftool -q -q -tagsFromFile "${file}" -xmp:all -o "${TARGET}" "${file}" >/dev/null 2>&1 || true
+      fi
+    fi
+  else
+    TARGET="$(ps_edit_target "${file}" ${mode:+"${mode}"})"
+  fi
   T_ARGS=(); T_TAGS=(); T_EXPECT=()
   if [[ "${TARGET}" == "${file}" ]]; then
     SIDE=0
@@ -511,6 +543,28 @@ else
   done
 fi
 
+# Protect RAW originals: on (1) or off; a refused camera file stops the edit before its first write
+PROTECTED=0
+if [[ "${PHOTOSHELL_RAW_PROTECT:-}" == "1" ]] \
+  || { [[ "${PHOTOSHELL_RAW_PROTECT:-}" != "0" ]] && python3 -I "${_PS_LIB_DIR}/raw_protect.py" protected; }; then
+  PROTECTED=1
+fi
+if [[ -z "${MARKER_OP}" ]]; then
+  ps_refuse_gate_file "${LIST}" "${PS_DRY_RUN}" || exit $?
+fi
+
+# The fields an edit sets and clears (raw_protect.py's names), for the markers
+edit_fields() {
+  local -a set=() clear=()
+  if [[ "${SET_HEADLINE}" -eq 1 ]]; then [[ -n "${HEADLINE}" ]] && set+=(headline) || clear+=(headline); fi
+  if [[ "${SET_CAPTION}" -eq 1 ]]; then [[ -n "${CAPTION}" ]] && set+=(caption) || clear+=(caption); fi
+  if [[ "${SET_KEYWORDS}" -eq 1 ]]; then [[ "${#WORDS[@]}" -gt 0 ]] && set+=(keywords) || clear+=(keywords); fi
+  [[ "${SET_RATING}" -eq 1 ]] && set+=(rating)
+  [[ "${SET_GPS}" -eq 1 ]] && set+=(gps)
+  [[ "${SET_GPS}" -eq 2 ]] && clear+=(gps)
+  printf '%s\n%s\n' "$(IFS=,; echo "${set[*]}")" "$(IFS=,; echo "${clear[*]}")"
+}
+
 TOTAL="$(wc -l < "${LIST}")"
 TOTAL="${TOTAL//[[:space:]]/}"
 N=0
@@ -518,6 +572,24 @@ N=0
 while IFS= read -r file; do
   N=$((N + 1))
   ps_progress "${N}" "${TOTAL}" "${file}"
+  if [[ -n "${MARKER_OP}" ]]; then
+    if [[ "${PS_DRY_RUN}" -eq 1 ]]; then
+      ps_log "  PLAN  ${file##*/} (${MARKER_OP} ${MARKER_FIELD})"
+    elif python3 -I "${_PS_LIB_DIR}/raw_protect.py" "${MARKER_OP}" "${file}" "${MARKER_FIELD}" \
+         ${MARKER_CHOICE:+"${MARKER_CHOICE}"}; then
+      case "${MARKER_OP}${MARKER_CHOICE}" in
+        restore) ps_log "  OK    ${file##*/} (${MARKER_FIELD}: the camera file's value shows again)" ;;
+        conflictkeep) ps_log "  OK    ${file##*/} (${MARKER_FIELD}: still hidden in PhotoShell)" ;;
+        conflictuse) ps_log "  OK    ${file##*/} (${MARKER_FIELD}: the new value shows)" ;;
+      esac
+    else
+      ps_log "  FAIL  ${file##*/} (${MARKER_OP} ${MARKER_FIELD})"
+      ps_fail
+      continue
+    fi
+    ps_ok
+    continue
+  fi
   if [[ -n "${VALUES_FROM}" ]] && ! use_values "$(ps_abspath "${file}")"; then
     ps_log "  SKIP  ${file##*/} (no values given for it)"
     ps_skip
@@ -536,7 +608,10 @@ while IFS= read -r file; do
     elif [[ "${SET_GPS}" -eq 2 ]]; then
       ps_plan_args "${TARGET}" -GPS:GPSLatitude= -GPS:GPSLongitude=
     fi
-    if [[ "${SIDE}" -eq 1 ]]; then
+    if [[ "${SIDE}" -eq 1 && "${PROTECTED}" -eq 1 ]]; then
+      mapfile -t _ef < <(edit_fields)
+      [[ -n "${_ef[1]}" ]] && IN="${IN%)}; hidden in PhotoShell where the RAW holds it: ${_ef[1]//,/, })"
+    elif [[ "${SIDE}" -eq 1 ]]; then
       # (and from the RAW itself, where it holds a field the edit clears)
       while IFS= read -r _del; do
         if [[ "${_del}" == gps ]]; then
@@ -553,17 +628,38 @@ while IFS= read -r file; do
   choose_target "${file}"
   IN=""
   [[ "${SIDE}" -eq 1 ]] && IN=" (in ${TARGET##*/})"
+  # Protect RAW originals: the markers' change is journaled before the sidecar write, made current after
+  JOURNAL=0
+  if [[ "${PROTECTED}" -eq 1 && "${SIDE}" -eq 1 ]]; then
+    mapfile -t _ef < <(edit_fields)
+    if ! HIDING="$(python3 -I "${_PS_LIB_DIR}/raw_protect.py" stage-edit "${file}" "${_ef[0]}" "${_ef[1]}")"; then
+      ps_log "  FAIL  ${file##*/}${IN} (its markers couldn't be changed)"
+      ps_fail
+      continue
+    fi
+    JOURNAL=1
+  fi
   if ! write_file "${TARGET}"; then
+    [[ "${JOURNAL}" -eq 1 ]] && python3 -I "${_PS_LIB_DIR}/raw_protect.py" abort "${file}"
     ps_log "  FAIL  ${file##*/}${IN} (exiftool could not write it)"
     ps_fail
     continue
   fi
   if [[ "${SET_GPS}" -ne 0 ]] && ! write_gps "${TARGET}"; then
+    [[ "${JOURNAL}" -eq 1 ]] && python3 -I "${_PS_LIB_DIR}/raw_protect.py" abort "${file}"
     ps_log "  FAIL  ${file##*/}${IN} (exiftool could not write its GPS position)"
     ps_fail
     continue
   fi
-  if [[ "${SIDE}" -eq 1 ]]; then
+  if [[ "${JOURNAL}" -eq 1 ]]; then
+    python3 -I "${_PS_LIB_DIR}/raw_protect.py" commit "${file}"
+    [[ -n "${HIDING}" ]] && IN=" (in ${TARGET##*/}; hidden in PhotoShell: ${HIDING// /, })"
+  elif [[ -f "$(dirname -- "${file}")/.photoshell/hidden.json" ]]; then
+    # (not protected: the edit's values are the photo's own now, and its markers for those fields go)
+    mapfile -t _ef < <(edit_fields)
+    python3 -I "${_PS_LIB_DIR}/raw_protect.py" written "${file}" ${_ef[0]//,/ } ${_ef[1]//,/ } || true
+  fi
+  if [[ "${SIDE}" -eq 1 && "${PROTECTED}" -eq 0 ]]; then
     if ! clear_in_raw "${file}"; then
       ps_log "  FAIL  ${file##*/}${IN} (a cleared field couldn't be removed from the RAW file itself)"
       ps_fail

@@ -1027,7 +1027,20 @@ def _add_copies(data):
 
 
 def _edit_fields_error(fields):
-    """Why one photo's (or every photo's) edit fields are invalid, or None."""
+    """Why one photo's (or every photo's) edit fields are invalid, or None. Protect RAW originals adds two
+    that stand alone: {"restore": FIELD} (a field hidden in PhotoShell shows again) and {"conflict":
+    {"field", "choice": "keep"|"use"}} (a value set outside PhotoShell after hiding)."""
+    if isinstance(fields, dict) and ("restore" in fields or "conflict" in fields):
+        known = set(raw_policy.lib().FIELDS)
+        if len(fields) != 1:
+            return "restore and conflict stand alone in edit_fields"
+        if "restore" in fields:
+            return None if fields["restore"] in known else "restore names a field: %s" % ", ".join(sorted(known))
+        conflict = fields["conflict"]
+        if (not isinstance(conflict, dict) or conflict.get("field") not in known
+                or conflict.get("choice") not in ("keep", "use")):
+            return "conflict is {field, choice: keep or use}"
+        return None
     if not isinstance(fields, dict) or not fields:
         return "edit_fields must name at least one of headline, caption, keywords, rating, gps"
     unknown = set(fields) - {"headline", "caption", "keywords", "rating", "gps"}
@@ -1423,6 +1436,11 @@ def _build_step(key, data):
             return {"label": "Edit metadata", "cmd": ["bash", _script("edit_metadata.sh")], "takes_values": True}
         fields = data.get("edit_fields") or {}
         cmd = ["bash", _script("edit_metadata.sh")]
+        if "restore" in fields:
+            return {"label": "Edit metadata", "cmd": cmd + ["--restore", fields["restore"]]}
+        if "conflict" in fields:
+            return {"label": "Edit metadata",
+                    "cmd": cmd + ["--conflict", fields["conflict"]["field"], fields["conflict"]["choice"]]}
         for name in ("headline", "caption"):
             if name in fields:
                 cmd += ["--" + name, fields[name]]
