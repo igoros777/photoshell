@@ -512,6 +512,7 @@ ps_plan_move_with_sidecar() {
 ps_gps_of() {
   local file="$1" side out=""
   local position='^-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?$'
+  ps_hidden "${file}" gps && return 0      # (hidden in PhotoShell: no position)
   if ps_is_raw "${file}" && side="$(ps_sidecar_of "${file}")"; then
     out="$(exiftool -q -m -n -p '$XMP-exif:GPSLatitude,$XMP-exif:GPSLongitude' "${side}" 2>/dev/null || true)"
     if [[ "${out}" =~ ${position} ]]; then
@@ -530,7 +531,11 @@ ps_gps_of() {
 # joined with SEP, default ", "). The steps' "already filled" checks use it, so
 # a value that lives only in the sidecar counts.
 ps_value_of() {
-  local file="$1" tag="$2" side_tag="$3" sep="${4:-, }" side value=""
+  local file="$1" tag="$2" side_tag="$3" sep="${4:-, }" side value="" field
+  field="$(_ps_field_of_tag "${side_tag}")"
+  if [[ -n "${field}" ]] && ps_hidden "${file}" "${field}"; then
+    return 0                               # (hidden in PhotoShell: empty)
+  fi
   if ps_is_raw "${file}" && side="$(ps_sidecar_of "${file}")"; then
     value="$(exiftool -q -q -s3 -sep "${sep}" "-${side_tag}" "${side}" 2>/dev/null || true)"
     if [[ -n "${value//[[:space:]]/}" ]]; then
@@ -539,6 +544,42 @@ ps_value_of() {
     fi
   fi
   exiftool -q -q -s3 -sep "${sep}" "-${tag}" "${file}" 2>/dev/null || true
+}
+
+# ps_hidden FILE FIELD: whether FIELD is "Hidden in PhotoShell" for FILE
+# (Protect RAW originals' markers, scripts/lib/raw_protect.py). Quick when the
+# folder has no markers, or none for FILE.
+ps_hidden() {
+  local file="$1" field="$2" dir name
+  dir="$(dirname -- "${file}")"
+  name="$(basename -- "${file}")"
+  [[ -f "${dir}/.photoshell/hidden.json" || -d "${dir}/.photoshell/pending" ]] || return 1
+  if [[ "${name}" != *'"'* && "${name}" != *'\'* && ! -d "${dir}/.photoshell/pending" ]]; then
+    grep -qF "\"${name}\": {" "${dir}/.photoshell/hidden.json" 2>/dev/null || return 1
+  fi
+  python3 -I "${_PS_LIB_DIR}/raw_protect.py" hidden "${file}" "${field}" >/dev/null 2>&1
+}
+
+# The field a sidecar tag holds (raw_protect.py's names), or nothing
+_ps_field_of_tag() {
+  case "$1" in
+    XMP-dc:Description) echo caption ;;
+    XMP-photoshop:Headline) echo headline ;;
+    XMP-dc:Subject) echo keywords ;;
+    XMP-xmp:Rating) echo rating ;;
+    XMP-exif:GPSLatitude|XMP-exif:GPSLongitude) echo gps ;;
+    XMP-photoshop:City) echo city ;;
+    XMP-photoshop:State) echo state ;;
+    XMP-photoshop:Country) echo country ;;
+    XMP-dc:Rights) echo copyright ;;
+    XMP-dc:Creator) echo creator ;;
+    XMP-photoshop:Credit) echo credit ;;
+    XMP-dc:Title) echo title ;;
+    XMP-photoshop:Source) echo source ;;
+    XMP-iptcCore:CreatorContactInfo) echo creator_contact ;;
+    XMP-iptcCore:AltTextAccessibility) echo alt_text ;;
+    XMP-iptcCore:Location) echo sublocation ;;
+  esac
 }
 
 # A field's tags: "SIDECAR_TAG SOURCE_TAG..." (the last source the RAW has wins)

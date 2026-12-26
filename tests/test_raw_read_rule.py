@@ -117,3 +117,44 @@ def test_a_value_set_outside_after_hiding_is_a_conflict(client, lib):
     rp.keep_hidden(str(nef), "caption", "Lightroom's caption")                # Keep hidden: the conflict goes
     summary = client.get("/api/file_metadata", query_string={"path": str(nef), "group": "summary"}).get_json()
     assert summary["conflicts"] == [] and summary["hidden"] == ["caption", "gps"]
+
+
+# ---------------------------------------------------------------------------
+# The steps (common.sh's readers and Gap Fill)
+# ---------------------------------------------------------------------------
+
+def _bash(tmp_path, body):
+    probe = tmp_path / "probe.sh"
+    probe.write_text('#!/usr/bin/env bash\nset -euo pipefail\nsource "%s"\n%s\n' % (SCRIPTS / "lib" / "common.sh", body))
+    return subprocess.run(["bash", str(probe)], capture_output=True, text=True, cwd=str(tmp_path))
+
+
+def test_the_steps_readers_follow_the_markers(tmp_path, lib):
+    root, folder = lib
+    nef, other = folder / "DSC_0001.NEF", folder / "DSC_0002.NEF"
+    _lib("raw_protect").hide(str(nef), "caption", "Raw caption", "Sidecar caption")
+    out = _bash(tmp_path, 'printf "[%%s]" "$(ps_value_of "%s" IPTC:Caption-Abstract XMP-dc:Description)" '
+                          '"$(ps_gps_of "%s")" "$(ps_gps_of "%s")"' % (nef, nef, other))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == "[][][47.5,8.7]"
+    out = _bash(tmp_path, 'ps_hidden "%s" gps && echo hidden; ps_hidden "%s" gps || echo shown' % (nef, other))
+    assert out.stdout.split() == ["hidden", "shown"]
+
+
+def test_gap_fill_neither_lends_nor_counts_a_hidden_position(tmp_path, lib):
+    root, folder = lib
+    third = folder / "DSC_0003.NEF"
+    make_nef(third, {"Model": "NIKON Z 9", "DateTimeOriginal": "2026:10:10 10:00:03"})
+    # DSC_0001's position is hidden: DSC_0003's donor is DSC_0002, and DSC_0001 is itself a photo to fill
+    _lib("raw_protect").hide(str(folder / "DSC_0002.NEF"), "gps", "47.5,8.7", None)
+    proc = run_script("gps_gap_fill.sh", [folder, "-n"], cwd=folder)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Summary: 0 with GPS, 3 without GPS" in proc.stdout             # (nothing to lend)
+    gps = {"GPSLatitude": "40.0", "GPSLatitudeRef": "N", "GPSLongitude": "1.0", "GPSLongitudeRef": "E",
+           "Model": "NIKON Z 9", "DateTimeOriginal": "2026:10:10 10:00:04"}
+    make_nef(folder / "DSC_0004.NEF", gps)
+    proc = run_script("gps_gap_fill.sh", [folder, "-n"], cwd=folder)
+    assert "GPS donors available: 1" in proc.stdout
+    tagged = sorted(l.split()[1] for l in proc.stdout.splitlines() if l.startswith("TAG "))
+    assert tagged == ["DSC_0001.NEF", "DSC_0002.NEF", "DSC_0003.NEF"]
+    assert all("<- DSC_0004.NEF" in l for l in proc.stdout.splitlines() if l.startswith("TAG "))

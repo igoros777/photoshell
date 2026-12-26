@@ -141,6 +141,12 @@ extract_metadata() {
       fi
     fi
 
+    # A position hidden in PhotoShell (Protect RAW originals) is no position: not lent, and filled
+    if ps_hidden "${FNAMES[i]}" gps; then
+      lat="-"
+      lon="-"
+    fi
+
     # Check GPS presence
     if [[ "${lat}" != "-" && "${lon}" != "-" && -n "${lat}" && -n "${lon}" ]]; then
       HAS_GPS[i]=1
