@@ -126,7 +126,7 @@ def sidecar_path(path):
 
 def shoot_of(path):
     """The shoot: the nearest folder above the photo holding originals/ and processed/, else its own folder."""
-    folder = os.path.dirname(os.path.abspath(path))
+    folder = os.path.abspath(path) if os.path.isdir(path) else os.path.dirname(os.path.abspath(path))
     probe = folder
     while True:
         if os.path.isdir(os.path.join(probe, "originals")) and os.path.isdir(os.path.join(probe, "processed")):

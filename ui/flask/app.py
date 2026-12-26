@@ -48,6 +48,7 @@ import run_recorder
 import listing
 import picks
 import ai_keys
+import raw_policy
 import runs
 import user_settings
 import mounts
@@ -1905,6 +1906,34 @@ def api_ai_rankings():
     import ranking
     paths = [_normalize_browser_path(p) for p in request.args.getlist("paths")]
     return jsonify({"result": ranking.lookup(paths)})
+
+
+@app.route("/api/raw/shoots", methods=["GET", "POST"])
+def api_raw_shoots():
+    """Protect RAW originals' per-shoot switches: GET lists the shoots with one on; POST {path, sidecars?,
+    dng_inside?} sets a shoot's (the shoot holding ``path``)."""
+    rp = raw_policy.lib()
+    if request.method == "GET":
+        out = []
+        for shoot in user_settings.load()["raw_shoots"]:
+            policy = rp.shoot_policy(shoot) if os.path.isdir(shoot) else {}
+            if any(policy.values()):
+                out.append({"shoot": shoot, **policy})
+        return jsonify({"shoots": out})
+    body = request.get_json(silent=True) or {}
+    path = _normalize_browser_path(str(body.get("path") or ""))
+    switches = {k: v for k, v in body.items() if k != "path"}
+    if not path or not os.path.exists(path):
+        return jsonify({"error": "No such photo or folder"}), 400
+    if set(switches) - {"sidecars", "dng_inside"} or not all(isinstance(v, bool) for v in switches.values()):
+        return jsonify({"error": "The switches are sidecars and dng_inside (true or false)"}), 400
+    policy = rp.set_shoot_policy(path, **switches)
+    shoot = rp.shoot_of(path)
+    shoots = [s for s in user_settings.load()["raw_shoots"] if s != shoot]
+    if any(policy.values()):
+        shoots.append(shoot)
+    user_settings.save({"raw_shoots": shoots})
+    return jsonify({"shoot": shoot, **policy})
 
 
 @app.route("/api/user_settings", methods=["GET", "POST"])
@@ -6585,6 +6614,7 @@ def get_primary_ip():
 
 
 if __name__ == "__main__":
+    user_settings.first_start()        # (Protect RAW originals: written down once, 2.6)
     parser = argparse.ArgumentParser(description="PhotoShell Flask UI")
     parser.add_argument(
         "--primary-ip", action="store_true",
