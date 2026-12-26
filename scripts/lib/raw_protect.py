@@ -37,6 +37,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +72,8 @@ FIELDS = {
 
 _locks = {}
 _locks_lock = threading.Lock()
+_folders = {}            # folder -> (hidden.json mtime_ns, photos, changed): one parse per change
+STALE_AFTER = 6 * 3600   # a journal whose writer is still alive but this old is reconciled anyway
 
 
 # ---------------------------------------------------------------------------
@@ -268,25 +271,60 @@ def _write_json(path, data):
         raise
 
 
-def _read(folder, name="hidden.json"):
+def _load(folder, fresh=False):
+    """(photos, changed) of a folder's hidden.json: the markers, and when each photo's last changed.
+    Readers share a parse while the file is unchanged; writers (``fresh``, under the lock) read the disk."""
+    path = _store(folder)
     try:
-        with open(os.path.join(folder, ".photoshell", name), encoding="utf-8", errors="surrogateescape") as fh:
+        st = os.stat(path)
+    except OSError:
+        return {}, {}
+    mtime = (st.st_mtime_ns, st.st_size, st.st_ino)       # (every save is a new file: a new inode)
+    hit = _folders.get(folder)
+    if hit and hit[0] == mtime and not fresh:
+        return hit[1], hit[2]
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return {}
+        return {}, {}
     photos = data.get("photos") if isinstance(data, dict) else None
-    return photos if isinstance(photos, dict) else {}
+    changed = data.get("changed") if isinstance(data, dict) else None
+    photos = photos if isinstance(photos, dict) else {}
+    changed = changed if isinstance(changed, dict) else {}
+    _folders[folder] = (mtime, photos, changed)
+    return photos, changed
 
 
-def _save(folder, photos):
+def _read(folder):
+    photos, _changed = _load(folder, fresh=True)
+    return {name: dict(fields) for name, fields in photos.items()}
+
+
+def _save(folder, photos, touched=()):
+    """Write the folder's markers; ``touched`` photos get a new change time (the catalog re-reads them)."""
+    _old, changed = _load(folder, fresh=True)
+    changed = dict(changed)
+    now = time.time()
+    for name in touched:
+        changed[name] = now
     photos = {name: fields for name, fields in photos.items() if fields}
-    if not photos:
+    if not photos and not changed:
         try:
             os.remove(_store(folder))
         except OSError:
             pass
+        _folders.pop(folder, None)
         return
-    _write_json(_store(folder), {"version": 1, "photos": photos})
+    _write_json(_store(folder), {"version": 1, "photos": photos, "changed": changed})
+    _folders.pop(folder, None)
+
+
+def marker_mtime(path):
+    """When the photo's markers last changed (epoch seconds), or None: part of its freshness."""
+    _photos, changed = _load(os.path.dirname(os.path.abspath(path)))
+    value = changed.get(os.path.basename(path))
+    return value if isinstance(value, (int, float)) else None
 
 
 def markers(path):
@@ -294,7 +332,8 @@ def markers(path):
     folder = os.path.dirname(os.path.abspath(path))
     if os.path.exists(_pending(path)):
         reconcile(folder)
-    return dict(_read(folder).get(os.path.basename(path)) or {})
+    photos, _changed = _load(folder)
+    return dict(photos.get(os.path.basename(path)) or {})
 
 
 def _apply(photos, name, op):
@@ -316,19 +355,41 @@ def _pending(path):
                         os.path.basename(path) + ".json")
 
 
-def stage(path, ops):
+def stage(path, ops, owner=None):
     """Journal the photo's marker changes (ops: ("hide", field, raw, sidecar) | ("set"|"restore"|"unhide",
     field) | ("keep", field, sidecar)) in .photoshell/pending/<name>.json; ``commit`` applies them to the
-    folder's markers, ``abort`` drops them, ``reconcile`` decides after a crash."""
-    _write_json(_pending(path), {"ops": [list(op) for op in ops]})
+    folder's markers, ``abort`` drops them, ``reconcile`` decides once the writer (``owner``, a pid: this
+    process by default) is gone."""
+    _write_json(_pending(path), {"ops": [list(op) for op in ops], "owner": owner or os.getpid(), "at": time.time()})
+
+
+def _journal(path):
+    try:
+        with open(_pending(path), encoding="utf-8", errors="surrogateescape") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return None
 
 
 def _ops(path):
+    data = _journal(path)
+    return None if data is None else (data.get("ops") or [])
+
+
+def _alive(pid):
     try:
-        with open(_pending(path), encoding="utf-8", errors="surrogateescape") as fh:
-            return (json.load(fh) or {}).get("ops") or []
-    except (OSError, ValueError):
-        return None
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, ValueError, TypeError, OverflowError):
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _stale(data):
+    """A journal its writer left behind: the writer has exited (or it's hours old)."""
+    return not _alive(data.get("owner")) or time.time() - float(data.get("at") or 0) > STALE_AFTER
 
 
 def commit(path):
@@ -340,7 +401,7 @@ def commit(path):
         photos = _read(folder)
         for op in ops:
             _apply(photos, os.path.basename(path), op)
-        _save(folder, photos)
+        _save(folder, photos, [os.path.basename(path)])
         os.remove(_pending(path))
 
 
@@ -373,14 +434,20 @@ def reconcile(folder, sidecar_has=None):
         return
     with _locked(folder):
         photos = _read(folder)
+        touched = []
         for name in names:
             path = os.path.join(folder, name)
-            for op in _ops(path) or []:
+            data = _journal(path)
+            if data is None or not _stale(data):
+                continue                       # (its writer is still at work: commit or abort is coming)
+            for op in data.get("ops") or []:
                 has = sidecar_has(path, op[1])
                 if (op[0] == "set" and has) or (op[0] in ("hide", "restore") and not has) or op[0] in ("keep", "unhide"):
                     _apply(photos, name, op)
             os.remove(_pending(path))
-        _save(folder, photos)
+            touched.append(name)
+        if touched:
+            _save(folder, photos, touched)
 
 
 def hide(path, field, raw_value, sidecar_value):
@@ -406,11 +473,11 @@ def rename(old, new):
         moved = photos.pop(os.path.basename(old), None)
         if not moved:
             return
-        _save(old_folder, photos)
+        _save(old_folder, photos, [os.path.basename(old)])
     with _locked(new_folder):
         photos = _read(new_folder)
         photos.setdefault(os.path.basename(new), {}).update(moved)
-        _save(new_folder, photos)
+        _save(new_folder, photos, [os.path.basename(new)])
 
 
 # ---------------------------------------------------------------------------
@@ -428,12 +495,7 @@ def _record_value(record, field):
     return None
 
 
-def apply_markers(path, record, side=None):
-    """(record without its hidden fields, [hidden fields], [conflicts]) — marker → sidecar → the file.
-    ``side``: the sidecar's own record (to spot a value set outside PhotoShell after the field was hidden)."""
-    marks = markers(path)
-    if not marks:
-        return record, [], []
+def _resolve(record, marks, side):
     out = dict(record)
     hidden, conflicts = [], []
     for field, entry in sorted(marks.items()):
@@ -443,9 +505,43 @@ def apply_markers(path, record, side=None):
         for key in FIELDS[field]["keys"]:
             out.pop(key, None)
         now = fingerprint(_record_value(side or {}, field))
-        if now is not None and now != entry.get("sidecar"):
+        if now is not None and now != (entry or {}).get("sidecar"):
             conflicts.append(field)
     return out, hidden, conflicts
+
+
+def apply_markers(path, record, side=None):
+    """(record without its hidden fields, [hidden fields], [conflicts]) — marker → sidecar → the file.
+    ``side``: the sidecar's own record (to spot a value set outside PhotoShell after the field was hidden)."""
+    marks = markers(path)
+    if not marks:
+        return record, [], []
+    return _resolve(record, marks, side)
+
+
+def resolve_all(records, sides=None):
+    """{path: record} with the read rule's markers applied: a photo with hidden fields loses them and gets
+    ``_hidden`` (and ``_conflicts`` when a sidecar value appeared after hiding). One look per folder."""
+    sides = sides or {}
+    folders = {}
+    out = {}
+    for path, record in records.items():
+        folder = os.path.dirname(os.path.abspath(path)) if path else ""
+        if folder not in folders:
+            pending = os.path.join(folder, ".photoshell", "pending")
+            if folder and os.path.isdir(pending):
+                reconcile(folder)
+            folders[folder] = _load(folder)[0] if folder else {}
+        marks = folders[folder].get(os.path.basename(path)) if folders[folder] else None
+        if not marks:
+            out[path] = record
+            continue
+        resolved, hidden, conflicts = _resolve(record, marks, sides.get(path))
+        resolved["_hidden"] = hidden
+        if conflicts:
+            resolved["_conflicts"] = conflicts
+        out[path] = resolved
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -482,7 +578,7 @@ def main(argv):
         _say(" ".join(sorted(marks)))
         return 0 if marks else 1
     if cmd == "stage":                        # stage FILE OPS-JSON
-        stage(args[0], [tuple(op) for op in json.loads(args[1])])
+        stage(args[0], [tuple(op) for op in json.loads(args[1])], owner=os.getppid())
         return 0
     if cmd == "commit":
         commit(args[0])

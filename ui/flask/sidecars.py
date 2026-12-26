@@ -28,6 +28,7 @@ sidecar_path = _fields.sidecar_path
 sidecar_of = _fields.sidecar_of
 newest_mtime = _fields.newest_mtime
 overlay = _fields.overlay
+resolve = _fields.resolve          # (a field hidden in PhotoShell is gone: raw_protect.py's markers)
 
 
 def stat_key(path):
@@ -54,6 +55,7 @@ def read(raws):
 
 
 def with_sidecars(records):
-    """{path: record} with each RAW's sidecar values over its own."""
+    """{path: record} with each RAW's sidecar values over its own, and the fields hidden in PhotoShell gone
+    (``_hidden``/``_conflicts`` on the photos that have any)."""
     found = read([p for p in records if is_raw(p)])
-    return {p: overlay(rec, found[p]) if p in found else rec for p, rec in records.items()}
+    return resolve({p: overlay(rec, found[p]) if p in found else rec for p, rec in records.items()}, found)

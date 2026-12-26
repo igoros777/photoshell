@@ -4257,10 +4257,15 @@ def api_file_metadata():
                     out["rating"] = listing._rating(side_record["XMP-xmp:Rating"])
             return jsonify(dict(out, pick=_pick_of(filepath)))
         if group == "summary":
+            side_record = sidecars.read([filepath]).get(filepath, {}) if side else {}
             if side:
-                record = sidecars.overlay(record, sidecars.read([filepath]).get(filepath, {}))
+                record = sidecars.overlay(record, side_record)
+            # Protect RAW originals' read rule: a field hidden in PhotoShell isn't shown
+            record = sidecars.resolve({filepath: record}, {filepath: side_record})[filepath]
+            hidden, conflicts = record.pop("_hidden", []), record.pop("_conflicts", [])
             return jsonify({"group": group, "metadata": record, "pick": _pick_of(filepath),
-                            "sidecar": os.path.basename(side) if side else None})
+                            "sidecar": os.path.basename(side) if side else None,
+                            "hidden": hidden, "conflicts": conflicts})
         return jsonify({"group": group, "metadata": record})
     except ExifToolError as exc:
         if "timed out" in str(exc):

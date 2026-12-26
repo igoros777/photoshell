@@ -99,16 +99,23 @@ def test_markers_round_trip_follow_renames_and_survive_a_crash(tmp_path):
     assert rp.markers(str(raw)) == {} and "gps" in rp.markers(str(renamed))
     rp.unhide(str(renamed), "gps")
     assert rp.markers(str(renamed)) == {}
-    assert not (tmp_path / "s" / ".photoshell" / "hidden.json").exists()      # (empty: removed)
+    assert rp.marker_mtime(str(renamed)) and rp.marker_mtime(str(raw))       # (the catalog re-reads both)
     # a crash between staging and committing: the pending change is finished or dropped on the next read
-    rp.stage(str(renamed), [("hide", "caption", "Raw caption", None)])
+    gone = 2 ** 22 + 1                                           # (no such process: the writer crashed)
+    rp.stage(str(renamed), [("hide", "caption", "Raw caption", None)], owner=gone)
     assert (tmp_path / "s" / ".photoshell" / "pending" / (renamed.name + ".json")).exists()
     rp.reconcile(str(tmp_path / "s"), sidecar_has=lambda path, field: False)  # the sidecar lost it: the hide holds
     assert "caption" in rp.markers(str(renamed))
-    rp.stage(str(renamed), [("set", "caption")])
+    rp.stage(str(renamed), [("set", "caption")], owner=gone)
     rp.reconcile(str(tmp_path / "s"), sidecar_has=lambda path, field: False)  # the set never reached the sidecar
     assert "caption" in rp.markers(str(renamed))
     assert not list((tmp_path / "s" / ".photoshell" / "pending").glob("*.json"))
+    # a writer still at work: its journal waits for its own commit
+    rp.stage(str(renamed), [("hide", "headline", "H", None)])
+    rp.reconcile(str(tmp_path / "s"), sidecar_has=lambda path, field: True)
+    assert "headline" not in rp.markers(str(renamed))
+    rp.commit(str(renamed))
+    assert "headline" in rp.markers(str(renamed))
 
 
 def test_two_writers_on_one_folder_keep_both_changes(tmp_path):

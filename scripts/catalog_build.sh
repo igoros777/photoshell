@@ -381,6 +381,8 @@ for rec in data:
     fp = os.path.abspath(src)
     if fp in sides:
         rec = sidecar_fields.overlay(rec, sides[fp])
+    # a field hidden in PhotoShell (Protect RAW originals) isn't indexed
+    rec = sidecar_fields.resolve({fp: rec}, sides)[fp]
     kw = rec.get('Keywords', '')
     if isinstance(kw, list):
         kw = ', '.join(str(k) for k in kw)

@@ -4,12 +4,33 @@ Shared by catalog_build.sh (which imports it from here) and the web app
 (ui/flask/sidecars.py loads this file). A sidecar is read with READ_ARGS
 (exiftool, no group names); overlay() puts its values over the RAW's record
 (exiftool names as PhotoShell reads them: Caption-Abstract, Keywords...). A
-field the sidecar doesn't have keeps the RAW's value.
+field the sidecar doesn't have keeps the RAW's value. A field hidden in
+PhotoShell (raw_protect.py's markers) is gone from the result: resolve().
 """
 
+import importlib.util
 import json
 import os
 import subprocess
+
+_raw_protect = None
+
+
+def raw_protect():
+    """scripts/lib/raw_protect.py (the markers), loaded once."""
+    global _raw_protect
+    if _raw_protect is None:
+        spec = importlib.util.spec_from_file_location(
+            "photoshell_raw_protect", os.path.join(os.path.dirname(os.path.abspath(__file__)), "raw_protect.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _raw_protect = mod
+    return _raw_protect
+
+
+def resolve(records, sides=None):
+    """{path: record} with the photos' hidden fields gone (the read rule: marker → sidecar → the file)."""
+    return raw_protect().resolve_all(records, sides)
 
 RAW_EXTENSIONS = frozenset([".nef", ".nrw", ".cr2", ".cr3", ".arw", ".orf", ".raf", ".rw2", ".pef", ".srw", ".x3f"])
 
@@ -41,7 +62,8 @@ def sidecar_of(path):
 
 
 def newest_mtime(path):
-    """The RAW's modification time, or its sidecar's when that's newer (an edit there changes the RAW's fields)."""
+    """The photo's modification time, or its sidecar's or its markers' when newer (a change there changes
+    the fields PhotoShell shows)."""
     mtime = os.path.getmtime(path)
     side = sidecar_of(path)
     if side:
@@ -49,7 +71,8 @@ def newest_mtime(path):
             mtime = max(mtime, os.path.getmtime(side))
         except OSError:
             pass
-    return mtime
+    marked = raw_protect().marker_mtime(path)
+    return max(mtime, marked) if marked else mtime
 
 
 def overlay(record, side):
