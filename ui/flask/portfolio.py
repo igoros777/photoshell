@@ -172,3 +172,80 @@ def validate_seen(obj):
             raise critics.InvalidAnswer("%s: %s isn't one of its values" % (trait, str(value)[:40]))
         out[trait] = value
     return out
+
+
+# ---------------------------------------------------------------------------
+# The pattern: what's kept against what's shot, within shoots
+# ---------------------------------------------------------------------------
+
+LOCAL_VALUES = {"saturation": ["low", "medium", "high"], "tonal_range": ["narrow", "wide"],
+                "shadows": ["crushed", "open"], "sharpness_where": ["center", "edge", "even"]}
+KEPT_RATIO = 1.5
+KEPT_MIN = 10
+FREQUENT_SHARE = 0.25
+FREQUENT_RATIO = 1.1
+PAIRS = 3
+
+
+def _value(traits, rep, trait):
+    t = traits.get(rep) or {}
+    source = t.get("local") if trait in LOCAL_VALUES else t.get("seen")
+    return None if source is None else source.get(trait)
+
+
+def pattern(bursts, traits, portfolio=None):
+    """Per trait value: its share among the bursts shot and among the kept ones (each with its count and
+    denominator: the bursts measured for that trait), compared within shoots — the kept count expected if keeping
+    ignored the value (Σ over shoots of the shoot's kept bursts × its shot share) and the ratio of the real one to
+    it; flagged "kept" (ratio ≥ 1.5 with ≥ 10 kept) or "frequent" (shot share ≥ 25%, ratio ≤ 1.1); up to three
+    pairs (a kept burst with the value, the nearest not-exported one of its shoot without it). Shoots with nothing
+    kept are listed as not compared and counted in no column. ``portfolio``: [{"seen"}] for a reference column."""
+    shoots = []
+    for b in bursts:
+        if b["shoot"] not in shoots:
+            shoots.append(b["shoot"])
+    compared = [s for s in shoots if any(b["kept"] for b in bursts if b["shoot"] == s)]
+    pool = [b for b in bursts if b["shoot"] in compared]
+    rows = []
+    values = dict(LOCAL_VALUES, **SEEN)
+    for trait, choices in values.items():
+        measured = [b for b in pool if _value(traits, b["rep"], trait) is not None]
+        for value in choices:
+            with_value = [b for b in measured if _value(traits, b["rep"], trait) == value]
+            kept_measured = [b for b in measured if b["kept"]]
+            kept_with = [b for b in with_value if b["kept"]]
+            expected = 0.0
+            for s in compared:
+                in_shoot = [b for b in measured if b["shoot"] == s]
+                if in_shoot:
+                    share = sum(1 for b in in_shoot if _value(traits, b["rep"], trait) == value) / len(in_shoot)
+                    expected += sum(1 for b in in_shoot if b["kept"]) * share
+            ratio = round(len(kept_with) / expected, 4) if expected > 0 else None
+            share = len(with_value) / len(measured) if measured else 0.0
+            flag = None
+            if ratio is not None and ratio >= KEPT_RATIO and len(kept_with) >= KEPT_MIN:
+                flag = "kept"
+            elif ratio is not None and share >= FREQUENT_SHARE and ratio <= FREQUENT_RATIO:
+                flag = "frequent"
+            column = None
+            if portfolio is not None and trait in SEEN:
+                rated = [p for p in portfolio if p.get("seen")]
+                column = [sum(1 for p in rated if p["seen"].get(trait) == value), len(rated)]
+            if not with_value and not (column and column[0]):
+                continue
+            pairs = []
+            if flag == "kept":
+                for k in kept_with:
+                    others = [b for b in measured if b["shoot"] == k["shoot"] and not b["kept"]
+                              and _value(traits, b["rep"], trait) != value and b.get("time") is not None]
+                    if others and k.get("time") is not None:
+                        near = min(others, key=lambda b: abs(b["time"] - k["time"]))
+                        pairs.append({"kept": k["rep"], "other": near["rep"]})
+                    if len(pairs) == PAIRS:
+                        break
+            rows.append({"trait": trait, "value": value, "shot": [len(with_value), len(measured)],
+                         "kept": [len(kept_with), len(kept_measured)], "expected": round(expected, 4),
+                         "ratio": ratio, "flag": flag, "portfolio": column, "pairs": pairs})
+    measured_any = [b for b in pool if (traits.get(b["rep"]) or {}).get("local") or (traits.get(b["rep"]) or {}).get("seen")]
+    return {"rows": rows, "compared": compared, "not_compared": [s for s in shoots if s not in compared],
+            "bursts": {"shot": len(pool), "kept": sum(1 for b in pool if b["kept"]), "measured": len(measured_any)}}
