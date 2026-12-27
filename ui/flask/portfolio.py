@@ -249,3 +249,137 @@ def pattern(bursts, traits, portfolio=None):
     measured_any = [b for b in pool if (traits.get(b["rep"]) or {}).get("local") or (traits.get(b["rep"]) or {}).get("seen")]
     return {"rows": rows, "compared": compared, "not_compared": [s for s in shoots if s not in compared],
             "bursts": {"shot": len(pool), "kept": sum(1 for b in pool if b["kept"]), "measured": len(measured_any)}}
+
+
+# ---------------------------------------------------------------------------
+# The exceptions: frames worth another look
+# ---------------------------------------------------------------------------
+
+SHORTLIST_MOST = 40
+SHORTLIST_PER_SHOOT = 3
+EXCEPTIONS_MOST = 20
+# Seen traits that suit a use (other than the usual one, they hint at another use).
+USE_HINTS = {("negative_space", "much"): ("stock", "advertising", "wallpaper"),
+             ("people", "prominent"): ("editorial", "travel"),
+             ("subject_scale", "fills_frame"): ("social", "wildlife"),
+             ("weather", "fog_mist"): ("fine_art", "large_print"),
+             ("symmetry", "symmetric"): ("advertising", "wallpaper")}
+
+
+def _lacks(traits, rep, flagged):
+    """How many of the flagged kept values the frame is known not to have."""
+    n = 0
+    for trait, value in flagged:
+        have = _value(traits, rep, trait)
+        if have is not None and have != value:
+            n += 1
+    return n
+
+
+def _hinted(traits, rep, usual_use):
+    for (trait, value), uses in USE_HINTS.items():
+        if _value(traits, rep, trait) == value and any(u != usual_use for u in uses):
+            return True
+    return False
+
+
+def _p25(values):
+    values = sorted(values)
+    return values[int(0.25 * (len(values) - 1))] if values else None
+
+
+def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST_MOST, per_shoot=SHORTLIST_PER_SHOOT):
+    """Up to ``most`` not-exported bursts worth the critics' time: sharp enough (at least their shoot's 25th
+    percentile), not a near-duplicate of a kept frame; in three thirds — stylistic departures (the most flagged kept
+    values lacking), other-use hints, then the sharpest — at most ``per_shoot`` per shoot and no two within ``bits``.
+    Each a copy of its burst with "why" ("departure", "other_use", "sharp") and "lacks"."""
+    import cull
+    kept_hashes = [b["hash"] for b in bursts if b["kept"] and b.get("hash")]
+    floors = {}
+    for b in bursts:
+        if b.get("sharpness") is not None:
+            floors.setdefault(b["shoot"], []).append(b["sharpness"])
+    floors = {s: _p25(v) for s, v in floors.items()}
+    candidates = []
+    for b in bursts:
+        if b["kept"] or b.get("sharpness") is None or b["sharpness"] < floors[b["shoot"]]:
+            continue
+        if b.get("hash") and any(cull.hamming(b["hash"], k) <= bits for k in kept_hashes):
+            continue
+        candidates.append(dict(b, lacks=_lacks(traits, b["rep"], flagged_values)))
+    third = -(-most // 3)
+    groups = [("departure", sorted((c for c in candidates if c["lacks"] > 0),
+                                   key=lambda c: (-c["lacks"], -c["sharpness"])), third),
+              ("other_use", sorted((c for c in candidates if _hinted(traits, c["rep"], usual_use)),
+                                   key=lambda c: -c["sharpness"]), third),
+              ("sharp", sorted(candidates, key=lambda c: -c["sharpness"]), most)]
+    out, per = [], {}
+    for why, group, room in groups:
+        taken = 0
+        for c in group:
+            if len(out) == most or taken == room:
+                break
+            if any(o["rep"] == c["rep"] for o in out) or per.get(c["shoot"], 0) >= per_shoot:
+                continue
+            if c.get("hash") and any(o.get("hash") and cull.hamming(o["hash"], c["hash"]) <= bits for o in out):
+                continue
+            out.append(dict(c, why=why))
+            per[c["shoot"]] = per.get(c["shoot"], 0) + 1
+            taken += 1
+    return out
+
+
+def classify(comparison, usual_use, lacks):
+    """The kind of exception the critics' comparison makes a frame, or None: a strong fit for another use (a use other
+    than the usual one with a median ≥ 7), a credible minority favourite (one critic ≥ 8 while the median ≤ 6), a
+    stylistic departure (lacks ≥ 2 flagged kept values, median ≥ 5). {"class", "use", "median"}."""
+    uses = [u for u in (comparison or {}).get("uses") or [] if u.get("median") is not None]
+    other = [u for u in uses if u["purpose"] != usual_use and u["median"] >= 7]
+    if other:
+        best = max(other, key=lambda u: u["median"])
+        return {"class": "other_use", "use": best["purpose"], "median": best["median"]}
+    for u in sorted(uses, key=lambda u: -max((s["score"] or 0) for s in u["scores"])):
+        if u["median"] <= 6 and any((s["score"] or 0) >= 8 for s in u["scores"]):
+            return {"class": "minority", "use": u["purpose"], "median": u["median"]}
+    if uses and lacks >= 2:
+        best = max(uses, key=lambda u: u["median"])
+        if best["median"] >= 5:
+            return {"class": "departure", "use": best["purpose"], "median": best["median"]}
+    return None
+
+
+def pick_exceptions(items, most=EXCEPTIONS_MOST):
+    """The exceptions shown: classified items, best first (median, then how far they depart), one per burst."""
+    ranked = sorted((i for i in items if i.get("class")), key=lambda i: (-(i.get("median") or 0), -(i.get("lacks") or 0)))
+    out, seen = [], set()
+    for item in ranked:
+        if item["rep"] in seen:
+            continue
+        seen.add(item["rep"])
+        out.append(item)
+        if len(out) == most:
+            break
+    return out
+
+
+CONTRAST_PROMPT = ("Two photographs from one shoot. In one or two sentences each: what does Picture A do better than "
+                   "Picture B, and what does Picture B offer that Picture A doesn't? Judge only what's visible.")
+CONTRAST_CAP = 400
+
+
+def contrast_prompt(texts):
+    import critics
+    return "\n".join(["The use:"] + [critics._use_line(t) for t in texts[:1]] + ["", CONTRAST_PROMPT])
+
+
+def contrast_schema():
+    return {"type": "object", "properties": {"a_does_better": {"type": "string"}, "b_offers": {"type": "string"}},
+            "required": ["a_does_better", "b_offers"], "additionalProperties": False}
+
+
+def validate_contrast(obj):
+    import critics
+    if not isinstance(obj, dict) or not all(isinstance(obj.get(k), str) and obj[k].strip()
+                                            for k in ("a_does_better", "b_offers")):
+        raise critics.InvalidAnswer("both lines are needed")
+    return obj["a_does_better"].strip()[:CONTRAST_CAP], obj["b_offers"].strip()[:CONTRAST_CAP]

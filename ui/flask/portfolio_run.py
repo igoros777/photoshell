@@ -72,3 +72,48 @@ def measure(path, folder, settings, budget, local=True, cache=None, keep=True):
     if cache is not None:
         cache[h] = dict(record, hash=h)
     return dict(record, hash=h, cost=cost, cached=False)
+
+
+def _contrast_estimate(model):
+    lib = ai_keys.cloud_lib()
+    image = (lib.MODELS.get(model) or {}).get("image_tokens", 1600)
+    price_in, price_out = lib.price_on(model)
+    return ((2 * image + 600) * price_in + 600 * price_out) / 1e6
+
+
+def contrast(kept_path, other_path, use_texts, settings, budget, rng=None):
+    """What the usual pick does better and what the exception offers instead: one request to the first critic with a
+    key, both camera previews blind (labelled Picture A and B at random, no names), the answer mapped back.
+    {"better", "offers", "model", "cost"}, or {"fallback": why}."""
+    import random
+    lib = ai_keys.cloud_lib()
+    critic = next((c for c in critics_run.critics_for(settings) if c["key"]), None)
+    if critic is None:
+        return {"fallback": "no key for a critic"}
+    try:
+        pictures = [critics_shots.rendition(s, "camera_preview", False)["jpeg"]
+                    for s in critics_shots.shots_for([kept_path, other_path])]
+    except (critics_shots.NoRendition, ValueError) as exc:
+        return {"fallback": str(exc)}
+    if len(pictures) != 2:
+        return {"fallback": "the two frames are one shot"}
+    kept_first = (rng or random.SystemRandom()).random() < 0.5
+    a, b = (pictures[0], pictures[1]) if kept_first else (pictures[1], pictures[0])
+    model, each, cost = critic["model"], _contrast_estimate(critic["model"]), 0.0
+    refused = budget.start(each)
+    if refused:
+        return {"fallback": refused}
+    key = ai_keys.get(critic["provider"])
+    try:
+        out = lib.ask(model, key, [("Picture A:", a), ("Picture B:", b)], portfolio.contrast_prompt(use_texts),
+                      schema=portfolio.contrast_schema(), max_tokens=1024, purpose="annotate")
+        cost = critics_run.actual_cost(model, out["usage"])
+        a_better, b_offers = portfolio.validate_contrast(out["json"])
+    except lib.CloudError as exc:
+        return {"fallback": lib.scrub(str(exc), key), "model": model}
+    except critics.InvalidAnswer as exc:
+        return {"fallback": "invalid answer: %s" % exc, "model": model, "cost": cost}
+    finally:
+        budget.end(each, cost)
+    better, offers = (a_better, b_offers) if kept_first else (b_offers, a_better)
+    return {"better": better, "offers": offers, "model": model, "cost": cost}
