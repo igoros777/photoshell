@@ -134,4 +134,6 @@ test("a round: blind pictures, a key votes, the reveal, next, stop and the tally
   await settle(10);
   assert.match(els["ps-nearly-tally"].textContent, /You kept your pick 1 of 1/);
   assert.match(els["ps-nearly-tally"].textContent, /In this shoot: 4 rounds/);
+  assert.equal(els["ps-nearly-pair"].hidden, true);                     // (the tally replaces the last round)
+  assert.equal(els["ps-nearly-ask"].hidden, true);
 });

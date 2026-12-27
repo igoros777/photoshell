@@ -252,6 +252,8 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
       await showRound(n + 1);
       return;
     }
+    $("ps-nearly-pair").hidden = false;
+    $("ps-nearly-ask").hidden = false;
     $("ps-nearly-head").textContent = `Round ${n} of ${got.total} \u00b7 ${got.use}`;
     $("ps-nearly-question").textContent = questionText(got.use);
     imgA.src = picture("a");
@@ -306,6 +308,9 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
     } catch (err) {
       view = null;
     }
+    $("ps-nearly-pair").hidden = true;
+    $("ps-nearly-ask").hidden = true;
+    $("ps-nearly-head").textContent = `The tally \u00b7 ${play.use || ""}`;
     tallyBox.hidden = false;
     tallyBox.textContent = view && view.tally
       ? `${tallyLine(view.tally)}\n${shootTallyLine(view.shoot_tally)}` : "Couldn't read the tally";

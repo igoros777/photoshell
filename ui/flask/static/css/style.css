@@ -3846,3 +3846,5 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-nearly-scores th, .ps-nearly-scores td { padding: 2px 12px; border-bottom: 1px solid var(--ps-border); text-align: left; }
 .ps-nearly-wait { color: var(--ps-text-muted); }
 .ps-nearly-foot { display: flex; justify-content: center; }
+.ps-nearly-foot .btn { width: auto; padding: 6px 28px; }
+.ps-nearly-pair[hidden], .ps-nearly-ask[hidden] { display: none; }

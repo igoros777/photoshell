@@ -126,6 +126,19 @@ A second opinion on a frame you keep: Claude, GPT and Gemini, as peers, each jud
 - **Settings › AI › Critics:** the model for each critic (default: Claude Opus 5.6, GPT-5.5, Gemini 3.1 Pro; a provider without a key is left out), the split threshold, the cap, consent, your briefs, and per use **what the critics look for**: your own texts in place of the brief's (empty: the brief's; **Reset to the default**). A changed text is a new question: the critics answer afresh.
 - Reviews are kept in the shoot's `.photoshell/critics.json` (the folder holding `originals/` and `processed/`, else the photo's folder), one history per shot whether you open the original or its export.
 
+## One frame I nearly missed (Nearly missed…)
+
+An exercise against your own habits: each of your picks beside a frame from the same moment (or nearby) that you didn't keep, **blind** — the same size, sides at random, nothing saying which is yours. You choose which works better for a use, and why; then it's revealed, with the three critics' reviews of both.
+
+- **Where:** the Cull's toolbar (**Nearly missed…**: the open folder's shoot) and the grid's selection bar (the selected picks only).
+- **Your picks:** the frames with a finished edit (a full export under the shoot's `processed/`, found by capture time or by name), plus any with five stars or the P flag. A pick exported as a panorama or HDR merge (pano, hdr in its name) is left out: its other frames aren't alternatives.
+- **The challenger:** from the pick's own camera, another take of the same moment first (frames seconds apart), else a frame within ten minutes; never a near-duplicate of the pick (by the Cull's look comparison and its similarity setting), never a clearly soft frame, a reject, or anything in `_rejects/` or `panoramas/`. Up to six such frames are shortlisted, and one inexpensive critic (Settings › AI › Critics › **Challenger chooser**; by default Claude Haiku, GPT mini or Gemini Flash, whichever has a key) picks the strongest for the use — it sees only the alternatives, never your pick. The Cull scores the shoot's frames it hasn't scored yet when the session starts (a minute or so for a few hundred).
+- **A round:** both pictures as the camera shows them (the original's JPG — your finished edit is never shown, so it can't give the pick away), no names, no stars. Vote **A**, **About the same** or **B** (keys ← = →), with a one-line why if you like. The vote is final for the round.
+- **The reveal:** which side was your pick, the other frame's name ("not exported", and how far apart they were taken), the chooser's reason, your vote, and the three critics' scores for both frames for the use, with their reasons; then **What came of it** (Changed my pick, New edit, Another use, I disagree…). The critics' reviews are kept as usual, so the viewer's Critics panel shows them too.
+- **Rounds:** up to 10 at a time in random order (or every pick); picks you haven't played come first, and a pick played before gets a different challenger. **Stop** shows the tally: "You kept your pick 7 of 10 · chose the other frame 2 · about the same 1", and for the shoot overall.
+- **Cost:** shown before you start (the chooser, about a cent a round; the critics for both frames, less when your pick was reviewed before); the critics' cap applies to the whole session, and nothing is spent on rounds you never reach.
+- Nothing is written to your photos, stars or picks. Sessions are kept in the shoot's `.photoshell/nearly_missed.json`.
+
 ## AI inbox
 
 The **Inbox** tab in the bottom panel collects the suggestions for the photos the grid covers (the open folder and below, or the library in Library scope), with a count on the tab.
