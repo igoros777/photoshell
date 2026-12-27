@@ -49,17 +49,47 @@ def capture_key(record):
                          str(record.get("Model") or "").strip())
 
 
+BATCH = 200                 # files per exiftool call: a big shoot never hits its timeout
+_RECORDS = {}               # path -> ((mtime, ctime, size), record): read again once the file changes (the
+                            # ctime too: a tool that keeps the file's time, exiftool -P, still changes it)
+_RECORDS_MAX = 50000
+_records_lock = threading.Lock()
+
+
 def _records(paths):
-    """{path: {DateTimeOriginal, SubSecTimeOriginal, Model, ImageSize}} in one exiftool read."""
+    """{path: {DateTimeOriginal, SubSecTimeOriginal, Model, ImageSize}}: exiftool reads them in batches,
+    and a file already read is read again only once it changes (a shoot's originals on a Windows drive
+    take 30 s to read)."""
     from exiftool_service import ExifToolError, get_service
-    paths = list(dict.fromkeys(paths))
-    if not paths:
-        return {}
-    try:
-        rows = get_service().json(paths, ["-n"] + CAPTURE_TAGS, timeout=120, exact=True)
-    except (ExifToolError, OSError):
-        return {}
-    return {os.path.normpath(str(r.get("SourceFile"))): r for r in rows if r.get("SourceFile")}
+    out, todo = {}, []
+    for path in dict.fromkeys(os.path.normpath(p) for p in paths):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+        with _records_lock:
+            hit = _RECORDS.get(path)
+        if hit and hit[0] == stamp:
+            if hit[1] is not None:
+                out[path] = hit[1]
+        else:
+            todo.append((path, stamp))
+    for start in range(0, len(todo), BATCH):
+        part = todo[start:start + BATCH]
+        try:
+            rows = get_service().json([p for p, _ in part], ["-n"] + CAPTURE_TAGS, timeout=120, exact=True)
+        except (ExifToolError, OSError):
+            continue                        # (not remembered: read again next time)
+        got = {os.path.normpath(str(r.get("SourceFile"))): r for r in rows if r.get("SourceFile")}
+        out.update(got)
+        with _records_lock:
+            for path, stamp in part:
+                _RECORDS.pop(path, None)
+                _RECORDS[path] = (stamp, got.get(path))
+            while len(_RECORDS) > _RECORDS_MAX:
+                _RECORDS.pop(next(iter(_RECORDS)))
+    return out
 
 
 def _size(record):
@@ -269,14 +299,22 @@ def camera_preview_of(export_path, cache=None):
     """The original an export was made from (its shown file: the JPG, else the RAW), in its shoot's
     originals/: by capture identity, else by Sync's name rule; None if not found."""
     shoot = _shoot(export_path)
-    index = _index(cache, os.path.join(shoot, "originals"))
+    originals = os.path.join(shoot, "originals")
     key = capture_key(_records([export_path]).get(os.path.normpath(export_path)))
+    stems = set(sync_stems(export_path))
+    # by its name first, confirmed by capture identity: only those originals are read (Sync names an
+    # export after its original); the whole shoot is read only for a renamed export
+    named = [f for f in _tree(originals) if _stem(f) in stems] if os.path.isdir(originals) else []
+    if named:
+        records = _records(named)
+        agree = [f for f in named if not key or capture_key(records.get(f)) == key]
+        if agree:
+            return min(agree, key=lambda f: (cull._rank(f), f))
+    index = _index(cache, originals)
     found = [f for f in index.files if key and index.key.get(f) == key]
     if len({_stem(f) for f in found}) > 1:      # (several originals share it: the name decides)
-        stems = set(sync_stems(export_path))
         found = [f for f in found if _stem(f) in stems]
     if not found:
-        stems = set(sync_stems(export_path))
         found = [f for f in index.files if _stem(f) in stems]
     if not found:
         return None
