@@ -79,3 +79,49 @@ def bursts_of(shoot, gap=5, bits=10, include_rejects=False, library=None):
                             "rep": rep["show"], "kept": bool(kept), "rejects": rejects,
                             "sharpness": rep.get("sharpness"), "time": rep.get("time"), "hash": rep.get("hash")})
     return out
+
+
+# ---------------------------------------------------------------------------
+# What a pixel can show (measured locally, free)
+# ---------------------------------------------------------------------------
+
+LOCAL_TRAITS = ("saturation", "tonal_range", "shadows", "sharpness_where")
+_LAPLACIAN = (0, 1, 0, 1, -4, 1, 0, 1, 0)
+
+
+def _percentile(hist, total, share):
+    seen = 0
+    for value, count in enumerate(hist):
+        seen += count
+        if seen >= share * total:
+            return value
+    return len(hist) - 1
+
+
+def local_traits(jpeg):
+    """The traits a pixel can show, from a camera preview's JPEG bytes: saturation (mean HSV S: low < 0.25 ≤ medium
+    < 0.45 ≤ high), tonal range (luminance 98th − 2nd percentile: narrow < 120 ≤ wide), shadows (share of pixels
+    darker than 16: crushed ≥ 5%, else open) and where the sharpness is (the Laplacian's variance in a 3×3 grid:
+    even when the sharpest cell is under twice the softest, else center or edge)."""
+    import io
+    from PIL import Image, ImageFilter, ImageStat
+    img = Image.open(io.BytesIO(jpeg)).convert("RGB")
+    sat = ImageStat.Stat(img.convert("HSV").getchannel("S")).mean[0] / 255.0
+    gray = img.convert("L")
+    hist = gray.histogram()
+    total = gray.width * gray.height
+    spread = _percentile(hist, total, 0.98) - _percentile(hist, total, 0.02)
+    dark = sum(hist[:16]) / total
+    edges = gray.filter(ImageFilter.Kernel((3, 3), _LAPLACIAN, scale=1, offset=128))
+    w, h = edges.size
+    cells = []
+    for row in range(3):
+        for col in range(3):
+            box = (col * w // 3, row * h // 3, (col + 1) * w // 3, (row + 1) * h // 3)
+            cells.append(ImageStat.Stat(edges.crop(box)).var[0])
+    sharpest = max(range(9), key=lambda i: cells[i])
+    even = cells[sharpest] < 2 * (min(cells) + 1e-6)
+    return {"saturation": "low" if sat < 0.25 else ("medium" if sat < 0.45 else "high"),
+            "tonal_range": "narrow" if spread < 120 else "wide",
+            "shadows": "crushed" if dark >= 0.05 else "open",
+            "sharpness_where": "even" if even else ("center" if sharpest == 4 else "edge")}
