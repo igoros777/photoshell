@@ -92,3 +92,16 @@ def test_a_bad_outcome_is_refused(client, tmp_path, body, status):
     r = _post(client, "/api/ai/critics/outcome", dict({"review_id": review["id"], "file": str(tmp_path / "a.jpg")},
                                                       **body))
     assert r.status_code == status
+
+
+def test_the_uses_and_models_for_the_settings_page(client):
+    got = client.get("/api/ai/critics/uses").get_json()
+    ids = [u["id"] for u in got["uses"]]
+    assert ids[:2] == ["fine_art", "stock"] and ids[-1] == "portfolio" and len(ids) == 10
+    stock = got["uses"][1]
+    assert stock["examine"].startswith("Immediately readable concept") and stock["enabled"] is True
+    assert got["aspects"][0] == "free" and "4:5" in got["aspects"]
+    assert got["defaults"]["anthropic"] == {"id": "cloud:anthropic/claude-opus-5-6", "label": "Claude Opus 5.6"}
+    providers = {m["provider"] for m in got["models"]}
+    assert providers == {"anthropic", "openai", "google"}                       # (with or without a key)
+    assert {"id", "label", "provider", "tier"} <= set(got["models"][0])

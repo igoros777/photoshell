@@ -9,7 +9,7 @@ import { initInspector } from "./modules/inspector.js";
 import { initPipeline } from "./modules/pipeline.js";
 import { initGrid } from "./modules/grid.js";
 import { initFilterbar } from "./modules/filterbar.js";
-import { initSettings } from "./modules/settings.js";
+import { initSettings, openBriefForm } from "./modules/settings.js";
 import { initViewer } from "./modules/viewer.js";
 import { initBuilder, insertCanonical, restoreOrder } from "./modules/builder.js";
 import { initMap } from "./modules/map.js";
@@ -152,7 +152,7 @@ legacy().then((bridge) => {
     gpsnote: initGpsNote({ store, legacy: bridge, grid, showWithout: filterbar.showWithout }),
     cloudModels: initCloudModels({ store, grid }),
     ranking: initRanking({ store, legacy: bridge, edits, viewer, settings }),
-    critics: initCritics({ store, legacy: bridge, viewer, settings }),
+    critics: initCritics({ store, legacy: bridge, viewer, settings, briefForm: openBriefForm }),
     rawNotice: initRawNotice({ legacy: bridge }),
     rawRefusal: initRawRefusal({ legacy: bridge }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),

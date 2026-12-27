@@ -4,7 +4,7 @@
 // Bootstrap modal, so this dialog is shown non-modally over a backdrop of
 // its own (a top-layer modal dialog would cover the folder browser).
 
-import { formatCount } from "./util.js";
+import { escapeHtml, formatCount } from "./util.js";
 
 // The offline places' state in a sentence
 export function placesStatusText(info) {
@@ -277,6 +277,201 @@ function initAi({ doc, legacy }) {
   return { refresh };
 }
 
+
+// ---- Settings › AI › Critics (critics.js asks them; critics_run.py on the server) ----
+
+const CRITIC_PROVIDERS = [["anthropic", "Claude"], ["openai", "GPT"], ["google", "Gemini"]];
+const BRIEF_FIELDS = ["name", "audience", "placement", "aspect", "must"];
+
+async function postSettings(patch) {
+  const res = await fetch("/api/user_settings", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                  body: JSON.stringify(patch) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Couldn't save the setting");
+  return data;
+}
+
+// The brief form (Settings, and the critics' dialog's "New brief…"): resolves to the brief saved, or null
+let briefPending = null;          // {brief, resolve}: the form open now
+
+function closeBriefForm(doc, value) {
+  const dialog = doc.getElementById("ps-critics-brief-dialog");
+  if (dialog.close) dialog.close();
+  else dialog.open = false;
+  const pending = briefPending;
+  briefPending = null;
+  if (pending) pending.resolve(value);
+}
+
+async function saveBriefForm(doc) {
+  const $ = (id) => doc.getElementById(id);
+  if (!briefPending) return;
+  const { brief } = briefPending;
+  const made = Object.fromEntries(BRIEF_FIELDS.map((f) => [f, String($("ps-critics-brief-" + f).value || "").trim()]));
+  if (!made.aspect) made.aspect = "free";
+  if (!made.name) {
+    $("ps-critics-brief-error").textContent = "Give the brief a name";
+    return;
+  }
+  try {
+    const current = await (await fetch("/api/user_settings")).json();
+    const before = current.critics_briefs || [];
+    const at = brief ? before.findIndex((b) => b.name === brief.name) : -1;
+    const list = before.filter((_, i) => i !== at);
+    list.splice(at >= 0 ? at : list.length, 0, made);
+    await postSettings({ critics_briefs: list });
+  } catch (err) {
+    $("ps-critics-brief-error").textContent = err.message;
+    return;
+  }
+  doc.dispatchEvent(new CustomEvent("ps:critics-settings"));
+  closeBriefForm(doc, made);
+}
+
+export function openBriefForm(doc = document, brief = null) {
+  const $ = (id) => doc.getElementById(id);
+  const dialog = $("ps-critics-brief-dialog");
+  if (!dialog.dataset.wired) {
+    dialog.dataset.wired = "1";
+    $("ps-critics-brief-save").addEventListener("click", () => saveBriefForm(doc));
+    $("ps-critics-brief-cancel").addEventListener("click", () => closeBriefForm(doc, null));
+  }
+  if (briefPending) closeBriefForm(doc, null);
+  BRIEF_FIELDS.forEach((f) => { $("ps-critics-brief-" + f).value = (brief && brief[f]) || (f === "aspect" ? "free" : ""); });
+  $("ps-critics-brief-error").textContent = "";
+  if (dialog.showModal) dialog.showModal();
+  else dialog.open = true;
+  return new Promise((resolve) => { briefPending = { brief, resolve }; });
+}
+
+export function initCriticsSettings({ doc, legacy }) {
+  const $ = (id) => doc.getElementById(id);
+  const threshold = $("ps-critics-threshold");
+  const cap = $("ps-critics-cap");
+  const consent = $("ps-critics-consent-setting");
+  const briefsEl = $("ps-critics-briefs");
+  const rubricEl = $("ps-critics-rubric");
+  let settings = {};
+  let setup = { uses: [], defaults: {}, models: [] };
+
+  async function save(patch) {
+    try {
+      settings = await postSettings(patch);
+      doc.dispatchEvent(new CustomEvent("ps:critics-settings"));
+    } catch (err) {
+      legacy.showToast(err.message, "danger");
+    }
+  }
+
+  function fillModels() {
+    for (const [provider, name] of CRITIC_PROVIDERS) {
+      const select = $("ps-critics-model-" + provider);
+      select.textContent = "";
+      const first = doc.createElement("option");
+      first.value = "";
+      first.textContent = `Default (${(setup.defaults[provider] || {}).label || name})`;
+      select.appendChild(first);
+      for (const m of setup.models.filter((x) => x.provider === provider)) {
+        const option = doc.createElement("option");
+        option.value = m.id;
+        option.textContent = `${m.label} (${m.tier})`;
+        select.appendChild(option);
+      }
+      select.value = (settings.critics_models || {})[provider] || "";
+    }
+  }
+
+  function renderBriefs() {
+    const briefs = settings.critics_briefs || [];
+    briefsEl.innerHTML = briefs.length ? briefs.map((b, i) => `<li><span>${escapeHtml(b.name)}${
+      b.aspect && b.aspect !== "free" ? ` \u00b7 ${escapeHtml(b.aspect)}` : ""}</span>
+      <button type="button" class="ps-link-button" data-brief-edit="${i}">Edit</button>
+      <button type="button" class="ps-link-button" data-brief-delete="${i}">Delete</button></li>`).join("")
+      : '<li class="ps-muted">No briefs yet</li>';
+  }
+
+  function renderRubric() {
+    const own = settings.critics_rubric || {};
+    rubricEl.innerHTML = setup.uses.filter((u) => u.enabled).map((u) => {
+      const mine = own[u.id] || {};
+      return `<details class="ps-critics-rubric-use"${mine.examine || mine.decision ? " open" : ""}>
+        <summary>${escapeHtml(u.name)}${mine.examine || mine.decision ? " (your own text)" : ""}</summary>
+        <label class="form-label" for="ps-critics-rubric-${u.id}-examine">What the critics should examine</label>
+        <textarea class="form-control form-control-sm" rows="2" id="ps-critics-rubric-${u.id}-examine" data-rubric-use="${u.id}"
+          placeholder="${escapeHtml(u.examine)}">${escapeHtml(mine.examine || "")}</textarea>
+        <label class="form-label" for="ps-critics-rubric-${u.id}-decision">Decision to return</label>
+        <textarea class="form-control form-control-sm" rows="2" id="ps-critics-rubric-${u.id}-decision" data-rubric-use="${u.id}"
+          placeholder="${escapeHtml(u.decision)}">${escapeHtml(mine.decision || "")}</textarea>
+        <button type="button" class="ps-link-button" data-rubric-reset="${u.id}">Reset to the default</button>
+      </details>`;
+    }).join("");
+  }
+
+  async function refresh() {
+    try {
+      [settings, setup] = await Promise.all(["/api/user_settings", "/api/ai/critics/uses"]
+        .map(async (url) => (await fetch(url)).json()));
+    } catch (e) {
+      return;
+    }
+    fillModels();
+    threshold.value = String(settings.critics_threshold ?? 3);
+    cap.value = Number(settings.critics_cap ?? 5).toFixed(2);
+    consent.checked = !!settings.critics_consent;
+    renderBriefs();
+    renderRubric();
+  }
+
+  for (const [provider] of CRITIC_PROVIDERS) {
+    const select = $("ps-critics-model-" + provider);
+    select.addEventListener("change", () => save({ critics_models: { ...(settings.critics_models || {}),
+                                                                      [provider]: select.value } }));
+  }
+  threshold.addEventListener("change", () => save({ critics_threshold: Math.round(Number(threshold.value)) }));
+  cap.addEventListener("change", () => save({ critics_cap: Number(cap.value) }));
+  consent.addEventListener("change", () => save({ critics_consent: consent.checked }));
+  $("ps-critics-brief-add").addEventListener("click", async () => {
+    if (await openBriefForm(doc)) refresh();
+  });
+  briefsEl.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const briefs = settings.critics_briefs || [];
+    const edit = t.closest("[data-brief-edit]");
+    if (edit) {
+      if (await openBriefForm(doc, briefs[Number(edit.dataset.briefEdit)])) refresh();
+      return;
+    }
+    const del = t.closest("[data-brief-delete]");
+    if (del) {
+      const i = Number(del.dataset.briefDelete);
+      await save({ critics_briefs: briefs.filter((_, j) => j !== i) });
+      renderBriefs();
+    }
+  });
+  rubricEl.addEventListener("click", async (e) => {
+    const reset = e.target && e.target.closest ? e.target.closest("[data-rubric-reset]") : null;
+    if (!reset) return;
+    const own = { ...(settings.critics_rubric || {}) };
+    delete own[reset.dataset.rubricReset];
+    await save({ critics_rubric: own });
+    renderRubric();
+  });
+  rubricEl.addEventListener("change", async (e) => {
+    const area = e.target;
+    const use = area && area.dataset ? area.dataset.rubricUse : null;
+    if (!use) return;
+    const value = (id) => String(($(`ps-critics-rubric-${use}-${id}`) || {}).value || "").trim();
+    const own = { ...(settings.critics_rubric || {}) };
+    const texts = { examine: value("examine"), decision: value("decision") };
+    Object.keys(texts).forEach((k) => { if (!texts[k]) delete texts[k]; });
+    if (Object.keys(texts).length) own[use] = texts;
+    else delete own[use];
+    await save({ critics_rubric: own });
+  });
+  return { refresh };
+}
+
 export function initSettings({ store, legacy, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const dialog = $("ps-settings");
@@ -290,6 +485,7 @@ export function initSettings({ store, legacy, doc = document }) {
   const places = initPlaces({ doc, legacy });
   const rawEdits = initRawEdits({ doc, legacy });
   const ai = initAi({ doc, legacy });
+  const critics = initCriticsSettings({ doc, legacy });
 
   function open(callback) {
     onClose = callback || null;
@@ -298,6 +494,7 @@ export function initSettings({ store, legacy, doc = document }) {
     places.refresh();
     rawEdits.refresh();
     ai.refresh();
+    critics.refresh();
     backdrop.hidden = false;
     dialog.show();
     field.focus();

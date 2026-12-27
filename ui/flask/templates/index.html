@@ -1761,6 +1761,33 @@
         <button type="button" class="btn btn-primary-ps" id="ps-critics-go" disabled>Ask</button>
     </div>
 </dialog>
+<dialog class="ps-dialog ps-critics-brief-dialog" id="ps-critics-brief-dialog" aria-labelledby="ps-critics-brief-title">
+    <!-- A custom brief for the critics (settings.js openBriefForm) -->
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-critics-brief-title">A brief for the critics</h2>
+    </div>
+    <section class="ps-dialog-section ps-critics-brief-form">
+        <label class="form-label" for="ps-critics-brief-name">Name</label>
+        <input type="text" class="form-control form-control-sm" id="ps-critics-brief-name" maxlength="60" placeholder="Book cover, Lake Zurich guide">
+        <label class="form-label" for="ps-critics-brief-audience">Audience</label>
+        <input type="text" class="form-control form-control-sm" id="ps-critics-brief-audience" maxlength="400">
+        <label class="form-label" for="ps-critics-brief-placement">Placement</label>
+        <input type="text" class="form-control form-control-sm" id="ps-critics-brief-placement" maxlength="400" placeholder="Front cover, title at the top">
+        <label class="form-label" for="ps-critics-brief-aspect">Aspect ratio</label>
+        <select class="form-select form-select-sm" id="ps-critics-brief-aspect">
+            <option value="free">Free</option><option value="3:2">3:2</option><option value="2:3">2:3</option>
+            <option value="4:5">4:5</option><option value="5:4">5:4</option><option value="1:1">1:1</option>
+            <option value="16:9">16:9</option><option value="9:16">9:16</option>
+        </select>
+        <label class="form-label" for="ps-critics-brief-must">Must-haves</label>
+        <textarea class="form-control form-control-sm" id="ps-critics-brief-must" rows="2" maxlength="400"></textarea>
+        <p class="ps-dialog-status ps-critics-brief-error" id="ps-critics-brief-error" role="alert"></p>
+    </section>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-critics-brief-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary-ps" id="ps-critics-brief-save">Save the brief</button>
+    </div>
+</dialog>
 <dialog class="ps-dialog ps-raw-refusal" id="ps-raw-refusal" aria-labelledby="ps-raw-refusal-title">
     <!-- Protect RAW originals (rawrefusal.js): a run that would change a refused camera file -->
     <div class="ps-dialog-header">
@@ -1958,6 +1985,31 @@
             <select class="form-select form-select-sm" id="ps-ai-rank-model">
                 <option value="">The best model of a provider with a key</option>
             </select>
+        </div>
+        <div class="ps-critics-settings" id="ps-critics-settings">
+            <h3 class="ps-dialog-subtitle">Critics</h3>
+            <p class="ps-dialog-help">Three critics, one per provider, judge the same picture blind (Ask the critics…
+                in the viewer, the grid and the Cull). A provider without a key is left out.</p>
+            <div class="ps-ai-choices">
+                <label class="form-label" for="ps-critics-model-anthropic">Claude critic</label>
+                <select class="form-select form-select-sm" id="ps-critics-model-anthropic"></select>
+                <label class="form-label" for="ps-critics-model-openai">GPT critic</label>
+                <select class="form-select form-select-sm" id="ps-critics-model-openai"></select>
+                <label class="form-label" for="ps-critics-model-google">Gemini critic</label>
+                <select class="form-select form-select-sm" id="ps-critics-model-google"></select>
+                <label class="form-label" for="ps-critics-threshold" title="A use is flagged as a split when the critics' scores are this far apart">Flag a split from</label>
+                <input type="number" class="form-control form-control-sm" id="ps-critics-threshold" min="1" max="9" step="1" value="3">
+                <label class="form-label" for="ps-critics-cap">Cost cap per run (USD)</label>
+                <input type="number" class="form-control form-control-sm" id="ps-critics-cap" min="0.01" max="100" step="0.5" value="5.00">
+            </div>
+            <label class="ps-switch"><input type="checkbox" id="ps-critics-consent-setting"> Pictures may be sent to the critics
+                (resized, without metadata)</label>
+            <h4 class="ps-dialog-subtitle ps-critics-sub">Briefs</h4>
+            <ul class="ps-critics-briefs" id="ps-critics-briefs"></ul>
+            <button type="button" class="ps-link-button" id="ps-critics-brief-add">Add a brief…</button>
+            <h4 class="ps-dialog-subtitle ps-critics-sub">What the critics look for, per use</h4>
+            <p class="ps-dialog-help">Empty: the brief's text (shown faded). Your own text changes the question, so the critics answer afresh.</p>
+            <div class="ps-critics-rubric" id="ps-critics-rubric"></div>
         </div>
     </section>
     <div class="ps-dialog-footer">

@@ -2024,6 +2024,24 @@ def api_ai_critics_outcome():
     return jsonify({"outcomes": outcomes, "tally": critics_store.tally(shoot)})
 
 
+@app.route("/api/ai/critics/uses")
+def api_ai_critics_uses():
+    """For Settings › AI › Critics: the uses with the brief's default texts, the brief aspect ratios, each
+    provider's default critic, and every curated model (with or without a key)."""
+    import critics
+    import critics_run
+    lib = ai_keys.cloud_lib()
+    label = lambda m: (lib.MODELS.get(m) or {}).get("label", m)  # noqa: E731
+    return jsonify({
+        "uses": [{"id": k, "name": u["name"], "examine": u["examine"], "decision": u["decision"],
+                  "enabled": u["enabled"]} for k, u in critics.USES.items()],
+        "aspects": list(critics.ASPECTS),
+        "defaults": {p: {"id": m, "label": label(m)} for p, m in critics_run.DEFAULT_MODELS.items()},
+        "models": [{"id": m, "label": v["label"], "provider": lib.parse_id(m)[0], "tier": v["tier"]}
+                   for m, v in lib.MODELS.items()],
+    })
+
+
 @app.route("/api/ai/critics/estimate", methods=["POST"])
 def api_ai_critics_estimate():
     """What asking the critics would do: {files, uses, brief, rendition, round2} → per shot the picture
