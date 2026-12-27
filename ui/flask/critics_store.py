@@ -14,22 +14,18 @@ the file first, so two runs on one shoot keep both reviews. Nothing here
 touches a photo.
 """
 
-import json
 import os
-import tempfile
-import threading
-import time
 import uuid
 from datetime import datetime, timezone
+
+import shoot_store
 
 VERSION = 1
 OUTCOMES = ("changed_pick", "new_edit", "another_use", "disagree")
 NOTE_CAP = 1000
-_lock = threading.RLock()
 
 
-class StoreError(OSError):
-    """The shoot's critics.json couldn't be written (the review is shown, not kept)."""
+StoreError = shoot_store.StoreError
 
 
 def store_path(shoot):
@@ -45,54 +41,13 @@ def _empty():
 
 
 def _read(shoot, strict=False):
-    """(data, damaged): the shoot's reviews; a file that isn't valid JSON reads as none (damaged True).
-    A file that can't be read (an I/O error) isn't damaged: it reads as none, or (``strict``, before a
-    write) raises StoreError, so the history is never set aside for it."""
-    try:
-        with open(store_path(shoot), encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
-        return _empty(), False
-    except ValueError:
-        return _empty(), True
-    except OSError as exc:
-        if strict:
-            raise StoreError(exc.errno, "can't read %s: %s" % (store_path(shoot), exc.strerror or exc)) from None
-        return _empty(), False
-    if not isinstance(data, dict) or not isinstance(data.get("reviews"), list):
-        return _empty(), True
-    return data, False
-
-
-def _write(shoot, data, damaged):
-    path = store_path(shoot)
-    folder = os.path.dirname(path)
-    try:
-        os.makedirs(folder, exist_ok=True)
-        if damaged and os.path.exists(path):       # (set aside, never overwritten: the photographer's record)
-            os.replace(path, "%s.damaged-%d" % (path, time.time()))
-        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".critics-", suffix=".json")
-    except OSError as exc:
-        raise StoreError(exc.errno, "can't write %s: %s" % (path, exc.strerror or exc)) from None
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=1)
-        os.replace(tmp, path)
-    except OSError as exc:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise StoreError(exc.errno, "can't write %s: %s" % (path, exc.strerror or exc)) from None
+    """(data, damaged): the shoot's reviews (see shoot_store.read)."""
+    return shoot_store.read(store_path(shoot), _empty, "reviews", strict)
 
 
 def _change(shoot, fn):
     """Re-read the shoot's file, apply ``fn(data)``, write it back atomically; ``fn``'s result."""
-    with _lock:
-        data, damaged = _read(shoot, strict=True)
-        result = fn(data)
-        _write(shoot, data, damaged)
-        return result
+    return shoot_store.change(store_path(shoot), _empty, "reviews", fn)
 
 
 def add_review(shoot, review):
