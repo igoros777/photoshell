@@ -94,3 +94,14 @@ test("a brief added is saved and the critics' dialog hears of it", async () => {
   assert.deepEqual(events, ["changed"]);
   assert.equal(page.els["ps-critics-brief-dialog"].open, false);
 });
+
+test("Settings › AI › Critics: the challenger chooser is saved", async () => {
+  const { page, posts, critics } = criticsPage();
+  await critics.refresh();
+  const chooser = page.els["ps-critics-chooser"];
+  assert.match(chooser.children[0].textContent, /^Default/);
+  chooser.value = "cloud:google/gemini-3.8-flash";
+  chooser.dispatch("change");
+  await settle();
+  assert.deepEqual(posts, [["/api/user_settings", { critics_chooser: "cloud:google/gemini-3.8-flash" }]]);
+});

@@ -37,6 +37,7 @@ def test_the_estimate_counts_rounds_scoring_and_cost(keyed, tmp_path, cloud_stub
     root, frames, exports = shoot(tmp_path)
     got = _post(keyed, "/api/nearly/estimate", _body(root)).get_json()
     assert got["picks"] == 3 and got["rounds"] == 3 and got["to_score"] == 9
+    assert got["shoot"] == "2026-11-20 Longwood Gardens"
     assert got["cost"] > 0 and got["cap"] == 5.0 and got["chooser"] == "Claude Haiku 5.5"
     job = _wait(_post(keyed, "/api/ai/critics", {"files": [str(frames[1])], "uses": ["fine_art"], "brief": None,
                                                   "rendition": "camera_preview"}).get_json()["job_id"])

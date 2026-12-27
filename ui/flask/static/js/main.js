@@ -18,6 +18,7 @@ import { initGpsNote } from "./modules/gpsnote.js";
 import { initCloudModels } from "./modules/cloudai.js";
 import { initRanking } from "./modules/ranking.js";
 import { initCritics } from "./modules/critics.js";
+import { initNearly } from "./modules/nearly.js";
 import { initRawNotice } from "./modules/rawnotice.js";
 import { initRawRefusal } from "./modules/rawrefusal.js";
 import { initIngest } from "./modules/ingest.js";
@@ -153,6 +154,7 @@ legacy().then((bridge) => {
     cloudModels: initCloudModels({ store, grid }),
     ranking: initRanking({ store, legacy: bridge, edits, viewer, settings }),
     critics: initCritics({ store, legacy: bridge, viewer, settings, briefForm: openBriefForm }),
+    nearly: initNearly({ store, legacy: bridge }),
     rawNotice: initRawNotice({ legacy: bridge }),
     rawRefusal: initRawRefusal({ legacy: bridge }),
     pipeline: initPipeline({ store, legacy: bridge, grid }),

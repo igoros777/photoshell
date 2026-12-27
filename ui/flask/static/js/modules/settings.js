@@ -381,6 +381,22 @@ export function initCriticsSettings({ doc, legacy }) {
     }
   }
 
+  function fillChooser() {
+    const select = $("ps-critics-chooser");
+    select.textContent = "";
+    const first = doc.createElement("option");
+    first.value = "";
+    first.textContent = "Default (the fast model of the first provider with a key)";
+    select.appendChild(first);
+    for (const m of setup.models) {
+      const option = doc.createElement("option");
+      option.value = m.id;
+      option.textContent = `${m.label} (${m.tier})`;
+      select.appendChild(option);
+    }
+    select.value = settings.critics_chooser || "";
+  }
+
   function renderBriefs() {
     const briefs = settings.critics_briefs || [];
     briefsEl.innerHTML = briefs.length ? briefs.map((b, i) => `<li><span>${escapeHtml(b.name)}${
@@ -415,6 +431,7 @@ export function initCriticsSettings({ doc, legacy }) {
       return;
     }
     fillModels();
+    fillChooser();
     threshold.value = String(settings.critics_threshold ?? 3);
     cap.value = Number(settings.critics_cap ?? 5).toFixed(2);
     consent.checked = !!settings.critics_consent;
@@ -427,6 +444,7 @@ export function initCriticsSettings({ doc, legacy }) {
     select.addEventListener("change", () => save({ critics_models: { ...(settings.critics_models || {}),
                                                                       [provider]: select.value } }));
   }
+  $("ps-critics-chooser").addEventListener("change", () => save({ critics_chooser: $("ps-critics-chooser").value }));
   threshold.addEventListener("change", () => save({ critics_threshold: Math.round(Number(threshold.value)) }));
   cap.addEventListener("change", () => save({ critics_cap: Number(cap.value) }));
   consent.addEventListener("change", () => save({ critics_consent: consent.checked }));

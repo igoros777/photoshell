@@ -184,7 +184,8 @@ def estimate_session(plan):
         per_pick.append(cost)
     rounds = _round_count(plan)
     total = sum(per_pick) if rounds >= len(per_pick) else rounds * sum(per_pick) / len(per_pick)
-    return {"picks": len(plan["picks"]), "rounds": rounds, "skipped": plan["skipped"],
+    return {"shoot": os.path.basename(plan["shoot"]), "picks": len(plan["picks"]), "rounds": rounds,
+            "skipped": plan["skipped"],
             "to_score": sum(len(_to_score(f)) for f in _cull_folders(plan)), "cost": round(total, 4),
             "cap": plan["settings"]["critics_cap"],
             "chooser": (lib.MODELS.get(chooser) or {}).get("label", chooser) if chooser else None,

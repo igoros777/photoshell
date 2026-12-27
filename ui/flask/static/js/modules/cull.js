@@ -131,6 +131,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   const pickBest = $("ps-cull-pick-best");
   const rankButton = $("ps-cull-rank");
   const criticsButton = $("ps-cull-critics");
+  const nearlyButton = $("ps-cull-nearly");
   const moveRejects = $("ps-cull-move-rejects");
   const statusText = $("ps-cull-status-text");
   const bar = $("ps-cull-bar");
@@ -369,6 +370,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     moveRejects.disabled = !rejects;
     gapInput.disabled = settings.mode === "similar";
     if (criticsButton) criticsButton.disabled = !current();
+    if (nearlyButton) nearlyButton.disabled = !folderNow();
     if (rankButton) {
       const candidates = scene() ? scene().shots.filter((s) => s.rating !== -1).length : 0;
       rankButton.disabled = candidates < 2;
@@ -599,6 +601,14 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   }
 
   // ---- Pick suggested best, Move rejects ----
+
+  // One frame I nearly missed (nearly.js): this shoot's picks, each beside a frame that wasn't kept
+  if (nearlyButton) {
+    nearlyButton.addEventListener("click", () => {
+      const folder = folderNow();
+      if (folder) doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: folder } }));
+    });
+  }
 
   // Three critics (critics.js): the focused shot, or (a choice in the dialog) this scene's picks
   if (criticsButton) {

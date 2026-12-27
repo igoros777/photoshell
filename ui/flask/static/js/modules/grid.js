@@ -461,6 +461,8 @@ export function initGrid({ store, legacy, doc = document }) {
     if (rank) Object.assign(rank, rankButtonState(n));
     const critics = bar.querySelector('[data-action="critics"]');
     if (critics) Object.assign(critics, criticsButtonState(n));
+    const nearlyButton = bar.querySelector('[data-action="nearly"]');
+    if (nearlyButton) nearlyButton.disabled = n < 1;
     doc.dispatchEvent(new CustomEvent("ps:selection", { detail: { count: n } }));
   }
   selection.onChange(renderSelection);
@@ -632,6 +634,11 @@ export function initGrid({ store, legacy, doc = document }) {
       // Three critics (critics.js): the selected photos, 1 to 20 shots
       selectedItems().then((items) => doc.dispatchEvent(new CustomEvent("ps:critics", {
         detail: { paths: items.filter((it) => !it.missing).map((it) => it.path) } })));
+    }
+    else if (action.dataset.action === "nearly") {
+      // One frame I nearly missed (nearly.js): the selected picks, each beside a frame that wasn't kept
+      selectedItems().then((items) => doc.dispatchEvent(new CustomEvent("ps:nearly", {
+        detail: { path: legacy.currentFolder(), selection: items.filter((it) => !it.missing).map((it) => it.path) } })));
     }
     else if (action.dataset.action === "invert") {
       allMatching().then((items) => selection.invert(items));
