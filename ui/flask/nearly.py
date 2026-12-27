@@ -149,3 +149,40 @@ def shortlist(pick, shots, picks, gap=5, bits=10, window=WINDOW, most=SHORTLIST_
             if len(out) == most:
                 break
     return out
+
+
+# ---------------------------------------------------------------------------
+# The chooser: one inexpensive critic picks the challenger among the shortlist (never seeing the pick)
+# ---------------------------------------------------------------------------
+
+CHOOSER_DEFAULTS = ["cloud:anthropic/claude-haiku-5-5", "cloud:openai/gpt-5.4-mini", "cloud:google/gemini-3.8-flash"]
+CHOOSER_EDGE = 768
+REASON_CAP = 300
+CHOOSER_TASK = ("These pictures are alternatives from one shoot. Which one makes the strongest case for this use? "
+                "Judge each on its own merits; ignore what a preview cannot establish.")
+
+
+def chooser_prompt(texts, n):
+    """The chooser's text: the use (as the critics get it), the task, the answer's shape. Nothing about the photos."""
+    import critics
+    return "\n".join(["The %d pictures above are labelled Picture 1 to Picture %d." % (n, n), "",
+                      "The use:", critics._use_line(texts), "", CHOOSER_TASK,
+                      "Answer with choice (\"Picture n\") and a one-sentence reason."])
+
+
+def chooser_schema(n):
+    props = {"choice": {"type": "string", "enum": ["Picture %d" % (i + 1) for i in range(n)]},
+             "reason": {"type": "string"}}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def validate_choice(obj, n):
+    """(index from 0, reason) of the chooser's answer; critics.InvalidAnswer when it names no picture sent."""
+    import critics
+    if not isinstance(obj, dict):
+        raise critics.InvalidAnswer("the answer isn't an object")
+    match = re.fullmatch(r"\s*Picture (\d+)\s*", str(obj.get("choice") or ""))
+    if not match or not 1 <= int(match.group(1)) <= n:
+        raise critics.InvalidAnswer("the answer names no picture that was sent (%s)" % str(obj.get("choice"))[:40])
+    reason = obj.get("reason")
+    return int(match.group(1)) - 1, (reason.strip()[:REASON_CAP] if isinstance(reason, str) else "")
