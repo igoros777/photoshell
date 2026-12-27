@@ -164,7 +164,7 @@ function useHtml(row, review, models) {
     ${x ? `<div class="ps-critics-line">Try (${e(label(x.provider))}): ${e(x.text)}${x.crop
       ? ` <button type="button" class="ps-link-button" data-critics-crop="${e(row.purpose)}">show crop</button>` : ""}</div>` : ""}
     ${answered.map(([c, a]) => criticHtml(c, a, round2.find((r) => r.provider === c.provider), models)).join("")}
-    ${row.flagged ? `<button type="button" class="btn btn-sm btn-outline-secondary ps-critics-argue" data-critics-argue="${
+    ${row.flagged && !round2.length ? `<button type="button" class="btn btn-sm btn-outline-secondary ps-critics-argue" data-critics-argue="${
       e(row.purpose)}">Argue it out \u00b7 ${e(money(review.argue_estimate))}</button>` : ""}
   </section>`;
 }
@@ -191,7 +191,8 @@ export function panelHtml(data, index = 0) {
     formatCount(reviews.length - 1)})</summary><ul>${reviews.map((x, i) => (x === r ? "" : `<li><button type="button"
       class="ps-link-button" data-critics-review="${i}">${e(when(x.created_at))} \u00b7 ${e(kindText((x.rendition || {}).kind))}
       \u00b7 ${e(((x.brief || {}).purposes || []).map((p) => shortOf(p)).join(", "))}</button></li>`)).join("")}</ul></details>` : "";
-  return `<div class="ps-critics-head"><span>Critics \u00b7 ${e(kindText(rendition.kind))}${e(fallback)} \u00b7 ${
+  const kind = kindText(rendition.kind);
+  return `<div class="ps-critics-head"><span>${e(kind[0].toUpperCase() + kind.slice(1))}${e(fallback)} \u00b7 ${
       e(when(r.created_at))}</span>
       <button type="button" class="ps-link-button" data-critics-ask="1">Ask again\u2026</button></div>
     <div class="ps-critics-best">${e(worksBest(c, names))}</div>${missing}${left}
@@ -274,9 +275,11 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
 
   function fillBriefs(s, select = null) {
     const briefs = s.critics_briefs || [];
-    briefSelect.innerHTML = briefs.map((b) => `<option value="${e(b.name)}">${e(b.name)}</option>`).join("");
+    briefSelect.innerHTML = briefs.length ? briefs.map((b) => `<option value="${e(b.name)}">${e(b.name)}</option>`).join("")
+      : '<option value="">No saved briefs yet</option>';
     if (select) briefSelect.value = select;
     briefBox.disabled = !briefs.length;
+    briefSelect.disabled = !briefs.length;
     if (!briefs.length) briefBox.checked = false;
   }
 
@@ -544,10 +547,6 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
   const viewerPanel = panel(viewerBox, $("ps-viewer-critics-body"),
                             { onCrop: (crop) => { if (viewer.showCrop) viewer.showCrop(crop); } });
   viewer.onPhoto((item) => viewerPanel.load(item && item.path));
-  $("ps-viewer-critics-ask").addEventListener("click", () => {
-    const item = viewer.current();
-    if (item) doc.dispatchEvent(new CustomEvent("ps:critics", { detail: { paths: [item.path] } }));
-  });
 
   const drawer = $("ps-cull-critics-drawer");
   const cullPanel = panel(drawer, $("ps-cull-critics-body"));

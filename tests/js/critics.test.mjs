@@ -75,7 +75,7 @@ const GOT = { shoot: "/p/s", show: "DSC_0001.JPG", reviews: [REVIEW], tally: { r
 
 test("panelHtml: the review side by side, flags, argue only on flagged uses, every model text escaped", () => {
   const html = panelHtml(GOT, 0);
-  assert.match(html, /Critics \u00b7 camera preview/);
+  assert.match(html, /Camera preview \u00b7 /);
   assert.match(html, /Works best for: Fine art \(8 \u00b7 7 \u00b7 4\)/);
   assert.match(html, /\u2691 split/);
   assert.match(html, /Strongest dissent \u2014 GPT \(4\)/);
@@ -90,6 +90,10 @@ test("panelHtml: the review side by side, flags, argue only on flagged uses, eve
   const calm = panelHtml({ ...GOT, reviews: [{ ...REVIEW, comparison: { ...SPLIT, uses: [{ ...SPLIT.uses[0], flags: [] }] } }] }, 0);
   assert.equal((calm.match(/data-critics-argue=/g) || []).length, 0);
   assert.match(panelHtml({ ...GOT, reviews: [] }, 0), /No review by the critics yet/);
+  const argued = panelHtml({ ...GOT, reviews: [{ ...REVIEW, round2: [{ purpose: "fine_art", critics: [
+    { provider: "anthropic", status: "ok", answers: [{ opposing_case: "The storm", would_change_if: "x", revised_score: null }] }] }] }] }, 0);
+  assert.equal((argued.match(/data-critics-argue=/g) || []).length, 1);    // (argued out: no second button)
+  assert.match(argued, /Round 2<\/strong> \u2014 the opposing case: The storm/);
 });
 
 function stubFetch(routes) {

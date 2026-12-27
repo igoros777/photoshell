@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.7.0 — 2026-12-27
+
+### Three critics and fitness for use
+- **Ask the critics…** (the viewer, the grid's selection, the Cull's toolbar): Claude, GPT and Gemini each judge one picture of a shot **blind and independently**, for the uses you choose — fine art and commercial stock by default; advertising, editorial, travel, large print, wildlife, social feed, wallpaper, or a brief of your own (audience, placement, aspect ratio, must-haves). One request per critic per shot, all uses in it; the three run in parallel.
+- **Side by side, never averaged:** per use each critic's score, the range and the flags (**⚑ split** at a spread of 3 or more, **⚑ framing**, **⚑ opposite reads** on the same part of the frame), the agreement, the strongest dissent, one experiment to try (a crop drawn over the photo) and where the frame **works best**. Missing answers show as missing; one reply is a single opinion. In the viewer's side panel and the Cull's **Critics** drawer.
+- **Argue it out:** a flagged use's critics see each other's answers, anonymised and shuffled, and make the case for the opposing reading. Both rounds kept.
+- **The picture judged:** the camera preview or the finished edit (the shot's export, found by capture time even after a rename), upright, whole, sRGB, without metadata; its SHA-256 is recorded. Nothing about the photo goes with it: no name, rating, caption, place, camera or date.
+- **Cost:** an estimate before every run, a cap per run (default $5.00; about $0.18 a shot for two uses with the default critics), consent asked once, answers reused at no cost when the same picture is asked about again.
+- **What came of it:** Changed my pick / New edit / Another use / I disagree, tallied per shoot.
+- **Settings › AI › Critics:** each critic's model, the split threshold, the cap, consent, saved briefs and your own text per use (what to examine, what to return).
+- Reviews are kept in the shoot's `.photoshell/critics.json`, one history per shot for the original and its export. Nothing is written to a photo.
+
+### Also
+- Every cloud model now gets colour-managed pictures: an Adobe RGB photo is converted to sRGB before it's sent (Annotate and Rank with AI too).
+
 ## 2.6.0 — 2026-12-26
 
 ### Protect RAW originals

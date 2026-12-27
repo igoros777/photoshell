@@ -429,17 +429,20 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   prev.addEventListener("click", () => step(-1));
   next.addEventListener("click", () => step(1));
   $("ps-viewer-close").addEventListener("click", close);
-  // A critic's crop over the photo as shown (critics.js): null hides it. The photo is shown upright for it.
+  // A critic's crop over the photo as shown (critics.js): null hides it. The frame covers the photo (and clips
+  // the dimming around the box to it); the photo is shown upright for it.
   function showCrop(crop) {
     if (!cropEl) return;
-    const box = crop && img.offsetWidth ? cropBox(crop, { left: img.offsetLeft, top: img.offsetTop,
-                                                          width: img.offsetWidth, height: img.offsetHeight }) : null;
+    const width = img.offsetWidth, height = img.offsetHeight;
+    const box = crop && width ? cropBox(crop, { left: 0, top: 0, width, height }) : null;
     cropEl.hidden = !box;
     if (!box) return;
     rotation = 0;
     img.style.transform = "";
-    Object.assign(cropEl.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
-                                  height: `${box.height}px` });
+    Object.assign(cropEl.style, { left: `${img.offsetLeft}px`, top: `${img.offsetTop}px`, width: `${width}px`,
+                                  height: `${height}px` });
+    Object.assign($("ps-viewer-crop-box").style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
+                                                   height: `${box.height}px` });
   }
 
   $("ps-viewer-rotate").addEventListener("click", () => {

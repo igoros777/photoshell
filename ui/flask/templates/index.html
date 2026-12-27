@@ -1723,18 +1723,18 @@
     <section class="ps-dialog-section">
         <h3 class="ps-dialog-subtitle">Uses</h3>
         <div class="ps-critics-uses">
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-fine_art"> Fine art or exhibition</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-stock"> Commercial stock</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-advertising"> Advertising, cover or web hero</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-editorial"> Editorial or documentary</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-travel"> Travel and destination</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-large_print"> Large print or wall decor</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-wildlife"> Wildlife or natural history</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-social"> Social feed or thumbnail</label>
-            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-wallpaper"> Wallpaper or ambient display</label>
-            <label class="ps-critics-use ps-critics-use-wide"><input type="checkbox" id="ps-critics-use-portfolio" disabled>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-fine_art"> Fine art or exhibition</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-stock"> Commercial stock</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-advertising"> Advertising, cover or web hero</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-editorial"> Editorial or documentary</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-travel"> Travel and destination</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-large_print"> Large print or wall decor</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-wildlife"> Wildlife or natural history</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-social"> Social feed or thumbnail</label>
+            <label class="ps-critics-pick"><input type="checkbox" id="ps-critics-use-wallpaper"> Wallpaper or ambient display</label>
+            <label class="ps-critics-pick ps-critics-pick-wide"><input type="checkbox" id="ps-critics-use-portfolio" disabled>
                 <span id="ps-critics-use-portfolio-label">Portfolio or sequence</span></label>
-            <span class="ps-critics-use ps-critics-use-wide"><label><input type="checkbox" id="ps-critics-use-brief"> Brief:</label>
+            <span class="ps-critics-pick ps-critics-pick-wide"><label><input type="checkbox" id="ps-critics-use-brief"> Brief:</label>
                 <select id="ps-critics-brief" class="form-select form-select-sm" aria-label="Saved brief"></select>
                 <button type="button" class="ps-link-button" id="ps-critics-brief-new">New brief…</button></span>
         </div>
@@ -2033,7 +2033,7 @@
     </div>
     <div class="ps-viewer-body">
         <div class="ps-viewer-stage" id="ps-viewer-stage"><img id="ps-viewer-img" alt="">
-            <div class="ps-viewer-crop" id="ps-viewer-crop" hidden aria-hidden="true"></div></div>
+            <div class="ps-viewer-crop" id="ps-viewer-crop" hidden aria-hidden="true"><div class="ps-viewer-crop-box" id="ps-viewer-crop-box"></div></div></div>
         <aside class="ps-viewer-side" aria-label="Photo details">
             <div class="ps-viewer-line" id="ps-viewer-line"></div>
             <div class="ps-viewer-edit" id="ps-viewer-edit">
@@ -2064,11 +2064,7 @@
                 <div class="ps-viewer-status" id="ps-viewer-status" aria-live="polite"></div>
             </div>
             <section class="ps-viewer-critics" id="ps-viewer-critics" aria-labelledby="ps-viewer-critics-label" hidden>
-                <div class="ps-viewer-critics-top">
-                    <div class="ps-viewer-label" id="ps-viewer-critics-label">Critics</div>
-                    <button type="button" class="ps-link-button" id="ps-viewer-critics-ask"
-                            title="Ask three critics about this shot">Critics…</button>
-                </div>
+                <div class="ps-viewer-label" id="ps-viewer-critics-label">Critics</div>
                 <div class="ps-critics-panel" id="ps-viewer-critics-body"></div>
             </section>
             <section class="ps-viewer-similar" id="ps-viewer-similar" aria-labelledby="ps-viewer-similar-label" hidden>
