@@ -17,6 +17,7 @@ import { curatedLine } from "./inspector.js";
 import { escapeHtml, formatCount } from "./util.js";
 import { mergeKeywords } from "./inbox.js";
 import { cullSettings } from "./cull.js";
+import { cropBox } from "./critics.js";
 
 // The next index from ``index`` in direction ``delta`` (+1/-1) whose photo
 // isn't missing; ``index`` itself when there's none that way.
@@ -180,6 +181,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   const similarBox = $("ps-viewer-similar");
   const similarLabel = $("ps-viewer-similar-label");
   const similarList = $("ps-viewer-similar-list");
+  const cropEl = $("ps-viewer-crop");
 
   let index = -1;
   let shownPath = null;        // the photo shown (it follows renames; the grid may reload around it)
@@ -236,6 +238,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
       renderMeta();
       editor.clear(item);
       if (similarBox) similarBox.hidden = true;
+      if (cropEl) cropEl.hidden = true;
       // the neighbours, so stepping is instant
       for (const j of [stepIndex(items(), i, 1), stepIndex(items(), i, -1)]) {
         if (j !== i) new Image().src = "/api/thumbnail?path=" + encodeURIComponent(items()[j].path) + "&size=1600";
@@ -426,7 +429,21 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
   prev.addEventListener("click", () => step(-1));
   next.addEventListener("click", () => step(1));
   $("ps-viewer-close").addEventListener("click", close);
+  // A critic's crop over the photo as shown (critics.js): null hides it. The photo is shown upright for it.
+  function showCrop(crop) {
+    if (!cropEl) return;
+    const box = crop && img.offsetWidth ? cropBox(crop, { left: img.offsetLeft, top: img.offsetTop,
+                                                          width: img.offsetWidth, height: img.offsetHeight }) : null;
+    cropEl.hidden = !box;
+    if (!box) return;
+    rotation = 0;
+    img.style.transform = "";
+    Object.assign(cropEl.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`,
+                                  height: `${box.height}px` });
+  }
+
   $("ps-viewer-rotate").addEventListener("click", () => {
+    if (cropEl) cropEl.hidden = true;
     rotation = (rotation + 90) % 360;
     img.style.transform = rotation ? `rotate(${rotation}deg)` : "";
   });
@@ -442,6 +459,7 @@ export function initViewer({ store, legacy, grid, edits = null, doc = document }
     current,
     show,
     onPhoto: (fn) => listeners.push(fn),
+    showCrop,
   };
 }
 

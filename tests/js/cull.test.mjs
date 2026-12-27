@@ -70,3 +70,12 @@ test("withPending: edits still waiting to be saved are laid over a reload", () =
   assert.deepEqual(out.map((s) => [s.id, s.rating, s.pick]), [["/a.JPG", -1, false], ["/b.JPG", 3, null]]);
   assert.equal(withPending(shots, new Map())[0].rating, 0);
 });
+
+import { scenePicks } from "../../ui/flask/static/js/modules/cull.js";
+
+test("scenePicks: picked shots in a library, else five-star shots (for the critics)", () => {
+  const sc = { shots: [{ show: "/a.jpg", pick: true, rating: 0 }, { show: "/b.jpg", pick: false, rating: 5 },
+                       { show: "/c.jpg", pick: null, rating: 5 }, { show: "/d.jpg", rating: 4 }] };
+  assert.deepEqual(scenePicks(sc), ["/a.jpg", "/c.jpg"]);
+  assert.deepEqual(scenePicks(null), []);
+});

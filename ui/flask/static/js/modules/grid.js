@@ -11,6 +11,7 @@
 
 import { createSelection } from "./selection.js";
 import { rankButtonState } from "./ranking.js";
+import { criticsButtonState } from "./critics.js";
 import { escapeHtml, formatCount, middleEllipsis } from "./util.js";
 
 export const PER_PAGE = 200;
@@ -458,6 +459,8 @@ export function initGrid({ store, legacy, doc = document }) {
     barCount.textContent = `${formatCount(n)} selected`;
     const rank = bar.querySelector('[data-action="rank"]');
     if (rank) Object.assign(rank, rankButtonState(n));
+    const critics = bar.querySelector('[data-action="critics"]');
+    if (critics) Object.assign(critics, criticsButtonState(n));
     doc.dispatchEvent(new CustomEvent("ps:selection", { detail: { count: n } }));
   }
   selection.onChange(renderSelection);
@@ -623,6 +626,11 @@ export function initGrid({ store, legacy, doc = document }) {
     else if (action.dataset.action === "rank") {
       // Rank with AI (ranking.js): the selected photos, 2 to 10
       selectedItems().then((items) => doc.dispatchEvent(new CustomEvent("ps:rank", {
+        detail: { paths: items.filter((it) => !it.missing).map((it) => it.path) } })));
+    }
+    else if (action.dataset.action === "critics") {
+      // Three critics (critics.js): the selected photos, 1 to 20 shots
+      selectedItems().then((items) => doc.dispatchEvent(new CustomEvent("ps:critics", {
         detail: { paths: items.filter((it) => !it.missing).map((it) => it.path) } })));
     }
     else if (action.dataset.action === "invert") {

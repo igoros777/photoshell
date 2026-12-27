@@ -114,6 +114,12 @@ function stars(rating) {
   return "\u2605".repeat(rating) + "\u2606".repeat(5 - rating);
 }
 
+// The scene's picks, for the critics: the P flag in a library, else 5 stars (the Cull's own "best")
+export function scenePicks(sc) {
+  return ((sc && sc.shots) || []).filter((s) => s.pick === true
+    || ((s.pick === null || s.pick === undefined) && s.rating === 5)).map((s) => s.show);
+}
+
 export function initCull({ store, legacy, grid = null, viewer, edits, doc = document, win = window }) {
   const $ = (id) => doc.getElementById(id);
   const view = $("cull-view");
@@ -124,6 +130,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   const bitsValue = $("ps-cull-similarity-value");
   const pickBest = $("ps-cull-pick-best");
   const rankButton = $("ps-cull-rank");
+  const criticsButton = $("ps-cull-critics");
   const moveRejects = $("ps-cull-move-rejects");
   const statusText = $("ps-cull-status-text");
   const bar = $("ps-cull-bar");
@@ -361,6 +368,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
     moveRejects.textContent = `Move ${plural(rejects, "reject")}\u2026`;
     moveRejects.disabled = !rejects;
     gapInput.disabled = settings.mode === "similar";
+    if (criticsButton) criticsButton.disabled = !current();
     if (rankButton) {
       const candidates = scene() ? scene().shots.filter((s) => s.rating !== -1).length : 0;
       rankButton.disabled = candidates < 2;
@@ -411,6 +419,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
 
   function renderFocus() {
     const s = current();
+    doc.dispatchEvent(new CustomEvent("ps:cull-focus", { detail: { shot: s ? s.show : null } }));
     if (!s) {
       image.removeAttribute("src");
       nameEl.textContent = "";
@@ -590,6 +599,15 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
   }
 
   // ---- Pick suggested best, Move rejects ----
+
+  // Three critics (critics.js): the focused shot, or (a choice in the dialog) this scene's picks
+  if (criticsButton) {
+    criticsButton.addEventListener("click", () => {
+      const s = current();
+      if (!s) return;
+      doc.dispatchEvent(new CustomEvent("ps:critics", { detail: { shot: s.show, picks: scenePicks(scene()) } }));
+    });
+  }
 
   if (rankButton) {
     rankButton.addEventListener("click", () => {

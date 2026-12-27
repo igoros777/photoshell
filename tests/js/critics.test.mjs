@@ -1,0 +1,222 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { estimateLine, capLine, useRows, worksBest, cropBox, panelHtml, criticsButtonState, PORTFOLIO_TEXT,
+         initCritics } from "../../ui/flask/static/js/modules/critics.js";
+import { fakePage, settle } from "./fakepage.mjs";
+
+const use = (purpose, scores, extra = {}) => ({
+  purpose, scores: scores.map(([provider, score]) => ({ provider, score })), median: 7,
+  range: Math.max(...scores.map((s) => s[1]).filter((v) => v != null)) - Math.min(...scores.map((s) => s[1]).filter((v) => v != null)),
+  flags: [], opposite: [], agreement: "two strong, one conditional", dissent: null, experiment: null, ...extra });
+
+const SPLIT = { opinions: "three opinions", works_best: ["fine_art"], missing: [], uses: [
+  use("fine_art", [["anthropic", 8], ["openai", 4], ["google", 7]], { flags: ["split"],
+    dissent: { provider: "openai", score: 4, evidence: "The farmhouse nearly disappears", cost: "weather only" },
+    experiment: { provider: "openai", text: "crop 20% off the top", crop: { left: 0, top: 0.2, right: 1, bottom: 1 } } }),
+  use("stock", [["anthropic", 6], ["openai", 6], ["google", 6]], { flags: ["framing", "opposite"], range: 0,
+    opposite: [{ where: "bottom_left", asset: { provider: "anthropic", feature: "lit farmhouse" },
+                 problem: { provider: "openai", feature: "farmhouse too small" } }] }),
+] };
+
+test("estimateLine: critics × shots, the cost and the cap; answers already given are free", () => {
+  assert.equal(estimateLine({ critics: 3, shots: 5, requests: { new: 15, cached: 0 }, cost: 0.9, cap: 5 }),
+               "3 critics \u00d7 5 shots = 15 requests \u00b7 \u2248 $0.90 \u00b7 cap $5.00");
+  assert.equal(estimateLine({ critics: 3, shots: 5, requests: { new: 9, cached: 6 }, cost: 0.54, cap: 5 }),
+               "3 critics \u00d7 5 shots = 15 requests \u00b7 \u2248 $0.54 \u00b7 cap $5.00 \u00b7 6 already answered (free)");
+  assert.equal(estimateLine({ critics: 1, shots: 1, requests: { new: 0, cached: 1 }, cost: 0, cap: 5 }),
+               "1 critic \u00d7 1 shot = 1 request \u00b7 free \u00b7 cap $5.00 \u00b7 1 already answered (free)");
+  assert.equal(capLine({ made: 11, needed: 15, cap: 5 }), "stopped at the $5.00 cap: 11 of 15 requests made");
+});
+
+test("useRows: each critic's score (highest first), the range and the flags, never an average", () => {
+  const [fine, stock] = useRows(SPLIT);
+  assert.equal(fine.name, "Fine art or exhibition");
+  assert.equal(fine.scores, "Claude 8 \u00b7 Gemini 7 \u00b7 GPT 4");
+  assert.equal(fine.range, "range 4");
+  assert.deepEqual(fine.flags, ["\u2691 split"]);
+  assert.deepEqual(stock.flags, ["\u2691 framing", "\u2691 opposite reads"]);
+  assert.equal(stock.opposite[0], "bottom left \u2014 Claude: asset (lit farmhouse) \u00b7 GPT: problem (farmhouse too small)");
+  const abstained = useRows({ uses: [use("travel", [["anthropic", 8], ["openai", null], ["google", 6]])] })[0];
+  assert.equal(abstained.scores, "Claude 8 \u00b7 Gemini 6 \u00b7 GPT \u2014");
+});
+
+test("worksBest: the use with the highest median, with its scores; one or two replies say so", () => {
+  assert.equal(worksBest(SPLIT), "Works best for: Fine art (8 \u00b7 7 \u00b7 4)");
+  const single = { opinions: "single opinion", works_best: ["fine_art"], uses: [use("fine_art", [["google", 8]])] };
+  assert.equal(worksBest(single), "Works best for: Fine art (8) \u00b7 single opinion");
+  const two = { opinions: "two opinions", works_best: ["fine_art", "travel"],
+                uses: [use("fine_art", [["anthropic", 8], ["google", 7]]), use("travel", [["anthropic", 7], ["google", 8]])] };
+  assert.equal(worksBest(two), "Works best for: Fine art (8 \u00b7 7), Travel (8 \u00b7 7) \u00b7 two opinions");
+  assert.equal(worksBest({ opinions: "no opinions", works_best: [], uses: [] }), "No critic answered");
+});
+
+test("cropBox: the experiment's crop over the photo as shown", () => {
+  assert.deepEqual(cropBox({ left: 0, top: 0.2, right: 1, bottom: 1 }, { left: 10, top: 20, width: 600, height: 400 }),
+                   { left: 10, top: 100, width: 600, height: 320 });
+  assert.equal(cropBox(null, { left: 0, top: 0, width: 1, height: 1 }), null);
+});
+
+test("criticsButtonState: 1 to 20 photos", () => {
+  assert.equal(criticsButtonState(0).disabled, true);
+  assert.equal(criticsButtonState(1).disabled, false);
+  assert.deepEqual(criticsButtonState(21), { disabled: true, title: "Pick 20 or fewer" });
+});
+
+const REVIEW = { id: "r1", created_at: "2026-12-26T21:40:00+00:00", rendition: { kind: "camera_preview" },
+  critics: [{ provider: "anthropic", model: "cloud:anthropic/claude-opus-5-6", status: "ok",
+              answers: [{ purpose: "fine_art", score: 8, eye_path: ["lit farmhouse"], evidence: "<b>house</b>", gain: "g",
+                          cost: "c", experiment: "e", tradeoff: "t", unknowns: [], features: [], framing: "as_is" }] },
+            { provider: "openai", model: "cloud:openai/gpt-5.5", status: "missing", error: "timed out", answers: [] }],
+  left_out: [{ provider: "google", reason: "no key" }], round2: [], outcomes: [{ kind: "new_edit" }],
+  comparison: SPLIT, argue_estimate: 0.17 };
+const GOT = { shoot: "/p/s", show: "DSC_0001.JPG", reviews: [REVIEW], tally: { reviews: 3, changed_pick: 1, new_edit: 1,
+  another_use: 0, disagree: 0 }, labels: { anthropic: "Claude", openai: "GPT", google: "Gemini" },
+  models: { "cloud:anthropic/claude-opus-5-6": "Claude Opus 5.6" } };
+
+test("panelHtml: the review side by side, flags, argue only on flagged uses, every model text escaped", () => {
+  const html = panelHtml(GOT, 0);
+  assert.match(html, /Critics \u00b7 camera preview/);
+  assert.match(html, /Works best for: Fine art \(8 \u00b7 7 \u00b7 4\)/);
+  assert.match(html, /\u2691 split/);
+  assert.match(html, /Strongest dissent \u2014 GPT \(4\)/);
+  assert.match(html, /GPT: no answer \(timed out\)/);
+  assert.match(html, /Gemini: left out \(no key\)/);
+  assert.equal((html.match(/data-critics-argue=/g) || []).length, 2);       // (both uses are flagged)
+  assert.match(html, /Argue it out \u00b7 \u2248 \$0\.17/);
+  assert.match(html, /data-critics-crop="fine_art"/);
+  assert.ok(!html.includes("<b>house</b>") && html.includes("&lt;b&gt;house&lt;/b&gt;"));
+  assert.match(html, /In this shoot: 3 reviews \u00b7 1 changed a pick \u00b7 1 new edit/);
+  assert.match(html, /data-critics-outcome="new_edit" aria-pressed="true"/);
+  const calm = panelHtml({ ...GOT, reviews: [{ ...REVIEW, comparison: { ...SPLIT, uses: [{ ...SPLIT.uses[0], flags: [] }] } }] }, 0);
+  assert.equal((calm.match(/data-critics-argue=/g) || []).length, 0);
+  assert.match(panelHtml({ ...GOT, reviews: [] }, 0), /No review by the critics yet/);
+});
+
+function stubFetch(routes) {
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    const body = opts.body ? JSON.parse(opts.body) : null;
+    calls.push([opts.method || "GET", url, body]);
+    const hit = Object.keys(routes).find((k) => url.startsWith(k));
+    const value = hit ? (typeof routes[hit] === "function" ? routes[hit](body, url) : routes[hit]) : {};
+    return { ok: !(value && value.__status >= 400), json: async () => value };
+  };
+  return calls;
+}
+
+const SETTINGS = { critics_uses: ["fine_art", "travel"], critics_consent: false, critics_briefs: [], critics_cap: 5 };
+const ESTIMATE = { shots: [{ show: "/p/s/a.jpg", rendition: "camera_preview", reason: null }],
+                   requests: { new: 2, cached: 0 }, cost: 0.19, cap: 5, round2_max: 0.5,
+                   providers: [{ provider: "anthropic", label: "Claude", model_label: "Claude Opus 5.6", key: true },
+                               { provider: "openai", label: "GPT", model_label: "GPT-5.5", key: true },
+                               { provider: "google", label: "Gemini", model_label: "Gemini 3.1 Pro", key: false }] };
+
+function openDialog(routes) {
+  const page = fakePage();
+  const calls = stubFetch({ "/api/user_settings": SETTINGS, "/api/ai/critics/estimate": ESTIMATE, ...routes });
+  const viewer = { onPhoto() {}, current: () => null, showCrop() {} };
+  initCritics({ store: { get: () => ({}) }, legacy: { showToast() {} }, viewer, doc: page.doc, win: page.win });
+  page.doc.dispatchEvent(new CustomEvent("ps:critics", { detail: { paths: ["/p/s/a.jpg"] } }));
+  return { page, calls };
+}
+
+test("the dialog: last time's uses ticked, Portfolio disabled, the estimate, consent asked once", async () => {
+  const { page, calls } = openDialog({});
+  await settle();
+  const els = page.els;
+  assert.equal(els["ps-critics"].open, true);
+  assert.equal(els["ps-critics-use-fine_art"].checked, true);
+  assert.equal(els["ps-critics-use-travel"].checked, true);
+  assert.equal(els["ps-critics-use-stock"].checked, false);
+  assert.equal(els["ps-critics-use-portfolio"].disabled, true);
+  assert.equal(els["ps-critics-use-portfolio-label"].textContent, PORTFOLIO_TEXT);
+  assert.equal(PORTFOLIO_TEXT, "Portfolio or sequence \u2014 needs neighbouring frames (comes with the portfolio review)");
+  assert.equal(els["ps-critics-estimate"].textContent, "2 critics \u00d7 1 shot = 2 requests \u00b7 \u2248 $0.19 \u00b7 cap $5.00");
+  assert.match(els["ps-critics-who"].textContent, /Gemini: no key \u2014 left out/);
+  assert.equal(els["ps-critics-sent"].textContent, "Sent to Anthropic and OpenAI: 1 picture, resized, without metadata");
+  const estimate = calls.find((c) => c[1] === "/api/ai/critics/estimate");
+  assert.deepEqual(estimate[2], { files: ["/p/s/a.jpg"], uses: ["fine_art", "travel"], brief: null,
+                                  rendition: "camera_preview", round2: "none" });
+  assert.equal(els["ps-critics-consent-row"].hidden, false);
+  assert.equal(els["ps-critics-go"].disabled, true);                   // (no consent yet)
+  els["ps-critics-consent"].checked = true;
+  els["ps-critics-consent"].dispatch("change");
+  assert.equal(els["ps-critics-go"].disabled, false);
+});
+
+test("the dialog: an estimate over the cap disables Ask and says so", async () => {
+  const { page } = openDialog({ "/api/user_settings": { ...SETTINGS, critics_consent: true },
+                                "/api/ai/critics/estimate": { ...ESTIMATE, cost: 7.5 } });
+  await settle();
+  assert.equal(page.els["ps-critics-go"].disabled, true);
+  assert.match(page.els["ps-critics-status"].textContent, /over the \$5\.00 cap/);
+});
+
+test("Ask: remembers the uses, sends the run's body, shows each critic's progress", async () => {
+  let polls = 0;
+  const { page, calls } = openDialog({
+    "/api/user_settings": (body) => (body ? { ...SETTINGS, ...body } : { ...SETTINGS, critics_consent: true }),
+    "/api/ai/critics": (body) => ({ job_id: "j1" }),
+    "/api/status/j1": () => (++polls < 2
+      ? { status: "running", progress: { anthropic: [1, 1], openai: [0, 1] }, result: { shots: [null] } }
+      : { status: "done", progress: { anthropic: [1, 1], openai: [1, 1] },
+          result: { shots: [{ show: "/p/s/a.jpg", review: { id: "r1" } }], spent: 0.15, stopped_at_cap: false,
+                    kept: true, requests: { made: 2, needed: 2, cached: 0 } } }),
+  });
+  await settle();
+  page.els["ps-critics-use-stock"].checked = true;
+  page.els["ps-critics-use-stock"].dispatch("change");
+  await settle();
+  page.els["ps-critics-go"].click();
+  await settle(4);
+  assert.match(page.els["ps-critics-status"].textContent, /Claude 1\/1 \u00b7 GPT 0\/1/);
+  await new Promise((r) => setTimeout(r, 1100));
+  await settle();
+  const saved = calls.find((c) => c[0] === "POST" && c[1] === "/api/user_settings");
+  assert.deepEqual(saved[2], { critics_uses: ["fine_art", "stock", "travel"] });
+  const run = calls.find((c) => c[0] === "POST" && c[1] === "/api/ai/critics");
+  assert.deepEqual(run[2], { files: ["/p/s/a.jpg"], uses: ["fine_art", "stock", "travel"], brief: null,
+                             rendition: "camera_preview", round2: "none" });
+  assert.match(page.els["ps-critics-status"].textContent, /1 shot reviewed/);
+});
+
+function panelPage(routes) {
+  const page = fakePage();
+  const calls = stubFetch({ "/api/ai/critics?": GOT, ...routes });
+  let onPhoto = null;
+  const viewer = { onPhoto(fn) { onPhoto = fn; }, current: () => ({ path: "/p/s/DSC_0001.JPG" }), showCrop() {} };
+  initCritics({ store: { get: () => ({}) }, legacy: { showToast() {} }, viewer, doc: page.doc, win: page.win });
+  return { page, calls, show: (path) => onPhoto({ path }) };
+}
+
+const clickOn = (el, dataset) => el.dispatch("click", { target: { closest: (sel) => {
+  const name = sel.replace(/^\[data-|\]$/g, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  return name in dataset ? { dataset, getAttribute: (k) => (k === "aria-pressed" ? dataset.pressed || "false" : null) } : null;
+} } });
+
+test("the viewer's panel: the shown shot's review, and the outcome buttons", async () => {
+  const { page, calls, show } = panelPage({ "/api/ai/critics/outcome": { outcomes: [{ kind: "new_edit" }, { kind: "another_use" }],
+    tally: { reviews: 3, changed_pick: 1, new_edit: 1, another_use: 1, disagree: 0 } } });
+  show("/p/s/DSC_0001.JPG");
+  await settle();
+  const body = page.els["ps-viewer-critics-body"];
+  assert.equal(page.els["ps-viewer-critics"].hidden, false);
+  assert.match(body.innerHTML, /\u2691 split/);
+  clickOn(body, { criticsOutcome: "another_use" });
+  await settle();
+  const posted = calls.find((c) => c[1] === "/api/ai/critics/outcome");
+  assert.deepEqual(posted[2], { review_id: "r1", file: "/p/s/DSC_0001.JPG", kind: "another_use", on: true, note: null });
+  assert.match(body.innerHTML, /1 another use/);
+});
+
+test("Argue it out starts round 2 for that use, then shows it", async () => {
+  const { page, calls, show } = panelPage({ "/api/ai/critics/argue": { job_id: "j2" },
+                                            "/api/status/j2": { status: "done", result: {} } });
+  show("/p/s/DSC_0001.JPG");
+  await settle();
+  clickOn(page.els["ps-viewer-critics-body"], { criticsArgue: "fine_art" });
+  await settle(10);
+  const argue = calls.find((c) => c[1] === "/api/ai/critics/argue");
+  assert.deepEqual(argue[2], { review_id: "r1", file: "/p/s/DSC_0001.JPG", purpose: "fine_art" });
+  assert.ok(calls.filter((c) => c[1].startsWith("/api/ai/critics?")).length >= 2);     // (reloaded after)
+});

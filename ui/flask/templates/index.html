@@ -1384,6 +1384,7 @@
                     <button type="button" class="ps-link-button" data-action="copy" title="Copy the selected photos into another folder (makes copies; nothing to undo)">Copy selected to…</button>
                     <button type="button" class="ps-link-button" data-action="copy-noloc" title="Copy the selected photos without GPS or place names, to share them (the originals keep theirs; each copy is checked)">Copy without location…</button>
                     <button type="button" class="ps-link-button" data-action="rank" disabled>Rank with AI…</button>
+                    <button type="button" class="ps-link-button" data-action="critics" disabled>Ask the critics…</button>
                 </div>
             </div>
             <div class="photo-thumbs-grid ps-grid" id="photo-thumbs-grid" role="listbox" aria-multiselectable="true"
@@ -1426,6 +1427,8 @@
                     </label>
                     <span class="ps-cull-spacer"></span>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-rank" disabled>Rank with AI</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-critics" disabled
+                            title="Ask three critics about the focused shot, or this scene's picks">Ask the critics…</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-pick-best" disabled
                             title="Pick the sharpest shot of every scene (5 stars when there's no library catalog)">Pick suggested best</button>
                     <button type="button" class="btn btn-sm btn-outline-danger" id="ps-cull-move-rejects" disabled
@@ -1455,6 +1458,10 @@
                         <div class="ps-cull-name" id="ps-cull-name"></div>
                         <div class="ps-cull-facts" id="ps-cull-facts"></div>
                         <button type="button" class="ps-link-button" id="ps-cull-elsewhere" hidden>≈ 0 elsewhere</button>
+                        <details class="ps-cull-critics-drawer" id="ps-cull-critics-drawer">
+                            <summary>Critics</summary>
+                            <div class="ps-critics-panel" id="ps-cull-critics-body"></div>
+                        </details>
                     </div>
                 </div>
             </div>
@@ -1700,6 +1707,60 @@
         <button type="button" class="btn btn-primary-ps" id="ps-rank-go" hidden>Rank</button>
     </div>
 </dialog>
+<dialog class="ps-dialog ps-critics-dialog" id="ps-critics" aria-labelledby="ps-critics-title">
+    <!-- Three critics (critics.js): Claude, GPT and Gemini judge one picture of each shot, blind -->
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-critics-title"><i class="bi bi-people" aria-hidden="true"></i> Ask the critics</h2>
+        <button type="button" class="ps-icon-button" id="ps-critics-close" aria-label="Close" title="Close">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </div>
+    <section class="ps-dialog-section" id="ps-critics-scope" hidden>
+        <label class="ps-critics-choice"><input type="radio" name="ps-critics-scope" id="ps-critics-scope-shot" checked> This shot</label>
+        <label class="ps-critics-choice"><input type="radio" name="ps-critics-scope" id="ps-critics-scope-picks">
+            <span id="ps-critics-scope-picks-label">This scene's picks</span></label>
+    </section>
+    <section class="ps-dialog-section">
+        <h3 class="ps-dialog-subtitle">Uses</h3>
+        <div class="ps-critics-uses">
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-fine_art"> Fine art or exhibition</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-stock"> Commercial stock</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-advertising"> Advertising, cover or web hero</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-editorial"> Editorial or documentary</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-travel"> Travel and destination</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-large_print"> Large print or wall decor</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-wildlife"> Wildlife or natural history</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-social"> Social feed or thumbnail</label>
+            <label class="ps-critics-use"><input type="checkbox" id="ps-critics-use-wallpaper"> Wallpaper or ambient display</label>
+            <label class="ps-critics-use ps-critics-use-wide"><input type="checkbox" id="ps-critics-use-portfolio" disabled>
+                <span id="ps-critics-use-portfolio-label">Portfolio or sequence</span></label>
+            <span class="ps-critics-use ps-critics-use-wide"><label><input type="checkbox" id="ps-critics-use-brief"> Brief:</label>
+                <select id="ps-critics-brief" class="form-select form-select-sm" aria-label="Saved brief"></select>
+                <button type="button" class="ps-link-button" id="ps-critics-brief-new">New brief…</button></span>
+        </div>
+    </section>
+    <section class="ps-dialog-section">
+        <h3 class="ps-dialog-subtitle">Picture</h3>
+        <label class="ps-critics-choice"><input type="radio" name="ps-critics-pic" id="ps-critics-pic-camera" checked> Camera preview</label>
+        <label class="ps-critics-choice"><input type="radio" name="ps-critics-pic" id="ps-critics-pic-edit"> Finished edit</label>
+        <span class="ps-dialog-help" id="ps-critics-pic-note"></span>
+    </section>
+    <section class="ps-dialog-section">
+        <h3 class="ps-dialog-subtitle">Critics</h3>
+        <p class="ps-critics-who" id="ps-critics-who"></p>
+        <p class="ps-dialog-help" id="ps-critics-sent"></p>
+        <p class="ps-critics-estimate" id="ps-critics-estimate"></p>
+        <label class="ps-critics-choice"><input type="checkbox" id="ps-critics-argue">
+            <span id="ps-critics-argue-label">Also argue out flagged uses</span></label>
+        <label class="ps-critics-choice" id="ps-critics-consent-row" hidden><input type="checkbox" id="ps-critics-consent">
+            I agree to send these pictures to the critics (asked once; Settings › AI to change)</label>
+        <p class="ps-critics-status" id="ps-critics-status" role="status" aria-live="polite"></p>
+    </section>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-critics-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary-ps" id="ps-critics-go" disabled>Ask</button>
+    </div>
+</dialog>
 <dialog class="ps-dialog ps-raw-refusal" id="ps-raw-refusal" aria-labelledby="ps-raw-refusal-title">
     <!-- Protect RAW originals (rawrefusal.js): a run that would change a refused camera file -->
     <div class="ps-dialog-header">
@@ -1919,7 +1980,8 @@
         <button type="button" class="ps-icon-btn" id="ps-viewer-close" aria-label="Close the viewer" title="Close (Esc)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
     </div>
     <div class="ps-viewer-body">
-        <div class="ps-viewer-stage"><img id="ps-viewer-img" alt=""></div>
+        <div class="ps-viewer-stage" id="ps-viewer-stage"><img id="ps-viewer-img" alt="">
+            <div class="ps-viewer-crop" id="ps-viewer-crop" hidden aria-hidden="true"></div></div>
         <aside class="ps-viewer-side" aria-label="Photo details">
             <div class="ps-viewer-line" id="ps-viewer-line"></div>
             <div class="ps-viewer-edit" id="ps-viewer-edit">
@@ -1949,6 +2011,14 @@
                 <div class="ps-viewer-hidden" id="ps-viewer-hidden" aria-live="polite" hidden></div>
                 <div class="ps-viewer-status" id="ps-viewer-status" aria-live="polite"></div>
             </div>
+            <section class="ps-viewer-critics" id="ps-viewer-critics" aria-labelledby="ps-viewer-critics-label" hidden>
+                <div class="ps-viewer-critics-top">
+                    <div class="ps-viewer-label" id="ps-viewer-critics-label">Critics</div>
+                    <button type="button" class="ps-link-button" id="ps-viewer-critics-ask"
+                            title="Ask three critics about this shot">Critics…</button>
+                </div>
+                <div class="ps-critics-panel" id="ps-viewer-critics-body"></div>
+            </section>
             <section class="ps-viewer-similar" id="ps-viewer-similar" aria-labelledby="ps-viewer-similar-label" hidden>
                 <div class="ps-viewer-label" id="ps-viewer-similar-label">Similar</div>
                 <ul class="ps-viewer-similar-list" id="ps-viewer-similar-list"></ul>
