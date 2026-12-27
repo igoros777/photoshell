@@ -130,6 +130,39 @@ export function similarRows(data) {
   }));
 }
 
+// Protect RAW originals: a field "Hidden in PhotoShell" (its camera file still holds a value), or one
+// another app gave a new value after it was hidden (a conflict)
+const HIDDEN_LABELS = {
+  caption: "Caption", headline: "Headline", keywords: "Keywords", rating: "Rating", gps: "GPS position",
+  city: "City", state: "State", country: "Country", copyright: "Copyright", creator: "Creator", credit: "Credit",
+  title: "Title", source: "Source", creator_contact: "Creator's contact", alt_text: "Alt text",
+  sublocation: "Sublocation",
+};
+
+export function isCameraFile(path) {
+  return /\.(nef|nrw|cr2|cr3|arw|orf|raf|rw2|pef|srw|x3f|dng)$/i.test(path || "");
+}
+
+export function fieldState(summary, field) {
+  if ((summary.conflicts || []).includes(field)) return "conflict";
+  if ((summary.hidden || []).includes(field)) return "hidden";
+  return "shown";
+}
+
+export function hiddenRows(summary) {
+  return (summary.hidden || []).map((field) => {
+    const label = HIDDEN_LABELS[field] || field;
+    if (fieldState(summary, field) === "conflict") {
+      return { field, label, text: "Changed outside PhotoShell",
+               note: "Hidden in PhotoShell, then given a new value by another app",
+               actions: [{ label: "Keep hidden", fields: { conflict: { field, choice: "keep" } } },
+                         { label: "Use the new value", fields: { conflict: { field, choice: "use" } } }] };
+    }
+    return { field, label, text: "Hidden in PhotoShell", note: "Other apps reading the camera file may still see it",
+             actions: [{ label: "Restore", fields: { restore: field } }] };
+  });
+}
+
 export function initViewer({ store, legacy, grid, edits = null, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const root = $("ps-viewer");
@@ -565,6 +598,7 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
   // fields wait, read-only, for its metadata
   function clear(item) {
     suggestion = null;
+    renderHidden(null);
     photo = { ...seedFromItem(item), ...(overrides.get(item.path) || {}) };
     setEnabled(!!edits, { fields: false });
     render();
@@ -584,7 +618,48 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
     }
   });
 
+  // Protect RAW originals: the fields hidden in PhotoShell, each with Restore (or a conflict's two choices)
+  const hiddenBox = $("ps-viewer-hidden");
+  function renderHidden(summary) {
+    if (!hiddenBox) return;
+    const rows = summary ? hiddenRows(summary) : [];
+    hiddenBox.hidden = !rows.length;
+    hiddenBox.innerHTML = rows.map((r, i) => `
+      <div class="ps-viewer-hidden-row${r.actions.length > 1 ? " ps-viewer-hidden-conflict" : ""}">
+        <div><strong>${escapeHtml(r.label)}</strong> \u00b7 ${escapeHtml(r.text)}
+          <span class="ps-viewer-hidden-note">${escapeHtml(r.note)}</span></div>
+        <div class="ps-viewer-hidden-actions">${r.actions.map((a, j) => `
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-row="${i}" data-action="${j}"
+                  ${edits ? "" : "disabled"}>${escapeHtml(a.label)}</button>`).join("")}</div>
+      </div>`).join("");
+    hiddenBox.onclick = (e) => {
+      const button = e.target.closest && e.target.closest("button[data-row]");
+      if (!button) return;
+      const action = rows[Number(button.dataset.row)].actions[Number(button.dataset.action)];
+      markerAct(action.fields, action.label === "Restore" ? "Restored" : "Saved");
+    };
+  }
+
+  // A marker change (Restore, Keep hidden, Use the new value): a recorded run like any edit; the panel
+  // then reads the photo again
+  async function markerAct(fields, okText) {
+    if (!photo || !edits) return;
+    const path = photo.path;
+    const library = store.get().library || "";
+    setStatus("Saving\u2026");
+    const pending = edits.push({ kind: "fields", fields, paths: [path], root: rootFor(), library,
+                                 includeOriginals: store.get().showOriginals });
+    history.record({ path, library, done: pending.then((r) => (r.ok && r.runId ? [{ runId: r.runId, dir: r.dir }] : [])) });
+    const result = await pending;
+    if (result.error) setStatus(result.error, "error");
+    else setStatus(okText, "", { undo: true });
+    reload(path);
+    legacy.refreshRuns();
+    doc.dispatchEvent(new CustomEvent("ps:edited", { detail: { paths: [path], change: null } }));
+  }
+
   function load(item, summary) {
+    renderHidden(summary);
     const m = summary.metadata || {};
     const rating = Number(m.Rating);
     photo = {
@@ -638,6 +713,8 @@ function initEditor({ store, legacy, edits, viewerRoot, reload, doc }) {
       const text = !warned ? "Saved" : warned.warning.startsWith("Saved") ? warned.warning
         : "Saved, but " + warned.warning.toLowerCase();
       setStatus(text, warned ? "warning" : "", { undo: true });
+      // a camera file's clear may have hidden a field (Protect RAW originals), a set unhidden one
+      if (isCameraFile(path) && !inflight.get(path)) reload(path);
     }
     legacy.refreshRuns();
     // the tiles show what was saved: after a failure they read the photo again

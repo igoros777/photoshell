@@ -17,7 +17,9 @@ import os
 import threading
 import time
 
+import raw_policy
 import runs
+import sidecars
 import snapshots
 
 def canonical(path):
@@ -91,15 +93,52 @@ def compute_changes(run, progress=None):
             entry["kept_rel"] = rel
     snapshots.write_changes(os.path.join(d, "changes.json.gz"), changes)
     os.unlink(before_path)
+    markers = _marker_changes(run, final)
+    changed_paths = {c.get("new_path") or c["path"] for c in changes if c["tags"] or c.get("kept")}
+    marked = {os.path.join(m["folder"], m["name"]) for m in markers}
+    marked = {p for p in marked if p not in changed_paths and sidecars.sidecar_path(p) not in changed_paths}
     run["counts"] = {
-        "changed": sum(1 for c in changes if c["tags"] or c.get("kept")),
+        "changed": sum(1 for c in changes if c["tags"] or c.get("kept")) + len(marked),
         "renamed": sum(1 for c in changes if c.get("new_path")),
         "skipped": run.get("counts", {}).get("skipped", 0),
     }
-    run["has_changes"] = bool(changes)
+    run["has_changes"] = bool(changes) or bool(markers)
     run["sync_kept"] = os.path.isdir(kept_root)
     runs.save_run(run)
     return changes
+
+
+def _marker_changes(run, final):
+    """The run's changes of "Hidden in PhotoShell" markers (Protect RAW originals), saved as markers.json:
+    its folders' markers when it started against now (and the folders its renames moved photos to)."""
+    d = runs.run_dir(run)
+    path = os.path.join(d, "markers_before.json")
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+            before = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    rp = raw_policy.lib()
+    extra = {os.path.dirname(p) for p in final.values()} - set(before)
+    after = rp.folders_state(sorted(set(before) | extra))
+    for folder in extra:
+        # a folder the run only renamed photos into: its other photos' markers aren't the run's doing
+        arrived = {os.path.basename(p) for p in final.values() if os.path.dirname(p) == folder}
+        before[folder] = {n: f for n, f in after[folder].items() if n not in arrived}
+    changes = rp.marker_diff(before, after)
+    with open(os.path.join(d, "markers.json"), "w", encoding="utf-8", errors="surrogateescape") as fh:
+        json.dump(changes, fh, ensure_ascii=False)
+    os.unlink(path)
+    return changes
+
+
+def read_marker_changes(run):
+    try:
+        with open(os.path.join(runs.run_dir(run), "markers.json"), encoding="utf-8", errors="surrogateescape") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
 
 
 class SnapshotCancelled(Exception):
@@ -107,10 +146,11 @@ class SnapshotCancelled(Exception):
 
 
 class RunRecorder:
-    def __init__(self, run, files, writes=True):
+    def __init__(self, run, files, writes=True, marker_folders=()):
         self.run = run
         self.files = files
         self.writes = writes
+        self.marker_folders = set(marker_folders)
         self.dir = runs.run_dir(run)
         self._lock = threading.Lock()
 
@@ -130,10 +170,19 @@ class RunRecorder:
             return
         data, skipped = snapshots.snapshot(self.files, progress=progress)
         snapshots.write_snapshot(os.path.join(self.dir, "before.json.gz"), data)
+        # the folders' "Hidden in PhotoShell" markers too (Protect RAW originals): undone with the files
+        folders = sorted({os.path.dirname(f) for f in self.files} | self.marker_folders)
+        with open(os.path.join(self.dir, "markers_before.json"), "w", encoding="utf-8",
+                  errors="surrogateescape") as fh:
+            json.dump(raw_policy.lib().folders_state(folders), fh, ensure_ascii=False)
         self.run["counts"]["skipped"] = len(skipped)
         self.run["unrecorded"] = skipped
-        # XMP sidecars the run may create (an edit of an ingested RAW): undo removes them
-        self.run["created_ok"] = [f for f in self.files if f.lower().endswith(".xmp") and not os.path.exists(f)]
+        # XMP sidecars the run may create (an edit of an ingested RAW, a protected RAW's first step on an
+        # allowed shoot): undo removes them
+        made = [f for f in self.files if f.lower().endswith(".xmp") and not os.path.exists(f)]
+        made += [sidecars.sidecar_path(f) for f in self.files
+                 if sidecars.is_raw(f) and not os.path.exists(sidecars.sidecar_path(f))]
+        self.run["created_ok"] = sorted(set(made))
         runs.save_run(self.run)
 
     def on_rename(self, frm, to):

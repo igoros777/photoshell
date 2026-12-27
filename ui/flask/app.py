@@ -48,6 +48,7 @@ import run_recorder
 import listing
 import picks
 import ai_keys
+import raw_policy
 import runs
 import user_settings
 import mounts
@@ -264,6 +265,12 @@ def _handle_machine_line(job_id, step_index, line):
     suggest = _parse_at_line(line, "suggest")
     if suggest is not None:
         _keep_suggestion(job_id, suggest)
+        return True
+    refused = _parse_at_line(line, "refused")
+    if refused is not None and isinstance(refused.get("file"), str):
+        hook = job_manager.hook(job_id, "on_refused")
+        if hook:
+            hook(refused)
         return True
     for kind in ("ingest", "ingest-summary", "ingested"):
         item = _parse_at_line(line, kind)
@@ -905,9 +912,70 @@ def _originals_env(job_id, folder):
     and rejects folders out always ("ci": on a case-insensitive volume, any spelling counts)."""
     from functions.constants import case_insensitive
     mode = "ci" if case_insensitive(folder) else "1"
+    # (Protect RAW originals: "Leave these out and run" — the steps skip the refused camera files)
+    leave_out = {"PHOTOSHELL_RAW_LEAVE_OUT": "1"} if job_manager.hook(job_id, "raw_leave_out") else {}
     if job_manager.hook(job_id, "include_originals"):
-        return {"PHOTOSHELL_SKIP_ORIGINALS": "0", "PHOTOSHELL_SKIP_REJECTS": mode}
-    return {"PHOTOSHELL_SKIP_ORIGINALS": mode, "PHOTOSHELL_SKIP_REJECTS": mode}
+        return dict(leave_out, PHOTOSHELL_SKIP_ORIGINALS="0", PHOTOSHELL_SKIP_REJECTS=mode)
+    return dict(leave_out, PHOTOSHELL_SKIP_ORIGINALS=mode, PHOTOSHELL_SKIP_REJECTS=mode)
+
+
+# Steps whose writes follow Protect RAW originals' write rule: a refused camera file stops them (Summary
+# skips protected camera files, Geo Rename and Sync change names and exports only)
+RAW_GATED_STEPS = frozenset([
+    "enable_edit_metadata", "enable_gps_gap_fill", "enable_gps_set_loc", "enable_annotate_desc",
+    "enable_annotate_kw", "enable_annotate_hl", "enable_metadata_replace", "enable_metadata_copyright",
+    "enable_scrub", "enable_metadata_consistency",
+])
+
+
+def _raw_refusals(steps, data, folders, files_by_folder):
+    """The camera files a run would change that Protect RAW originals refuses ([{file, reason, switch,
+    shoot}]): the ticked photos, else each folder's files as the writing steps see them."""
+    rp = raw_policy.lib()
+    if not rp.protected():
+        return []
+    gated = [s for s in steps if s.get("writes") and s["key"] in RAW_GATED_STEPS
+             and "--restore" not in s["cmd"] and "--conflict" not in s["cmd"]]
+    if not gated:
+        return []
+    recursive = any(s.get("recursive") for s in gated)
+    if any(not s.get("takes_files") for s in gated):
+        files_by_folder = None          # (e.g. Consistency: it works on the whole folder, ticked or not)
+    skip = data.get("include_originals") is not True
+    candidates, seen = [], set()
+    if isinstance(data.get("edit_values"), list):
+        named = [_normalize_browser_path(str(v.get("file") or "")) for v in data["edit_values"] if isinstance(v, dict)]
+    else:
+        named = None
+    for folder in folders:
+        files = named
+        if files is None and files_by_folder is not None:
+            files = files_by_folder.get(os.path.realpath(folder)) or []
+        for path in run_recorder.target_files(folder, recursive, files, skip_originals=skip):
+            if rp.is_camera_file(path) and path not in seen:
+                seen.add(path)
+                candidates.append(path)
+    found = rp.refused(candidates)
+    if any(s["key"] == "enable_scrub" for s in gated):
+        listed = {f["file"] for f in found}
+        found += [f for f in rp.refused(candidates, in_file=True) if f["file"] not in listed]
+    return found
+
+
+def _raw_refused_response(found, data):
+    """None when the run may go on (nothing refused, or the user chose to leave exactly these out), else
+    the 409 the page answers with its dialog. Sets data["_raw_leave_out"]."""
+    if not found:
+        return None
+    left = data.get("exclude_refused")
+    if isinstance(left, list):
+        left = {run_recorder.canonical(_normalize_browser_path(str(p))) for p in left}
+        if {run_recorder.canonical(f["file"]) for f in found} <= left:
+            data["_raw_leave_out"] = True
+            return None
+    return jsonify({"refused": found,
+                    "error": "%d camera file(s) this run would change are protected (Protect RAW originals)"
+                             % len(found)}), 409
 
 
 def _edit_request_error(data):
@@ -1026,7 +1094,20 @@ def _add_copies(data):
 
 
 def _edit_fields_error(fields):
-    """Why one photo's (or every photo's) edit fields are invalid, or None."""
+    """Why one photo's (or every photo's) edit fields are invalid, or None. Protect RAW originals adds two
+    that stand alone: {"restore": FIELD} (a field hidden in PhotoShell shows again) and {"conflict":
+    {"field", "choice": "keep"|"use"}} (a value set outside PhotoShell after hiding)."""
+    if isinstance(fields, dict) and ("restore" in fields or "conflict" in fields):
+        known = set(raw_policy.lib().FIELDS)
+        if len(fields) != 1:
+            return "restore and conflict stand alone in edit_fields"
+        if "restore" in fields:
+            return None if fields["restore"] in known else "restore names a field: %s" % ", ".join(sorted(known))
+        conflict = fields["conflict"]
+        if (not isinstance(conflict, dict) or conflict.get("field") not in known
+                or conflict.get("choice") not in ("keep", "use")):
+            return "conflict is {field, choice: keep or use}"
+        return None
     if not isinstance(fields, dict) or not fields:
         return "edit_fields must name at least one of headline, caption, keywords, rating, gps"
     unknown = set(fields) - {"headline", "caption", "keywords", "rating", "gps"}
@@ -1422,6 +1503,11 @@ def _build_step(key, data):
             return {"label": "Edit metadata", "cmd": ["bash", _script("edit_metadata.sh")], "takes_values": True}
         fields = data.get("edit_fields") or {}
         cmd = ["bash", _script("edit_metadata.sh")]
+        if "restore" in fields:
+            return {"label": "Edit metadata", "cmd": cmd + ["--restore", fields["restore"]]}
+        if "conflict" in fields:
+            return {"label": "Edit metadata",
+                    "cmd": cmd + ["--conflict", fields["conflict"]["field"], fields["conflict"]["choice"]]}
         for name in ("headline", "caption"):
             if name in fields:
                 cmd += ["--" + name, fields[name]]
@@ -1905,6 +1991,34 @@ def api_ai_rankings():
     import ranking
     paths = [_normalize_browser_path(p) for p in request.args.getlist("paths")]
     return jsonify({"result": ranking.lookup(paths)})
+
+
+@app.route("/api/raw/shoots", methods=["GET", "POST"])
+def api_raw_shoots():
+    """Protect RAW originals' per-shoot switches: GET lists the shoots with one on; POST {path, sidecars?,
+    dng_inside?} sets a shoot's (the shoot holding ``path``)."""
+    rp = raw_policy.lib()
+    if request.method == "GET":
+        out = []
+        for shoot in user_settings.load()["raw_shoots"]:
+            policy = rp.shoot_policy(shoot) if os.path.isdir(shoot) else {}
+            if any(policy.values()):
+                out.append({"shoot": shoot, **policy})
+        return jsonify({"shoots": out})
+    body = request.get_json(silent=True) or {}
+    path = _normalize_browser_path(str(body.get("path") or ""))
+    switches = {k: v for k, v in body.items() if k != "path"}
+    if not path or not os.path.exists(path):
+        return jsonify({"error": "No such photo or folder"}), 400
+    if set(switches) - {"sidecars", "dng_inside"} or not all(isinstance(v, bool) for v in switches.values()):
+        return jsonify({"error": "The switches are sidecars and dng_inside (true or false)"}), 400
+    policy = rp.set_shoot_policy(path, **switches)
+    shoot = rp.shoot_of(path)
+    shoots = [s for s in user_settings.load()["raw_shoots"] if s != shoot]
+    if any(policy.values()):
+        shoots.append(shoot)
+    user_settings.save({"raw_shoots": shoots})
+    return jsonify({"shoot": shoot, **policy})
 
 
 @app.route("/api/user_settings", methods=["GET", "POST"])
@@ -4228,10 +4342,15 @@ def api_file_metadata():
                     out["rating"] = listing._rating(side_record["XMP-xmp:Rating"])
             return jsonify(dict(out, pick=_pick_of(filepath)))
         if group == "summary":
+            side_record = sidecars.read([filepath]).get(filepath, {}) if side else {}
             if side:
-                record = sidecars.overlay(record, sidecars.read([filepath]).get(filepath, {}))
+                record = sidecars.overlay(record, side_record)
+            # Protect RAW originals' read rule: a field hidden in PhotoShell isn't shown
+            record = sidecars.resolve({filepath: record}, {filepath: side_record})[filepath]
+            hidden, conflicts = record.pop("_hidden", []), record.pop("_conflicts", [])
             return jsonify({"group": group, "metadata": record, "pick": _pick_of(filepath),
-                            "sidecar": os.path.basename(side) if side else None})
+                            "sidecar": os.path.basename(side) if side else None,
+                            "hidden": hidden, "conflicts": conflicts})
         return jsonify({"group": group, "metadata": record})
     except ExifToolError as exc:
         if "timed out" in str(exc):
@@ -4604,6 +4723,9 @@ def _api_run(temp):
             return jsonify({"error": str(exc)}), 400
         if files_by_folder is not None and not any(files_by_folder.values()):
             return jsonify({"error": "No photos are ticked"}), 400
+        refused = _raw_refused_response(_raw_refusals(steps, data, valid_folders, files_by_folder), data)
+        if refused:
+            return refused
         writes = any(s.get("writes") for s in steps)
         if photo_dir and writes and not data.get("no_undo"):
             without = [f for f in [photo_dir] + list(valid_folders) if not runs.can_record(f)]
@@ -4614,7 +4736,8 @@ def _api_run(temp):
                 "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
                 lock="exclusive" if photo_dir else None,
                 current_folder=0, folders=folder_info, library=library,
-                include_originals=data.get("include_originals") is True)
+                include_originals=data.get("include_originals") is True,
+                raw_leave_out=data.get("_raw_leave_out") is True)
         except FolderBusy as busy:
             return _busy_response(busy)
         project_run = None
@@ -4655,6 +4778,10 @@ def _api_run(temp):
     ticked = (files_by_folder or {}).get(os.path.realpath(photo_dir)) if files_by_folder is not None else None
     if files_by_folder is not None and not ticked:
         return jsonify({"error": "No photos are ticked"}), 400
+    if photo_dir:
+        refused = _raw_refused_response(_raw_refusals(steps, data, [photo_dir], files_by_folder), data)
+        if refused:
+            return refused
     writes = any(s.get("writes") for s in steps)
     if photo_dir and writes and not data.get("no_undo") and not runs.can_record(photo_dir):
         return _needs_confirm_response()
@@ -4662,7 +4789,8 @@ def _api_run(temp):
         job_id = job_manager.create(
             "pipeline", [s["label"] for s in steps], folder=photo_dir or None,
             lock="exclusive" if photo_dir else None, library=library,
-            include_originals=data.get("include_originals") is True)
+            include_originals=data.get("include_originals") is True,
+            raw_leave_out=data.get("_raw_leave_out") is True)
     except FolderBusy as busy:
         return _busy_response(busy)
     if ai_dirs:
@@ -4836,6 +4964,27 @@ def _same_value(a, b):
         return str(a) == str(b)
 
 
+def _raw_targets(rows):
+    """Preview rows of a protected camera file say where the change goes (``to``: its sidecar), and a
+    removal there is a field hidden in PhotoShell."""
+    rp = raw_policy.lib()
+    if not rp.protected():
+        return rows
+    kinds = {}
+    for row in rows:
+        path = row["file"]
+        if not rp.is_camera_file(path):
+            continue
+        if path not in kinds:
+            kinds[path] = rp.write_target(path)
+        target = kinds[path]
+        if target["kind"] == "sidecar":
+            row["to"] = os.path.basename(target["path"])
+            if row.get("new") is None and not row.get("ai") and not row.get("note") and row["tag"] != "FileName":
+                row["note"] = "hidden in PhotoShell"
+    return rows
+
+
 def _preview_rows(folder, step_label, plans, renames):
     """Plan lines + renames -> table rows with current values; no-op rows dropped."""
     merged = {}
@@ -4918,13 +5067,17 @@ def _preview_steps(job_id, folder, steps, sections, rows):
         elif not step["writes"]:
             section["note"] = "doesn't change photos"
         else:
-            plans, renames = [], []
+            plans, renames, refused = [], [], []
             job_manager.update(job_id, on_plan=lambda _i, plan: plans.append(plan),
-                               on_rename=lambda frm, to: renames.append((frm, to)))
+                               on_rename=lambda frm, to: renames.append((frm, to)),
+                               on_refused=lambda item: refused.append(item))
             cmd = step["cmd"][:2] + ["-n"] + step["cmd"][2:]
             rc = _run_step(job_id, i, cmd, folder, _originals_env(job_id, folder))
-            step_rows = _preview_rows(folder, step["label"], plans, renames)
+            step_rows = _raw_targets(_preview_rows(folder, step["label"], plans, renames))
             section["rows_total"] = len(step_rows)
+            if refused:
+                # (Protect RAW originals: left out of the plan; Run asks what to do with them)
+                section["refused"] = list({item["file"]: item for item in refused}.values())
             if rc not in (0, PARTIAL_FAILURE_EXIT):
                 section["error"] = "the dry run failed (exit %d); see the log" % rc
             rows.extend(step_rows)
@@ -5498,13 +5651,45 @@ def api_copy_files():
         return jsonify({"error": error or "Choose where to copy the photos"}), 400
     if ".photoshell" in os.path.realpath(dest).split(os.sep):
         return jsonify({"error": "Photos can't be copied into PhotoShell's own .photoshell folder"}), 400
+    without = body.get("without_location") is True
     try:
         job_id = job_manager.create("copy", ["Copy photos"], folder=dest, lock="exclusive",
-                                    log="Copying %d photo(s) to %s\n" % (len(files), dest))
+                                    log="Copying %d photo(s) to %s%s\n" % (len(files), dest,
+                                                                         " without location" if without else ""))
     except FolderBusy as busy:
         return _busy_response(busy)
-    job_manager.start_thread(job_id, _copy_files_job, job_id, files, dest)
+    job_manager.start_thread(job_id, _copy_files_job, job_id, files, dest, without)
     return jsonify({"job_id": job_id}), 202
+
+
+# Copy without location: what a copy loses (never the original), and how it is checked afterwards
+LOCATION_DELETIONS = ["-gps:all=", "-XMP-exif:GPS*=", "-XMP-iptcExt:LocationShown=",
+                      "-XMP-iptcExt:LocationCreated=", "-IPTC:City=", "-IPTC:Province-State=",
+                      "-IPTC:Country-PrimaryLocationName=", "-IPTC:Country-PrimaryLocationCode=",
+                      "-IPTC:Sub-location=", "-XMP-photoshop:City=", "-XMP-photoshop:State=",
+                      "-XMP-photoshop:Country=", "-XMP-iptcCore:Location=", "-XMP-iptcCore:CountryCode=",
+                      "-IPTC:ContentLocationName=", "-IPTC:ContentLocationCode=", "-MakerNotes:GPS*="]
+_LOCATION_NAMES = re.compile(r"^(GPS.*|City|Province-State|State|Country.*|Sub-location|Location.*|"
+                             r"ContentLocation.*)$")
+
+
+def _strip_location(path):
+    """Remove GPS and location fields from a copy (or its sidecar's copy); [Group:Tag] still there after."""
+    subprocess.run(["exiftool", "-q", "-q", "-m", "-overwrite_original"] + LOCATION_DELETIONS + [path],
+                   capture_output=True, timeout=120)
+    proc = subprocess.run(["exiftool", "-j", "-G1", "-a", "-q", "-q", path], capture_output=True, timeout=120)
+    try:
+        record = (json.loads(proc.stdout.decode("utf-8", "replace") or "[]") or [{}])[0]
+    except ValueError:
+        return ["(couldn't be read back)"]
+    left = []
+    for key in record:
+        group, _sep, name = key.rpartition(":")
+        if group in ("File", "System", "ExifTool", "Composite", "") or key == "SourceFile":
+            continue
+        if _LOCATION_NAMES.match(name):
+            left.append(key)
+    return left
 
 
 def _copy_one(raw, dest):
@@ -5541,9 +5726,11 @@ def _copy_one(raw, dest):
     return target, None
 
 
-def _copy_files_job(job_id, files, dest):
-    """The copy job: one photo at a time, with progress; the result goes in the job."""
-    copied, skipped = [], []
+def _copy_files_job(job_id, files, dest, without_location=False):
+    """The copy job: one photo at a time, with progress; the result goes in the job. ``without_location``:
+    each copy (and its sidecar's) loses its location fields and is read back for any left."""
+    import sidecars
+    copied, skipped, located = [], [], []
     total = len(files)
     crashed = True                  # until the loop ends normally
     try:
@@ -5553,6 +5740,13 @@ def _copy_files_job(job_id, files, dest):
             target, reason = _copy_one(raw, dest)
             if target:
                 copied.append(target)
+                if without_location:
+                    for path in [target] + [p for p in [sidecars.sidecar_of(target)] if p]:
+                        left = _strip_location(path)
+                        if left:
+                            located.append({"file": path, "fields": left})
+                            job_manager.append(job_id, "Still has a location: %s (%s)\n"
+                                               % (os.path.basename(path), ", ".join(left)))
             else:
                 skipped.append({"path": raw if reason == "not a valid path" else _display_path(raw),
                                 "reason": reason})
@@ -5561,8 +5755,13 @@ def _copy_files_job(job_id, files, dest):
         crashed = False
     finally:
         job_manager.append(job_id, "Copied %d, skipped %d\n" % (len(copied), len(skipped)))
-        job_manager.update(job_id, result={"copied": len(copied), "files": copied, "skipped": skipped,
-                                           "dest": dest})
+        result = {"copied": len(copied), "files": copied, "skipped": skipped, "dest": dest}
+        if without_location:
+            result["still_located"] = located
+            if located:
+                with job_manager.edit(job_id) as job:
+                    job["warnings"] = job.get("warnings", 0) + 1
+        job_manager.update(job_id, result=result)
         if crashed:
             job_manager.update(job_id, status="failed")      # (the error itself goes to the log)
         elif not _cancel_requested(job_id):
@@ -6155,7 +6354,9 @@ def _undo_one(job_id, run, undo_run):
     except (OSError, ValueError):
         changes = []
     files = [run_recorder.canonical(c.get("new_path") or c["path"]) for c in changes]
-    recorder = run_recorder.RunRecorder(undo_run, [f for f in files if os.path.exists(f)], writes=True)
+    marker_changes = run_recorder.read_marker_changes(run)
+    recorder = run_recorder.RunRecorder(undo_run, [f for f in files if os.path.exists(f)], writes=True,
+                                        marker_folders={m["folder"] for m in marker_changes})
     with job_manager.edit(job_id) as job:
         job.setdefault("run_ids", []).append(undo_run["id"])
     outcome = "done"
@@ -6175,6 +6376,13 @@ def _undo_one(job_id, run, undo_run):
             for frm, to in result["renames"]:
                 recorder.on_rename(frm, to)
                 _note_rename(job_id, frm, to)
+            if marker_changes and not result.get("cancelled"):
+                # Protect RAW originals' markers: back as they were, where still as the run left them
+                done_markers, changed_since = raw_policy.lib().undo_markers(marker_changes)
+                result["restored_markers"] = len(done_markers)
+                for change in changed_since:
+                    result["skipped"].append({"path": os.path.join(change["folder"], change["name"]),
+                                              "what": "hidden " + change["field"], "reason": "changed since"})
             if result.get("cancelled"):
                 outcome = "cancelled"
                 job_manager.append(job_id, "Undo cancelled: what was restored so far is recorded (and can be undone)\n")
@@ -6267,6 +6475,28 @@ def _run_undo(job_id, run, undo_run):
         _finish_job(job_id, "Undo completed")
 
 
+def _camera_writes(run):
+    """How many camera files undoing ``run`` would write into that Protect RAW originals now keeps as shot
+    (a run from before protection, or its redo); 0 when protection is off."""
+    import snapshots
+    rp = raw_policy.lib()
+    if not rp.protected():
+        return 0
+    if run.get("kind") == "project":
+        total = 0
+        for folder, child_id in run.get("children", []):
+            child = runs.load_run(folder, child_id)
+            if child is not None and not child.get("undone_by"):
+                total += _camera_writes(child)
+        return total
+    try:
+        changes = snapshots.read_changes(os.path.join(runs.run_dir(run), "changes.json.gz"))
+    except (OSError, ValueError):
+        return 0
+    paths = {c.get("new_path") or c["path"] for c in changes if c.get("tags")}
+    return sum(1 for p in paths if rp.is_camera_file(p) and rp.write_target(p)["kind"] != "file")
+
+
 @app.route("/api/runs/<run_id>/undo", methods=["POST"])
 def api_run_undo(run_id):
     """Undo a run (or an undo); returns 202 with the undo job and its run record."""
@@ -6290,6 +6520,12 @@ def api_run_undo(run_id):
     recoverable = os.path.exists(os.path.join(runs.run_dir(run), "before.json.gz"))
     if run.get("kind") != "project" and not run.get("has_changes") and not recoverable:
         return jsonify({"error": "This run changed nothing that can be undone"}), 409
+    if body.get("confirm_camera_writes") is not True:
+        count = _camera_writes(run)
+        if count:
+            return jsonify({"needs_camera_confirm": True, "count": count, "error": (
+                "This undo writes into %d camera files changed before protection was on: their metadata goes "
+                "back, but their bytes won't match the original exactly. Undo anyway?" % count)}), 409
     try:
         job_id = job_manager.create("undo", ["Undo"], folder=folder, lock="exclusive",
                                     library=_library_arg(body.get("library")), undo_of=run_id)
@@ -6585,6 +6821,7 @@ def get_primary_ip():
 
 
 if __name__ == "__main__":
+    user_settings.first_start()        # (Protect RAW originals: written down once, 2.6)
     parser = argparse.ArgumentParser(description="PhotoShell Flask UI")
     parser.add_argument(
         "--primary-ip", action="store_true",

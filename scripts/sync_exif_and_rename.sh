@@ -329,6 +329,16 @@ while IFS= read -r -d '' jpg; do
       FAILED=$((FAILED + 1))
       continue
     fi
+    # what PhotoShell shows for the original: a RAW's sidecar values, fields hidden in PhotoShell left out
+    if { ps_is_raw "$pick" && ps_sidecar_of "$pick" >/dev/null; } \
+       || [[ -f "$(dirname -- "$pick")/.photoshell/hidden.json" ]]; then
+      if ! python3 -I "${_PS_LIB_DIR}/raw_protect.py" apply-view "$pick" "$tmp"; then
+        rm -f -- "$tmp"
+        echo "  ERROR: Failed to give $base the original's sidecar values (export left unchanged)"
+        FAILED=$((FAILED + 1))
+        continue
+      fi
+    fi
 
     if ! touch -r "$pick" "$tmp" 2>/dev/null; then
       echo "  WARN: Failed to sync timestamp from $rel_source"

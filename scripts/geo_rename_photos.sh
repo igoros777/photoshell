@@ -360,9 +360,8 @@ process_photo() {
     return
   fi
 
-  exiftool -P -overwrite_original_in_place \
-    '-XMP-xmpMM:PreservedFileName<${filename;s/\.[^.]*$//}' \
-    "${file}" >/dev/null 2>&1 || true
+  # (the old name: in the file, or a protected camera file's sidecar: common.sh)
+  ps_preserve_name "${file}"
 
   if [[ "${target_dir}" != "." ]]; then
     mkdir -p "${target_dir}"

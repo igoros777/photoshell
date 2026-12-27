@@ -96,7 +96,7 @@ def _read(paths, tags, cached):
                     if len(_cache) >= _CACHE_MAX:
                         _cache.clear()
                     _cache[p] = (key, rec)
-    return out
+    return sidecars.resolve(out)            # (fields hidden in PhotoShell: not cached, a marker may change)
 
 
 def _value(rec, tag):

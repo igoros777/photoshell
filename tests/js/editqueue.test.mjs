@@ -388,3 +388,40 @@ test("editStateEvents: the queue's states reach the page as ps:edit-state, progr
   assert.equal(sent[0].detail.edit, edit);
   assert.deepEqual(sent[1].detail, { state: "idle" });
 });
+
+test("createSender: an undo that would write into camera files asks first (Protect RAW originals)", async () => {
+  const ask = "This undo writes into 2 camera files changed before protection was on: …";
+  const server = fakeServer((url, n) => n === 1 ? [409, { needs_camera_confirm: true, count: 2, error: ask }]
+    : url.startsWith("/api/runs/") ? [202, { job_id: "u1", run_id: "r9" }] : [200, { status: "done", log: "" }]);
+  const asked = [];
+  const yes = createSender({ postRun: null, fetchFn: server.fetchFn, sleep: async () => {},
+                             confirmFn: (text) => { asked.push(text); return true; } });
+  assert.deepEqual(await yes({ kind: "undo", runId: "p1", dir: "/lib" }), { ok: true, runId: "r9", dir: "/lib" });
+  assert.deepEqual(asked, [ask]);
+  assert.deepEqual(server.calls[1], ["/api/runs/p1/undo", { dir: "/lib", confirm_camera_writes: true }]);
+  const again = fakeServer(() => [409, { needs_camera_confirm: true, count: 2, error: ask }]);
+  const no = createSender({ postRun: null, fetchFn: again.fetchFn, confirmFn: () => false });
+  assert.deepEqual(await no({ kind: "undo", runId: "p1", dir: "/lib" }),
+                   { error: "Undo cancelled: the camera files are left as they are" });
+  assert.equal(again.calls.length, 1);
+});
+
+test("createSender: a refused edit asks (allow the shoot) and is sent again (Protect RAW originals)", async () => {
+  const refused = [{ file: "/p/2019 Old/DSC_0001.NEF", switch: "sidecars", shoot: "/p/2019 Old", reason: "An older shoot" }];
+  const bodies = [];
+  const postRun = async (body) => {
+    bodies.push(body);
+    return bodies.length === 1 ? { status: 409, data: { refused, error: "1 camera file(s) … protected" } }
+                               : { status: 200, data: { job_id: null, run_id: null, photo_dir: "/p/2019 Old" } };
+  };
+  const asked = [];
+  const send = createSender({ postRun, askRefused: async (list, opts) => { asked.push([list, opts]); return {}; } });
+  const reply = await send({ kind: "fields", root: "/p/2019 Old", paths: ["/p/2019 Old/DSC_0001.NEF"], fields: { rating: 3 } });
+  assert.equal(reply.ok, true);
+  assert.deepEqual(asked, [[refused, { canLeaveOut: false }]]);
+  assert.equal(bodies.length, 2);
+  const no = createSender({ postRun: async () => ({ status: 409, data: { refused, error: "protected" } }),
+                            askRefused: async () => null });
+  assert.deepEqual(await no({ kind: "fields", root: "/p", paths: ["/p/a.NEF"], fields: { rating: 3 } }),
+                   { error: "protected" });
+});

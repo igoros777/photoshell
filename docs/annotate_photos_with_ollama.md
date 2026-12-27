@@ -187,3 +187,8 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 - `--suggest`: don't write anything; each result is printed as an `@@suggest {"file","field","value","current","model","prompt"}` line (with `PHOTOSHELL_PROGRESS=1`, as the web UI runs it) for PhotoShell's **AI inbox**, where it's shown beside the field's current value to approve, edit or dismiss. Photos whose field is already filled are asked about too (nothing changes without approval). `field` is `caption`, `keywords` (value and current are `", "`-joined lists) or `headline`; `prompt` is the prompt ID, `default` (the built-in prompt) or `custom` (from `--prompt-file`).
 - `--exclude-from FILE`: leave out the photos listed in FILE (full paths, one per line), in either mode. The web UI uses it so a shoot-level run asks the model once per full export, not again for its copies.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).
+
+
+## Protect RAW originals
+
+With Protect RAW originals on, a camera file this step would write is refused before its first write (an older shoot's RAW without a sidecar, a DNG): `REFUSED` and `@@refused` lines, exit 4; with `PHOTOSHELL_RAW_LEAVE_OUT=1` (the web UI's "Leave these out and run") or in a dry run they are left out. Any other RAW is written through a metadata-only copy and its changes go to its XMP sidecar; the RAW's bytes never change. See the web UI help, *Protect RAW originals*.

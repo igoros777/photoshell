@@ -159,6 +159,12 @@ move_shot() {
     MOVED_TO+=("${dsts[i]}")
     ps_renamed "${srcs[i]}" "${dsts[i]}"
   done
+  # (their "Hidden in PhotoShell" markers go with them: Protect RAW originals)
+  for i in "${!MOVED_FROM[@]}"; do
+    if [[ -f "$(dirname -- "${MOVED_FROM[i]}")/.photoshell/hidden.json" ]]; then
+      python3 -I "${_PS_LIB_DIR}/raw_protect.py" rename "${MOVED_FROM[i]}" "${MOVED_TO[i]}" || true
+    fi
+  done
   printf 'Moved %s -> _rejects/ (%d file%s)\n' "${label}" "${#srcs[@]}" "$([[ ${#srcs[@]} -eq 1 ]] && echo "" || echo s)"
   ps_ok
 }

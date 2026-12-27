@@ -29,6 +29,17 @@ A sidecar gets each field's XMP twin only (`XMP-photoshop:Headline`, `XMP-dc:Des
 
 Clearing a field (an empty value, `--clear-gps`) through a sidecar also removes it from the RAW file itself when the RAW holds it, since PhotoShell shows the RAW's own value wherever its sidecar has none: `OK    DSC_0001.NEF (in DSC_0001.xmp; cleared in the RAW file too)`.
 
+## Protect RAW originals
+
+With Protect RAW originals on (`PHOTOSHELL_RAW_PROTECT=1`, else the web UI's setting in `settings.json`, else on), a camera file's bytes never change (`scripts/lib/raw_protect.py`):
+
+- A RAW's edit goes to its sidecar: an existing one, or a new one for a RAW PhotoShell ingested or whose shoot allows sidecars. An older RAW without one, and a DNG (unless its shoot allows edits inside DNGs), is refused before anything is written: a `REFUSED name: reason` line, an `@@refused` line, exit 4.
+- Clearing a value the RAW itself holds **hides it in PhotoShell** instead of clearing it in the RAW: `OK    DSC_0001.NEF (in DSC_0001.xmp; hidden in PhotoShell: caption)`. The marker goes in `<folder>/.photoshell/hidden.json`, journaled around the sidecar write (a failed write leaves the markers as they were). A set replaces a marker.
+- `--restore FIELD`: the camera file's own value shows again (the marker goes).
+- `--conflict FIELD keep|use`: a value another app wrote into the sidecar after the field was hidden: keep it hidden, or use the new value.
+
+Fields: `caption`, `headline`, `keywords`, `rating`, `gps`, `city`, `state`, `country`, `copyright`, `creator`, `credit`, `title`, `source`, `creator_contact`, `alt_text`, `sublocation`.
+
 ## Options
 
 - `-n`, `--dry-run`: show what would change; write nothing.

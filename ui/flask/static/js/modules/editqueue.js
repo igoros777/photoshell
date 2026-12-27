@@ -126,8 +126,25 @@ async function readJson(res) {
 }
 
 // The server side of an edit: /api/run (Edit metadata), /api/picks, or a run's undo.
+// The photos an edit names (its paths, or each photo's own values)
+function named(edit) {
+  return edit.values ? edit.values.map((v) => v.path) : edit.paths || [];
+}
+
+// The refusal dialog (rawrefusal.js), asked from the page: resolves the extra body (allowed: {}; left out:
+// {exclude_refused}) or null (Cancel)
+function askRefusedInPage(refused, { canLeaveOut = true } = {}) {
+  if (typeof document === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    document.dispatchEvent(new CustomEvent("ps:raw-refused", { detail: {
+      refused, canLeaveOut, retry: (extra) => resolve(extra || {}), cancel: () => resolve(null) } }));
+  });
+}
+
 export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts), pollMs = 300,
-                               sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+                               sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+                               confirmFn = (text) => (typeof confirm === "function" ? confirm(text) : false),
+                               askRefused = askRefusedInPage }) {
   const post = (url, body) => fetchFn(url, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -168,9 +185,16 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
       return job.warnings ? { ...done, warning: "Some shots weren't moved (see the Log)" } : done;
     }
     if (edit.kind === "undo") {
-      const res = await post("/api/runs/" + encodeURIComponent(edit.runId) + "/undo",
-                             { dir: edit.dir, library: edit.library || undefined });
-      const data = await readJson(res);
+      const url = "/api/runs/" + encodeURIComponent(edit.runId) + "/undo";
+      const body = { dir: edit.dir, library: edit.library || undefined };
+      let res = await post(url, body);
+      let data = await readJson(res);
+      if (res.status === 409 && data.needs_camera_confirm) {
+        // Protect RAW originals: a run from before protection wrote into camera files; undoing it does too
+        if (!confirmFn(data.error)) return { error: "Undo cancelled: the camera files are left as they are" };
+        res = await post(url, { ...body, confirm_camera_writes: true });
+        data = await readJson(res);
+      }
       if (!res.ok) return refused(res.status, data, "undo");
       const job = await finished(data.job_id, report);
       return job.status === "done" ? { ok: true, runId: data.run_id, dir: edit.dir } : { error: "The undo failed (see the Log)" };
@@ -178,7 +202,13 @@ export function createSender({ postRun, fetchFn = (url, opts) => fetch(url, opts
     const body = buildEditRequest({ root: edit.root, library: edit.library, paths: edit.paths, fields: edit.fields,
                                     values: edit.values || null, withCopies: !!edit.withCopies,
                                     includeOriginals: !!edit.includeOriginals });
-    const { status, data } = await postRun(body);
+    let { status, data } = await postRun(body);
+    if (status === 409 && data.refused) {
+      // Protect RAW originals: the dialog lets the shoot allow it (or leaves the refused photos out)
+      const extra = await askRefused(data.refused, { canLeaveOut: data.refused.length < named(edit).length });
+      if (!extra) return { error: data.error || "These camera files are protected" };
+      ({ status, data } = await postRun({ ...body, ...extra }));
+    }
     if (status >= 400) return refused(status, data, "save");
     const changedSince = data.changed_since || [];
     if (!data.job_id) return { ok: true, runId: null, dir: data.photo_dir || body.photo_dir, changedSince };

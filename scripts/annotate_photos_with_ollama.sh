@@ -441,11 +441,11 @@ extract_location_from_user_comment() {
 
 # The place of FILE's GPS position from the shared reverse geocoder, or nothing
 gps_place() {
-  local file="$1" out lat="" lon=""
-  out="$(exiftool -q -q -n -s3 -GPSLatitude -GPSLongitude "${file}" 2>/dev/null)" || return 0
-  { IFS= read -r lat; IFS= read -r lon; } <<< "${out}" || true
-  [[ -n "${lat}" && -n "${lon}" ]] || return 0
-  ps_geocode_reverse "${lat}" "${lon}" 2>/dev/null || true
+  local file="$1" position
+  # (as PhotoShell shows it: a RAW's sidecar position wins, a position hidden in PhotoShell is none)
+  position="$(ps_gps_of "${file}")"
+  [[ -n "${position}" ]] || return 0
+  ps_geocode_reverse "${position%%,*}" "${position#*,}" 2>/dev/null || true
 }
 
 render_prompt_for_file() {
@@ -563,10 +563,13 @@ generate_model_output() {
 }
 
 append_description_metadata() {
-  local file="$1"
+  local photo="$1"
   local description="$2"
+  local file
 
-  ps_iptc_utf8 "${file}" || return 1
+  # (a protected RAW: its shadow, then its sidecar: Protect RAW originals, common.sh)
+  file="$(ps_write_begin "${photo}")" || return 1
+  ps_iptc_utf8 "${file}" || { ps_write_abort "${photo}" "${file}"; return 1; }
 
   # Write AI description to IPTC only.  EXIF:ImageDescription is reserved
   # for the technical photo summary (written by extract_photo_summary.sh).
@@ -576,9 +579,9 @@ append_description_metadata() {
     # Fallback for multi-segment EXIF
     exiftool -m -overwrite_original -codedcharacterset=utf8 \
       "-IPTC:Caption-Abstract=${description}" \
-      "${file}" >/dev/null 2>&1 || return 1
+      "${file}" >/dev/null 2>&1 || { ps_write_abort "${photo}" "${file}"; return 1; }
   fi
-  ps_sidecar_sync "${file}" caption || true
+  ps_write_commit "${photo}" "${file}" caption >/dev/null
 }
 
 read_existing_iptc_caption() {
@@ -642,7 +645,10 @@ append_keywords_metadata() {
   local keyword
 
   [[ "${#keywords[@]}" -gt 0 ]] || return 1
-  ps_iptc_utf8 "${file}" || return 1
+  # (a protected RAW: its shadow, then its sidecar: Protect RAW originals, common.sh)
+  local photo="${file}"
+  file="$(ps_write_begin "${photo}")" || return 1
+  ps_iptc_utf8 "${file}" || { ps_write_abort "${photo}" "${file}"; return 1; }
 
   # Repeating -IPTC:Keywords=VALUE replaces the list ("=" then "+=" would
   # append to the existing keywords).
@@ -655,9 +661,9 @@ append_keywords_metadata() {
   if ! exiftool "${exif_args[@]}" >/dev/null 2>&1; then
     # Fallback with -m for multi-segment EXIF files
     exif_args[0]="-m"
-    exiftool -overwrite_original "${exif_args[@]}" >/dev/null 2>&1 || return 1
+    exiftool -overwrite_original "${exif_args[@]}" >/dev/null 2>&1 || { ps_write_abort "${photo}" "${file}"; return 1; }
   fi
-  ps_sidecar_sync "${file}" keywords || true
+  ps_write_commit "${photo}" "${file}" keywords >/dev/null
 }
 
 # The tag each workflow writes (for the UI preview's @@plan lines)
@@ -811,10 +817,13 @@ read_existing_iptc_headline() {
 }
 
 append_headline_metadata() {
-  local file="$1"
+  local photo="$1"
   local headline="$2"
+  local file
 
-  ps_iptc_utf8 "${file}" || return 1
+  # (a protected RAW: its shadow, then its sidecar: Protect RAW originals, common.sh)
+  file="$(ps_write_begin "${photo}")" || return 1
+  ps_iptc_utf8 "${file}" || { ps_write_abort "${photo}" "${file}"; return 1; }
 
   if ! exiftool -overwrite_original -codedcharacterset=utf8 \
     "-IPTC:Headline=${headline}" \
@@ -823,9 +832,9 @@ append_headline_metadata() {
     exiftool -m -overwrite_original -codedcharacterset=utf8 \
       "-IPTC:Headline=${headline}" \
       "-XMP:Headline=${headline}" \
-      "${file}" >/dev/null 2>&1 || return 1
+      "${file}" >/dev/null 2>&1 || { ps_write_abort "${photo}" "${file}"; return 1; }
   fi
-  ps_sidecar_sync "${file}" headline || true
+  ps_write_commit "${photo}" "${file}" headline >/dev/null
 }
 
 process_headline_workflow() {
@@ -1045,6 +1054,10 @@ if [[ -n "${EXCLUDE_FROM}" ]]; then
     log "Leaving out $(( ${#IMAGE_FILES[@]} - ${#_kept[@]} )) listed photo(s) (--exclude-from)"
   fi
   IMAGE_FILES=("${_kept[@]+"${_kept[@]}"}")
+fi
+# Protect RAW originals: refused camera files stop the step before its first write (suggestions write nothing)
+if [[ "${SUGGEST}" -eq 0 ]]; then
+  ps_refuse_gate IMAGE_FILES "${DRY_RUN}" || exit $?
 fi
 log "Found ${#IMAGE_FILES[@]} image(s)"
 log "Model: ${MODEL}"

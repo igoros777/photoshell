@@ -98,3 +98,8 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 - `-n`, `--dry-run`: print each summary without writing it.
 - `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).
+
+
+## Protect RAW originals
+
+The summary lives in EXIF fields (`ImageDescription`, `UserComment`) a RAW's sidecar can't hold, so with Protect RAW originals on a protected camera file is skipped with a line ("the summary lives in EXIF fields a sidecar can't hold").

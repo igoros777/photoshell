@@ -97,3 +97,37 @@ test("similarRows: nearest first, labelled; nothing when not prepared", () => {
   assert.equal(similarRows({ prepared: true, items: [{ path: "/s/c.jpg", name: "c.jpg", distance: 1 }] })[0].label,
                "c.jpg \u00b7 1 bit apart");
 });
+
+import { fieldState, hiddenRows } from "../../ui/flask/static/js/modules/viewer.js";
+
+test("fieldState: hidden, a conflict, or shown (Protect RAW originals)", () => {
+  const summary = { hidden: ["caption", "gps"], conflicts: ["caption"] };
+  assert.equal(fieldState(summary, "caption"), "conflict");
+  assert.equal(fieldState(summary, "gps"), "hidden");
+  assert.equal(fieldState(summary, "headline"), "shown");
+  assert.equal(fieldState({}, "gps"), "shown");
+});
+
+test("hiddenRows: the labels and what each button sends", () => {
+  const rows = hiddenRows({ hidden: ["caption", "gps"], conflicts: ["caption"] });
+  assert.deepEqual(rows.map((r) => [r.label, r.text, r.note]), [
+    ["Caption", "Changed outside PhotoShell", "Hidden in PhotoShell, then given a new value by another app"],
+    ["GPS position", "Hidden in PhotoShell", "Other apps reading the camera file may still see it"],
+  ]);
+  assert.deepEqual(rows[0].actions, [
+    { label: "Keep hidden", fields: { conflict: { field: "caption", choice: "keep" } } },
+    { label: "Use the new value", fields: { conflict: { field: "caption", choice: "use" } } },
+  ]);
+  assert.deepEqual(rows[1].actions, [{ label: "Restore", fields: { restore: "gps" } }]);
+  assert.deepEqual(hiddenRows({ hidden: [], conflicts: [] }), []);
+});
+
+import { isCameraFile } from "../../ui/flask/static/js/modules/viewer.js";
+
+test("isCameraFile: a save of one re-reads it (its hidden fields may change)", () => {
+  assert.equal(isCameraFile("/p/DSC_0001.NEF"), true);
+  assert.equal(isCameraFile("/p/DJI_0001.dng"), true);
+  assert.equal(isCameraFile("/p/x.CR3"), true);
+  assert.equal(isCameraFile("/p/a.jpg"), false);
+  assert.equal(isCameraFile("/p/DSC_0001.xmp"), false);
+});

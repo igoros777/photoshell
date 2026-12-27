@@ -99,12 +99,67 @@ function initPlaces({ doc, legacy }) {
 function initRawEdits({ doc, legacy }) {
   const select = doc.getElementById("ps-raw-edits-mode");
   if (!select) return { refresh() {} };
+  const protect = doc.getElementById("ps-raw-protect");
+  const shoots = doc.getElementById("ps-raw-shoots");
+
+  // the shoots that allow sidecars or edits inside DNGs, each switch can be turned off here
+  function renderShoots(list) {
+    shoots.textContent = "";
+    if (!list.length) return;
+    const head = doc.createElement("p");
+    head.className = "ps-dialog-help";
+    head.textContent = "Shoots where Protect RAW originals allows more:";
+    shoots.appendChild(head);
+    for (const item of list) {
+      const row = doc.createElement("div");
+      row.className = "ps-raw-shoot";
+      const name = doc.createElement("span");
+      name.className = "ps-raw-shoot-name";
+      name.textContent = item.shoot;
+      name.title = item.shoot;
+      row.appendChild(name);
+      for (const [key, label] of [["sidecars", "Sidecars for older RAWs"], ["dng_inside", "Edits inside DNGs"]]) {
+        const box = doc.createElement("label");
+        box.className = "ps-raw-shoot-switch";
+        const input = doc.createElement("input");
+        input.type = "checkbox";
+        input.checked = !!item[key];
+        input.addEventListener("change", async () => {
+          await fetch("/api/raw/shoots", { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify({ path: item.shoot, [key]: input.checked }) });
+          refresh();
+        });
+        box.append(input, " " + label);
+        row.appendChild(box);
+      }
+      shoots.appendChild(row);
+    }
+  }
+
   async function refresh() {
     try {
       const settings = await (await fetch("/api/user_settings")).json();
       if (settings.raw_edits) select.value = settings.raw_edits;
-    } catch (e) { /* the select keeps what it shows */ }
+      if (protect) {
+        protect.checked = settings.raw_protect === true;
+        select.disabled = protect.checked;          // (protected files are never written inside)
+      }
+      if (shoots) renderShoots((await (await fetch("/api/raw/shoots")).json()).shoots || []);
+    } catch (e) { /* the controls keep what they show */ }
   }
+  if (protect) {
+    protect.addEventListener("change", async () => {
+      const res = await fetch("/api/user_settings", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_protect: protect.checked, raw_protect_notice: false }),
+      });
+      if (!res.ok) legacy.showToast("Couldn't save the setting", "danger");
+      else legacy.showToast(protect.checked ? "Protect RAW originals is on: camera files are never changed"
+                                            : "Protect RAW originals is off", "success");
+      refresh();
+    });
+  }
+  doc.addEventListener("ps:raw-settings", refresh);
   select.addEventListener("change", async () => {
     const res = await fetch("/api/user_settings", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ raw_edits: select.value }),

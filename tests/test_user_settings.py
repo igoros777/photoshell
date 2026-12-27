@@ -15,9 +15,11 @@ def _post(client, body):
 
 def test_defaults_without_a_file(client):
     assert not os.path.exists(os.path.join(user_settings.data_dir(), "settings.json"))
-    assert user_settings.load() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": ""}
+    assert user_settings.load() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
     r = client.get("/api/user_settings")
-    assert r.status_code == 200 and r.get_json() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": ""}
+    assert r.status_code == 200 and r.get_json() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
 
 
 def test_save_validates(client):
@@ -31,7 +33,8 @@ def test_save_validates(client):
     r = _post(client, {"raw_edits": "inside", "cameras": {"Canon EOS R5": "photo_cameras/R5"}})
     assert r.status_code == 200, r.get_json()
     assert r.get_json() == {"raw_edits": "inside", "places": "auto", "cameras": {"Canon EOS R5": "photo_cameras/R5"},
-                            "ai_search_model": "", "ai_rank_model": ""}
+                            "ai_search_model": "", "ai_rank_model": "",
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
     # camera mappings add up; null removes one
     _post(client, {"cameras": {"NIKON D750": "photo_cameras/D750"}})
     assert user_settings.load()["cameras"] == {"Canon EOS R5": "photo_cameras/R5", "NIKON D750": "photo_cameras/D750"}
@@ -51,11 +54,13 @@ def test_a_broken_settings_file_reads_as_the_defaults():
     os.makedirs(user_settings.data_dir(), exist_ok=True)
     with open(os.path.join(user_settings.data_dir(), "settings.json"), "w") as fh:
         fh.write('{"raw_edits": "nonsense", "places": "offline", "cameras": {"X": 3}')
-    assert user_settings.load() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": ""}
+    assert user_settings.load() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
     with open(os.path.join(user_settings.data_dir(), "settings.json"), "w") as fh:
         json.dump({"raw_edits": "nonsense", "places": "offline", "cameras": {"X": 3, "Y": "drones/DJI"}}, fh)
     assert user_settings.load() == {"raw_edits": "sidecar", "places": "offline", "cameras": {"Y": "drones/DJI"},
-                                    "ai_search_model": "", "ai_rank_model": ""}
+                                    "ai_search_model": "", "ai_rank_model": "",
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
 
 
 def test_steps_get_the_settings_env(tmp_path):

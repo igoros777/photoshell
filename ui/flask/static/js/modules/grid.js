@@ -111,6 +111,23 @@ function inField(target) {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (target && target.isContentEditable);
 }
 
+// The toast after "Copy selected to…" / "Copy without location…": [text, kind]. A copy that still has a
+// location field after "without location" is named with its fields (checked by reading it back).
+export function copyResultToast(data, dest) {
+  const located = data.still_located || [];
+  if (located.length) {
+    const first = located[0];
+    const more = located.length > 1 ? ` and ${formatCount(located.length - 1)} more` : "";
+    return [`Still has a location: ${first.file.split("/").pop()} (${first.fields.join(", ")})${more}. ` +
+            "Check it before sharing.", "danger"];
+  }
+  const skipped = (data.skipped || []).length;
+  const where = dest.replace(/\/+$/, "").split("/").pop() || dest;
+  return [`Copied ${formatCount(data.copied)} photo${data.copied === 1 ? "" : "s"} to ${where}` +
+          (data.still_located ? " without location" : "") +
+          (skipped ? ` · ${formatCount(skipped)} skipped` : ""), skipped ? "warning" : "success"];
+}
+
 export function initGrid({ store, legacy, doc = document }) {
   const $ = (id) => doc.getElementById(id);
   const container = $("photo-thumbs");
@@ -563,7 +580,7 @@ export function initGrid({ store, legacy, doc = document }) {
   }
 
   // Copies only (never overwrites), so there's nothing to undo.
-  async function copySelected() {
+  async function copySelected({ withoutLocation = false } = {}) {
     const items = (await selectedItems()).filter((it) => !it.missing);
     if (!items.length) return;
     const start = state.source && state.source.kind === "folder" ? state.source.path : undefined;
@@ -572,7 +589,8 @@ export function initGrid({ store, legacy, doc = document }) {
     try {
       const res = await fetch("/api/copy_files", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ files: items.map((it) => it.path), dest }),
+        body: JSON.stringify({ files: items.map((it) => it.path), dest,
+                               ...(withoutLocation ? { without_location: true } : {}) }),
       });
       const started = await res.json();
       if (!res.ok) {
@@ -586,10 +604,8 @@ export function initGrid({ store, legacy, doc = document }) {
         legacy.showToast(`Copy ${job.status}: ${formatCount(data.copied)} copied`, "warning");
         return;
       }
-      const skipped = (data.skipped || []).length;
-      const where = dest.replace(/\/+$/, "").split("/").pop() || dest;
-      legacy.showToast(`Copied ${formatCount(data.copied)} photo${data.copied === 1 ? "" : "s"} to ${where}` +
-                       (skipped ? ` · ${formatCount(skipped)} skipped` : ""), skipped ? "warning" : "success");
+      const [text, kind] = copyResultToast(data, dest);
+      legacy.showToast(text, kind);
       const shown = state.source && state.source.kind === "folder" && state.source.path;
       if (shown && (dest === shown || dest.startsWith(shown + "/"))) load(state.source, { keepSelection: true });
     } catch (e) {
@@ -601,6 +617,7 @@ export function initGrid({ store, legacy, doc = document }) {
     const action = e.target.closest("[data-action]");
     if (!action) return;
     if (action.dataset.action === "copy") copySelected();
+    if (action.dataset.action === "copy-noloc") copySelected({ withoutLocation: true });
     else if (action.dataset.action === "all") selectAll();
     else if (action.dataset.action === "none") selection.clear();
     else if (action.dataset.action === "rank") {

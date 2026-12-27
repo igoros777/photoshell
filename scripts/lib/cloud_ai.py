@@ -406,7 +406,24 @@ def read_records(paths):
             if side and side.get(field) not in (None, "", []):
                 record[field] = side[field]
         out[p] = record
-    return out
+    # a field hidden in PhotoShell (Protect RAW originals) isn't sent either
+    rp = _raw_protect()
+    return {p: {k: v for k, v in r.items() if not k.startswith("_")} for p, r in rp.resolve_all(out).items()}
+
+
+_rp = None
+
+
+def _raw_protect():
+    global _rp
+    if _rp is None:
+        spec = importlib.util.spec_from_file_location("photoshell_raw_protect",
+                                                      os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                                   "raw_protect.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _rp = mod
+    return _rp
 
 
 def summary_place(record):

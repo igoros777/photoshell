@@ -359,6 +359,17 @@ else
 fi
 
 mapfile -t FILES < "${list_file}"
+# Protect RAW originals: the summary lives in EXIF fields (ImageDescription, UserComment) a RAW's sidecar
+# can't hold, and a protected camera file is never changed: skipped, with a line
+_kept=()
+for _f in "${FILES[@]+"${FILES[@]}"}"; do
+  if [[ "$(ps_write_kind "${_f}")" != "file" ]]; then
+    echo "SKIP ${_f##*/}: the summary lives in EXIF fields a sidecar can't hold (Protect RAW originals)"
+    continue
+  fi
+  _kept+=("${_f}")
+done
+FILES=("${_kept[@]+"${_kept[@]}"}")
 total="${#FILES[@]}"
 if [[ "${total}" -eq 0 ]]; then
   echo "No photos to summarise."

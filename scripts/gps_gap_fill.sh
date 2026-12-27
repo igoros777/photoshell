@@ -141,6 +141,12 @@ extract_metadata() {
       fi
     fi
 
+    # A position hidden in PhotoShell (Protect RAW originals) is no position: not lent, and filled
+    if ps_hidden "${FNAMES[i]}" gps; then
+      lat="-"
+      lon="-"
+    fi
+
     # Check GPS presence
     if [[ "${lat}" != "-" && "${lon}" != "-" && -n "${lat}" && -n "${lon}" ]]; then
       HAS_GPS[i]=1
@@ -249,6 +255,12 @@ fill_missing_gps() {
     if [[ -n "${PS_FILES_FROM}" && -z "${LISTED["${PWD}/${FNAMES[j]#./}"]:-}" ]]; then
       continue
     fi
+    # Leave out a protected camera file the run may not change (Protect RAW originals)
+    if [[ -n "${GAP_LEFT_OUT[${FNAMES[j]}]:-}" ]]; then
+      echo "SKIP $(basename "${FNAMES[j]}"): protected camera file, left out"
+      ((skipped++)) || true
+      continue
+    fi
     # Skip files without a date (can't compare time)
     if [[ -z "${EPOCHS[j]}" ]]; then
       echo "SKIP $(basename "${FNAMES[j]}"): no date metadata, cannot match"
@@ -300,24 +312,35 @@ fill_missing_gps() {
       fi
 
       if [[ ${DRY_RUN} -eq 0 ]]; then
-
+        # (a protected RAW: its shadow, then its sidecar: Protect RAW originals)
+        local target
+        if ! target="$(ps_write_begin "${FNAMES[j]}")"; then
+          echo "FAIL $(basename "${FNAMES[j]}"): protected camera file"
+          GAP_FAILED=$((GAP_FAILED + 1))
+          continue
+        fi
         if ! exiftool -overwrite_original -n \
           "-GPSLatitude=${donor_lat}" \
           "-GPSLongitude=${donor_lon}" \
           "-GPSLatitudeRef=${lat_ref}" \
           "-GPSLongitudeRef=${lon_ref}" \
-          "${FNAMES[j]}" >/dev/null 2>&1; then
+          "${target}" >/dev/null 2>&1; then
           # Fallback for multi-segment EXIF: write GPS via XMP
           if ! exiftool -m -overwrite_original -n \
             "-XMP:GPSLatitude=${donor_lat}" \
             "-XMP:GPSLongitude=${donor_lon}" \
-            "${FNAMES[j]}" >/dev/null 2>&1; then
+            "${target}" >/dev/null 2>&1; then
             echo "FAIL $(basename "${FNAMES[j]}"): GPS write failed"
             GAP_FAILED=$((GAP_FAILED + 1))
+            ps_write_abort "${FNAMES[j]}" "${target}"
             continue
           fi
         fi
-        ps_sidecar_sync "${FNAMES[j]}" gps || true
+        if ! ps_write_commit "${FNAMES[j]}" "${target}" gps; then
+          echo "FAIL $(basename "${FNAMES[j]}"): its sidecar couldn't be written"
+          GAP_FAILED=$((GAP_FAILED + 1))
+          continue
+        fi
       fi
 
       ((tagged++)) || true
@@ -343,6 +366,22 @@ fill_missing_gps() {
 configure "$@"
 find_photos
 extract_metadata
+# Protect RAW originals: a refused camera file without a position (one this step would write) stops it
+# before its first write; with "leave them out" (or a dry run) it is simply not filled
+_gap_targets=()
+for ((_i = 0; _i < FILE_COUNT; _i++)); do
+  [[ "${HAS_GPS[_i]}" -eq 0 ]] && _gap_targets+=("${FNAMES[_i]}")
+done
+_gap_kept=("${_gap_targets[@]+"${_gap_targets[@]}"}")
+ps_refuse_gate _gap_kept "${DRY_RUN}" || exit $?
+declare -A GAP_LEFT_OUT=()
+if [[ "${#_gap_kept[@]}" -lt "${#_gap_targets[@]}" ]]; then
+  declare -A _gap_keep=()
+  for _f in "${_gap_kept[@]+"${_gap_kept[@]}"}"; do _gap_keep["${_f}"]=1; done
+  for _f in "${_gap_targets[@]}"; do
+    [[ -n "${_gap_keep[${_f}]:-}" ]] || GAP_LEFT_OUT["${_f}"]=1
+  done
+fi
 print_report
 read_listed_files
 build_donor_list || ps_exit_status

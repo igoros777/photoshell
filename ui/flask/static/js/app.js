@@ -1606,9 +1606,20 @@ document.addEventListener("DOMContentLoaded", function() {
             "Anything edited since the run is left as it is and listed in the log.";
         if (!confirm(msg)) return;
         runFolders = [run.folder || lastResolvedPath];
-        postJson("/api/runs/" + run.id + "/undo", {dir: run.folder || lastResolvedPath,
-                                                   library: window.PS_STORE ? window.PS_STORE.get().library : ""})
+        sendUndo(run, false);
+    }
+
+    function sendUndo(run, cameraOk) {
+        var body = {dir: run.folder || lastResolvedPath,
+                    library: window.PS_STORE ? window.PS_STORE.get().library : ""};
+        if (cameraOk) body.confirm_camera_writes = true;
+        postJson("/api/runs/" + run.id + "/undo", body)
             .then(function(r) {
+                if (r.status === 409 && r.body && r.body.needs_camera_confirm) {
+                    // Protect RAW originals: this undo writes into camera files changed before protection
+                    if (confirm(r.body.error)) sendUndo(run, true);
+                    return;
+                }
                 if (r.status === 202) {
                     attachToJob(r.body.job_id, ["Undo"], "Undoing run " + run.id + "...\n");
                     refreshRuns();
@@ -1757,6 +1768,15 @@ document.addEventListener("DOMContentLoaded", function() {
                 p.textContent = note;
                 box.appendChild(p);
             }
+            if (section.refused && section.refused.length) {
+                // Protect RAW originals: camera files this step may not change (Run asks what to do)
+                var refusedNote = document.createElement("p");
+                refusedNote.className = "preview-section-note preview-section-refused";
+                refusedNote.textContent = "Refused (Protect RAW originals): " + section.refused.map(function(item) {
+                    return baseName(item.file) + (item.switch === "dng_inside" ? " (DNG)" : " (older shoot)");
+                }).join(", ");
+                box.appendChild(refusedNote);
+            }
             if (section.rows_total) {
                 var table = document.createElement("table");
                 table.className = "run-changes preview-table";
@@ -1814,7 +1834,8 @@ document.addEventListener("DOMContentLoaded", function() {
             });
             tickCell.appendChild(tick);
             var photo = tr.insertCell();
-            photo.textContent = baseName(row.file);
+            // (a protected camera file: the change goes to its sidecar)
+            photo.textContent = baseName(row.file) + (row.to ? " \u2192 " + row.to : "");
             photo.title = row.file;
             tr.insertCell().textContent = previewFieldLabel(row);
             var now = tr.insertCell();
@@ -3558,6 +3579,18 @@ document.addEventListener("DOMContentLoaded", function() {
                     data.whole_folder_ok = true;
                     startPipeline(data);
                 }
+                return;
+            }
+            if (r.status === 409 && body.refused) {
+                // Protect RAW originals: allow the shoot, leave the files out, or cancel (rawrefusal.js)
+                btnRun.disabled = false;
+                btnCancel.style.display = "none";
+                logPanel.innerHTML = "";
+                appendLogLines("Not started: " + body.error + "\n");
+                psEmit("ps:job-aborted", {error: body.error});
+                psEmit("ps:raw-refused", {refused: body.refused, error: body.error, retry: function(extra) {
+                    startPipeline(Object.assign({}, data, extra));
+                }});
                 return;
             }
             if (r.status === 409 && body.needs_confirm) {

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.6.0 — 2026-12-26
+
+### Protect RAW originals
+- **Nothing PhotoShell does changes a camera file** (Settings › RAW edits › **Protect RAW originals**; on for a new installation, offered once by a notice after the upgrade). A RAW's edits — the viewer, the Inbox and every step that writes metadata — go to its XMP sidecar (Lightroom's develop settings kept); a DNG is left alone. Checked byte for byte on a Z 9 NEF.
+- **Refused before it starts:** a run that would change an older shoot's RAW without a sidecar (a new one could reset Lightroom's develop settings) or a DNG doesn't start; the dialog offers **Allow sidecars for this shoot**, **Allow edits inside DNGs**, **Leave these out and run** or Cancel. Allowed shoots are listed in Settings › RAW edits. Each script stops on its own too (exit 4, `@@refused` lines).
+- **Hidden in PhotoShell:** clearing a value the RAW itself holds hides it instead (the viewer: **Restore**); hidden fields are left out of badges, searches, the catalog, the map, the AI's context, exports and the steps' checks. A value another app writes into the sidecar afterwards: **Keep hidden** or **Use the new value**.
+- **Preview** says where each change goes (→ the sidecar) and which files are refused. **Undo** restores sidecars and markers together; undoing a run made before protection that wrote into camera files asks first, as does its redo.
+- **Copy without location** (beside Copy selected to…): copies without GPS or place names, each read back and any leftover named.
+- Steps: Summary skips protected camera files (its EXIF fields have no place in a sidecar); Scrub refuses them; Geo Rename keeps the old name in the sidecar; Consistency and Sync read what PhotoShell shows (the sidecar's values, hidden fields left out) — with protection off too.
+
 ## 2.5.0 — 2026-12-25
 
 Cloud vision models, when you add a provider's key: Anthropic (Claude), OpenAI (GPT), Google (Gemini).

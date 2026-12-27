@@ -1276,6 +1276,13 @@
     <!-- ================================================================== -->
     <!-- MAIN CONTENT                                                        -->
     <!-- ================================================================== -->
+    <!-- Protect RAW originals: the one-time notice after the upgrade (rawnotice.js) -->
+    <div class="ps-raw-notice" id="ps-raw-notice" role="region" aria-label="Protect RAW originals" hidden>
+        <i class="bi bi-shield-lock" aria-hidden="true"></i>
+        <span id="ps-raw-notice-text"></span>
+        <button type="button" class="btn btn-sm btn-photoshell" id="ps-raw-notice-on">Turn it on</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-notice-later">Not now</button>
+    </div>
     <main class="app-main ps-canvas" aria-label="Photos">
 
         <!-- Pipeline strip -->
@@ -1375,6 +1382,7 @@
                     <button type="button" class="ps-link-button" data-action="none" title="Clear the selection (Esc)">None</button>
                     <button type="button" class="ps-link-button" data-action="invert">Invert</button>
                     <button type="button" class="ps-link-button" data-action="copy" title="Copy the selected photos into another folder (makes copies; nothing to undo)">Copy selected to…</button>
+                    <button type="button" class="ps-link-button" data-action="copy-noloc" title="Copy the selected photos without GPS or place names, to share them (the originals keep theirs; each copy is checked)">Copy without location…</button>
                     <button type="button" class="ps-link-button" data-action="rank" disabled>Rank with AI…</button>
                 </div>
             </div>
@@ -1692,6 +1700,23 @@
         <button type="button" class="btn btn-primary-ps" id="ps-rank-go" hidden>Rank</button>
     </div>
 </dialog>
+<dialog class="ps-dialog ps-raw-refusal" id="ps-raw-refusal" aria-labelledby="ps-raw-refusal-title">
+    <!-- Protect RAW originals (rawrefusal.js): a run that would change a refused camera file -->
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-raw-refusal-title"><i class="bi bi-shield-lock" aria-hidden="true"></i>
+            Camera files are protected</h2>
+    </div>
+    <section class="ps-dialog-section">
+        <p class="ps-dialog-help">Nothing was changed. Protect RAW originals keeps these as shot:</p>
+        <ul class="ps-raw-refusal-list" id="ps-raw-refusal-list"></ul>
+    </section>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-cancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-leave">Leave these out and run</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-raw-refusal-dng">Allow edits inside DNGs</button>
+        <button type="button" class="btn btn-primary-ps" id="ps-raw-refusal-sidecars">Allow sidecars for this shoot</button>
+    </div>
+</dialog>
 <dialog class="ps-dialog" id="ps-settings" aria-labelledby="ps-settings-title">
     <div class="ps-dialog-header">
         <h2 class="ps-dialog-title" id="ps-settings-title"><i class="bi bi-gear" aria-hidden="true"></i> Settings</h2>
@@ -1781,6 +1806,15 @@
             (NEF, CR3, ARW…). Lightroom reads them from an XMP sidecar (<code>DSC_0001.xmp</code>) when it imports
             the photos. A RAW that already has a sidecar is always edited in it, keeping everything else there
             (Lightroom's develop settings too).</p>
+        <div class="form-check mb-2">
+            <input class="form-check-input" type="checkbox" id="ps-raw-protect" aria-describedby="ps-raw-protect-help">
+            <label class="form-check-label" for="ps-raw-protect"><strong>Protect RAW originals</strong></label>
+        </div>
+        <p class="ps-dialog-help" id="ps-raw-protect-help">Nothing PhotoShell does changes a camera file (RAW or
+            DNG). A RAW's edits go to its XMP sidecar; clearing a value the RAW itself holds hides it in
+            PhotoShell only (other apps may still see it). A RAW from an older shoot without a sidecar, and a DNG,
+            are left alone unless you allow it for that shoot.</p>
+        <div class="ps-raw-shoots" id="ps-raw-shoots"></div>
         <label class="form-label" for="ps-raw-edits-mode">Edits of RAW files go to</label>
         <select class="form-select form-select-sm" id="ps-raw-edits-mode" aria-describedby="ps-raw-edits-help">
             <option value="sidecar">XMP sidecar for shoots PhotoShell ingested (recommended)</option>
@@ -1912,6 +1946,7 @@
                     <input type="text" class="ps-keyword-input" id="ps-viewer-keyword-input" aria-label="Add keywords (Enter or comma)" placeholder="Add keyword" autocomplete="off">
                 </div>
                 <div class="ps-suggestion" id="ps-suggest-keywords" aria-live="polite" hidden></div>
+                <div class="ps-viewer-hidden" id="ps-viewer-hidden" aria-live="polite" hidden></div>
                 <div class="ps-viewer-status" id="ps-viewer-status" aria-live="polite"></div>
             </div>
             <section class="ps-viewer-similar" id="ps-viewer-similar" aria-labelledby="ps-viewer-similar-label" hidden>

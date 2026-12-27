@@ -18,7 +18,9 @@ import re
 import tempfile
 import threading
 
-DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": ""}
+DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
+            "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
+BOOLS = ("raw_protect", "raw_protect_notice")
 RAW_EDITS = ("sidecar", "inside")
 PLACES = ("auto", "offline")
 _SEGMENT = re.compile(r"^[A-Za-z0-9 ._-]+$")
@@ -51,7 +53,8 @@ def _camera_error(model, target):
 def _clean(data):
     """``data``'s valid settings over the defaults (anything else is ignored)."""
     out = {"raw_edits": DEFAULTS["raw_edits"], "places": DEFAULTS["places"], "cameras": {},
-           "ai_search_model": "", "ai_rank_model": ""}
+           "ai_search_model": "", "ai_rank_model": "", "raw_protect": None, "raw_protect_notice": False,
+           "raw_shoots": []}
     if not isinstance(data, dict):
         return out
     if data.get("raw_edits") in RAW_EDITS:
@@ -61,6 +64,11 @@ def _clean(data):
     for key in AI_MODELS:
         if isinstance(data.get(key), str) and (not data[key] or _CLOUD_MODEL.match(data[key])):
             out[key] = data[key]
+    for key in BOOLS:
+        if isinstance(data.get(key), bool):
+            out[key] = data[key]
+    if isinstance(data.get("raw_shoots"), list):
+        out["raw_shoots"] = [p for p in data["raw_shoots"] if isinstance(p, str) and p]
     cameras = data.get("cameras")
     if isinstance(cameras, dict):
         out["cameras"] = {m: t for m, t in cameras.items() if t is not None and _camera_error(m, t) is None}
@@ -87,6 +95,12 @@ def save(patch):
         raise ValueError("raw_edits is sidecar or inside")
     if "places" in patch and patch["places"] not in PLACES:
         raise ValueError("places is auto or offline")
+    for key in BOOLS:
+        if key in patch and not isinstance(patch[key], bool):
+            raise ValueError("%s is true or false" % key)
+    if "raw_shoots" in patch and not (isinstance(patch["raw_shoots"], list)
+                                      and all(isinstance(p, str) and p for p in patch["raw_shoots"])):
+        raise ValueError("raw_shoots is a list of folders")
     for key in AI_MODELS:
         if key in patch and not (isinstance(patch[key], str) and (not patch[key] or _CLOUD_MODEL.match(patch[key]))):
             raise ValueError("%s is a cloud model (cloud:<provider>/<model>) or empty" % key)
@@ -99,7 +113,7 @@ def save(patch):
                 raise ValueError(problem)
     with _lock:
         current = load()
-        for key in ("raw_edits", "places") + AI_MODELS:
+        for key in ("raw_edits", "places", "raw_shoots") + AI_MODELS + BOOLS:
             if key in patch:
                 current[key] = patch[key]
         for model, target in (patch.get("cameras") or {}).items():
@@ -126,5 +140,19 @@ def save(patch):
 def script_env():
     """The settings as the scripts read them."""
     settings = load()
-    return {"PHOTOSHELL_RAW_EDITS": settings["raw_edits"], "PHOTOSHELL_PLACES": settings["places"],
-            "PHOTOSHELL_DATA_DIR": data_dir()}
+    env = {"PHOTOSHELL_RAW_EDITS": settings["raw_edits"], "PHOTOSHELL_PLACES": settings["places"],
+           "PHOTOSHELL_DATA_DIR": data_dir()}
+    if isinstance(settings["raw_protect"], bool):
+        env["PHOTOSHELL_RAW_PROTECT"] = "1" if settings["raw_protect"] else "0"
+    return env
+
+
+def first_start():
+    """At the server's start: write Protect RAW originals down once (2.6). A data folder that already
+    holds something is an existing installation: off, with a one-time notice; none yet: a new one, on.
+    Written down, the scripts run from a shell agree with the web UI."""
+    if isinstance(load()["raw_protect"], bool):
+        return
+    folder = data_dir()
+    existing = os.path.isdir(folder) and any(True for _ in os.scandir(folder))
+    save({"raw_protect": not existing, "raw_protect_notice": existing})

@@ -100,3 +100,8 @@ This script follows the shared PhotoShell conventions (see the README, "Script c
 
 - `--files-from FILE`: process only the files listed in FILE (one per line, relative to the list's folder; blank lines and `#` comments ignored). Missing entries count as failures.
 - Exit status: `0` every file succeeded, `1` usage or fatal error, `3` finished but some files failed (the web UI shows that step in yellow with a warning).
+
+
+## Protect RAW originals
+
+Scrub removes data from the file itself, so with Protect RAW originals on it refuses camera files (RAW, and a DNG unless its shoot allows edits inside): `REFUSED`/`@@refused` lines, exit 4. To share a photo without its location, use the web UI's **Copy without location**.
