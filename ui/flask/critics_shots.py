@@ -1,0 +1,266 @@
+"""The critics' shots, and the one picture of each that is judged.
+
+A shot is the Cull's: a RAW and its JPG of the same name (in one folder, or in
+sibling raw/ and jpg/ folders) are one shot, shown from its JPG. Its **camera
+preview** is what the Cull shows (the JPG, or the RAW's largest embedded
+preview); its **finished edit** is its export in the shoot's ``processed/``
+tree, matched by capture identity (DateTimeOriginal + SubSecTimeOriginal +
+Model: Sync copies the original's EXIF into the export, so it survives
+renames), else by Sync's name rule (the export's name without editor suffixes
+and date prefix is the original's). A shot opened from ``processed/`` is its
+own finished edit, and its camera preview is its original, found the same
+way in reverse. The shoot is Protect RAW originals' (raw_protect.shoot_of).
+
+rendition() prepares the picture as cloud_ai sends it (upright, whole frame,
+at most 1568 px, sRGB, no metadata) and its SHA-256: what was judged.
+"""
+
+import hashlib
+import io
+import os
+import re
+
+import ai_keys
+import copies
+import cull
+import raw_policy
+from functions.constants import PHOTO_EXTENSIONS, skip_folder
+
+FEED_EDGE = 400
+CAPTURE_TAGS = ["-DateTimeOriginal", "-SubSecTimeOriginal", "-Model", "-ImageSize"]
+_NOISE = re.compile(r"(.*)[_-](edit|enhanced|nr|luminarai|luminarneo|hdr|cloud|redefine|realistic|gigapixel|pano|"
+                    r"panorama)$")
+_UPSCALE = re.compile(r"(.*)[_-][0-9]+x$")
+_COUNTER = re.compile(r"(.*)[_-][0-9]{1,2}$")
+_DATE_PREFIX = re.compile(r"^[0-9]{4}[-_][0-9]{2}[-_][0-9]{2}([-_][0-9]{2}[-_][0-9]{2}[-_][0-9]{2})?[-_]+(.+)$")
+
+
+class NoRendition(Exception):
+    """No picture of this kind for the shot (the reason says why)."""
+
+
+def capture_key(record):
+    """"DateTimeOriginal|SubSecTimeOriginal|Model", or None for a photo without a capture date."""
+    when = str((record or {}).get("DateTimeOriginal") or "").strip()
+    if not when:
+        return None
+    return "%s|%s|%s" % (when, str(record.get("SubSecTimeOriginal") or "").strip(),
+                         str(record.get("Model") or "").strip())
+
+
+def _records(paths):
+    """{path: {DateTimeOriginal, SubSecTimeOriginal, Model, ImageSize}} in one exiftool read."""
+    from exiftool_service import ExifToolError, get_service
+    paths = list(dict.fromkeys(paths))
+    if not paths:
+        return {}
+    try:
+        rows = get_service().json(paths, ["-n"] + CAPTURE_TAGS, timeout=120, exact=True)
+    except (ExifToolError, OSError):
+        return {}
+    return {os.path.normpath(str(r.get("SourceFile"))): r for r in rows if r.get("SourceFile")}
+
+
+def _size(record):
+    """(width, height) from exiftool's ImageSize ("8256 5504" with -n, or "8256x5504"), or (0, 0)."""
+    parts = re.split(r"[x ]", str((record or {}).get("ImageSize") or "").strip())
+    try:
+        return int(float(parts[0])), int(float(parts[1]))
+    except (IndexError, ValueError):
+        return 0, 0
+
+
+def _stem(path):
+    return os.path.splitext(os.path.basename(path))[0].casefold()
+
+
+def _is_photo(name):
+    return os.path.splitext(name)[1].lower() in PHOTO_EXTENSIONS
+
+
+def _partners(path):
+    """``path`` and the files of the same shot beside it: same name, any photo extension, in its folder
+    or in the camera's sibling raw/, dng/ and jpg/ folders."""
+    folder = os.path.dirname(path)
+    places = [folder]
+    if os.path.basename(folder).casefold() in cull.RAW_DIRS | cull.SHOWN_DIRS:
+        parent = os.path.dirname(folder)
+        try:
+            places += sorted(os.path.join(parent, d) for d in os.listdir(parent)
+                             if d.casefold() in cull.RAW_DIRS | cull.SHOWN_DIRS and os.path.join(parent, d) != folder)
+        except OSError:
+            pass
+    stem = _stem(path)
+    out = [path]
+    for place in places:
+        try:
+            names = sorted(os.listdir(place))
+        except OSError:
+            continue
+        out += [os.path.join(place, n) for n in names
+                if _is_photo(n) and os.path.splitext(n)[0].casefold() == stem and os.path.join(place, n) != path]
+    return out
+
+
+def _shoot(path):
+    return raw_policy.lib().shoot_of(path)
+
+
+def _under(path, folder):
+    rel = os.path.relpath(os.path.normpath(path), os.path.normpath(folder))
+    return not rel.startswith("..") and not os.path.isabs(rel)
+
+
+def is_export(path):
+    """Whether ``path`` lies in its shoot's processed/ tree."""
+    shoot = _shoot(path)
+    return os.path.isdir(os.path.join(shoot, "processed")) and _under(path, os.path.join(shoot, "processed"))
+
+
+def shots_for(paths):
+    """[{"show", "files", "shoot", "key", "size"}] for ``paths`` (each path's shot once, in their order):
+    the Cull's grouping, with each shot's partner files (a JPG's RAW) found beside it."""
+    paths = [os.path.normpath(os.path.abspath(p)) for p in paths]
+    every = []
+    for path in paths:
+        for p in ([path] if is_export(path) else _partners(path)):
+            if p not in every:
+                every.append(p)
+    shots = cull.pair_shots(every)
+    records = _records([f for s in shots for f in s["files"]])
+    out = []
+    for shot in shots:
+        key = None
+        for f in shot["files"]:
+            key = capture_key(records.get(f))
+            if key:
+                break
+        out.append({"show": shot["show"], "files": shot["files"], "shoot": _shoot(shot["show"]), "key": key,
+                    "size": _size(records.get(shot["show"]))})
+    return out
+
+
+def sync_stems(path):
+    """The original's names an export's name may stand for (casefolded), by Sync's rule: editor and
+    upscale suffixes and duplicate counters peeled off, then with and without a date prefix, and
+    each with "_" as "-"."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    while True:
+        lower = stem.casefold()
+        for pattern in (_NOISE, _UPSCALE, _COUNTER):
+            match = pattern.match(lower)
+            if match:
+                stem = stem[:len(match.group(1))]
+                break
+        else:
+            break
+    stem = os.path.splitext(stem)[0].casefold()           # ("foo.JPG-Edit.jpg")
+    match = _DATE_PREFIX.match(stem)
+    found = [match.group(2), stem] if match else [stem]
+    return found + [s.replace("_", "-") for s in found if "_" in s]
+
+
+def _tree(folder):
+    """The photo files under ``folder`` (no hidden folders, _rejects/ or Blur output), sorted."""
+    out = []
+    for parent, dirs, files in os.walk(folder):
+        names = set(dirs)
+        dirs[:] = sorted(d for d in dirs if not skip_folder(d, names, parent, include_originals=True))
+        out += [os.path.join(parent, n) for n in sorted(files) if _is_photo(n)]
+    return out
+
+
+class _Index:
+    """One shoot's processed/ or originals/ tree with each file's capture key and size."""
+
+    def __init__(self, folder):
+        self.files = _tree(folder) if os.path.isdir(folder) else []
+        records = _records(self.files)
+        self.key = {f: capture_key(records.get(f)) for f in self.files}
+        self.size = {f: _size(records.get(f)) for f in self.files}
+
+
+def _index(cache, folder):
+    if cache is None:
+        return _Index(folder)
+    if folder not in cache:
+        cache[folder] = _Index(folder)
+    return cache[folder]
+
+
+def _best_export(found, index):
+    """The full export among several matches (copies.full_export_of), else the largest."""
+    def rank(path):
+        width, height = index.size.get(path, (0, 0))
+        return (not copies.is_full_export(path), -(width * height), path)
+    return min(found, key=rank) if found else None
+
+
+def finished_edit(shot, cache=None):
+    """The shot's export in its shoot's processed/: by capture identity, else by Sync's name rule; the
+    full export when there are several; the shot itself when it is an export; None if there is none."""
+    if is_export(shot["show"]):
+        return shot["show"]
+    index = _index(cache, os.path.join(shot["shoot"], "processed"))
+    if shot.get("key"):
+        found = [f for f in index.files if index.key.get(f) == shot["key"]]
+        if found:
+            return _best_export(found, index)
+    stems = {_stem(f) for f in shot["files"]}
+    found = [f for f in index.files if stems & set(sync_stems(f))]
+    return _best_export(found, index)
+
+
+def camera_preview_of(export_path, cache=None):
+    """The original an export was made from (its shown file: the JPG, else the RAW), in its shoot's
+    originals/: by capture identity, else by Sync's name rule; None if not found."""
+    shoot = _shoot(export_path)
+    index = _index(cache, os.path.join(shoot, "originals"))
+    key = capture_key(_records([export_path]).get(os.path.normpath(export_path)))
+    found = [f for f in index.files if key and index.key.get(f) == key]
+    if not found:
+        stems = set(sync_stems(export_path))
+        found = [f for f in index.files if _stem(f) in stems]
+    if not found:
+        return None
+    return min(found, key=lambda f: (cull._rank(f), f))
+
+
+def _jpeg(img, quality):
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=quality, optimize=True)
+    return out.getvalue()
+
+
+def rendition(shot, kind, social, cache=None):
+    """The picture judged: {"kind", "source", "hash", "width", "height", "jpeg", "feed"} (``feed`` the same
+    frame at 400 px for the social use, else None; width/height the source's pixel size). NoRendition
+    when there is no picture of this kind ("no finished edit", "camera preview not found", "no usable
+    preview…")."""
+    if kind == "finished_edit":
+        source = finished_edit(shot, cache)
+        if source is None:
+            raise NoRendition("no finished edit")
+    elif kind == "camera_preview":
+        source = camera_preview_of(shot["show"], cache) if is_export(shot["show"]) else shot["show"]
+        if source is None:
+            raise NoRendition("camera preview not found")
+    else:
+        raise ValueError("unknown rendition: %s" % kind)
+    lib = ai_keys.cloud_lib()
+    try:
+        data = lib.prepare_image(source)
+    except lib.ImageUnavailable as exc:
+        raise NoRendition(str(exc)) from None
+    feed = None
+    if social:
+        from PIL import Image
+        img = Image.open(io.BytesIO(data))
+        img.thumbnail((FEED_EDGE, FEED_EDGE), Image.Resampling.LANCZOS)
+        feed = _jpeg(img, lib.JPEG_QUALITY)
+    width, height = _size(_records([source]).get(os.path.normpath(source)))
+    if not width:
+        from PIL import Image
+        width, height = Image.open(io.BytesIO(data)).size
+    return {"kind": kind, "source": source, "hash": hashlib.sha256(data).hexdigest(), "width": width,
+            "height": height, "jpeg": data, "feed": feed}
