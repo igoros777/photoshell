@@ -125,3 +125,50 @@ def local_traits(jpeg):
             "tonal_range": "narrow" if spread < 120 else "wide",
             "shadows": "crushed" if dark >= 0.05 else "open",
             "sharpness_where": "even" if even else ("center" if sharpest == 4 else "edge")}
+
+
+# ---------------------------------------------------------------------------
+# What has to be seen (one look by an inexpensive model per burst, blind)
+# ---------------------------------------------------------------------------
+
+SEEN = {
+    "horizon": ["none", "upper_third", "middle", "lower_third"],
+    "subject_scale": ["no_clear_subject", "small", "medium", "large", "fills_frame"],
+    "foreground_anchor": [True, False],
+    "weather": ["clear", "partly_cloudy", "overcast", "fog_mist", "rain_snow", "storm", "night", "indoors"],
+    "people": ["none", "incidental", "prominent"],
+    "negative_space": ["little", "some", "much"],
+    "symmetry": ["symmetric", "balanced", "asymmetric"],
+}
+SEEN_EDGE = 768
+
+
+def seen_prompt():
+    """The look's text: what to describe, and the values to choose from. Nothing about the photo itself."""
+    lines = ["Describe what this photograph shows, as it is. Choose one value for each field; judge only what's "
+             "visible.", ""]
+    for trait, values in SEEN.items():
+        shown = ", ".join("true" if v is True else "false" if v is False else v for v in values)
+        lines.append("- %s: %s" % (trait, shown))
+    return "\n".join(lines)
+
+
+def seen_schema():
+    props = {}
+    for trait, values in SEEN.items():
+        props[trait] = {"type": "boolean"} if values == [True, False] else {"type": "string", "enum": list(values)}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def validate_seen(obj):
+    """The look's answer, every field one of its values; critics.InvalidAnswer otherwise."""
+    import critics
+    if not isinstance(obj, dict):
+        raise critics.InvalidAnswer("the answer isn't an object")
+    out = {}
+    for trait, values in SEEN.items():
+        value = obj.get(trait)
+        if isinstance(value, bool) != (values == [True, False]) or value not in values:
+            raise critics.InvalidAnswer("%s: %s isn't one of its values" % (trait, str(value)[:40]))
+        out[trait] = value
+    return out
