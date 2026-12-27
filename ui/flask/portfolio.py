@@ -383,3 +383,144 @@ def validate_contrast(obj):
                                             for k in ("a_does_better", "b_offers")):
         raise critics.InvalidAnswer("both lines are needed")
     return obj["a_does_better"].strip()[:CONTRAST_CAP], obj["b_offers"].strip()[:CONTRAST_CAP]
+
+
+# ---------------------------------------------------------------------------
+# The usual use, and the field exercise
+# ---------------------------------------------------------------------------
+
+_PHOTO_EXT = (".jpg", ".jpeg", ".tif", ".tiff", ".png", ".heic", ".webp")
+_DESTINATIONS = (("social", "processed/social"), ("stock", "a stock folder"), ("large_print", "a print folder"))
+
+
+def _copies(processed):
+    """{destination: the photo names (lowercase stems) under it} in one walk of a shoot's processed folder."""
+    out = {u: set() for u, _ in _DESTINATIONS}
+    for root, dirs, files in os.walk(processed):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        rel = os.path.relpath(root, processed).replace(os.sep, "/").lower()
+        stems = {os.path.splitext(f)[0].lower() for f in files if f.lower().endswith(_PHOTO_EXT)}
+        if rel == "social" or rel.startswith("social/"):
+            out["social"] |= stems
+        if "stock" in rel:
+            out["stock"] |= stems
+        if "print" in rel:
+            out["large_print"] |= stems
+    return out
+
+
+def usual_use(shoots):
+    """Where the exports went, as a use: most full exports with a copy (the same name) under processed/social → the
+    social feed; under a stock folder → commercial stock; under a print folder → large print; else fine art.
+    {"use", "why"}."""
+    total, counts = 0, {u: 0 for u, _ in _DESTINATIONS}
+    for shoot in shoots:
+        full = os.path.join(shoot, "processed", "photos", "exports", "full")
+        try:
+            exports = {os.path.splitext(f)[0].lower() for f in os.listdir(full) if f.lower().endswith(_PHOTO_EXT)}
+        except OSError:
+            continue
+        total += len(exports)
+        for use, names in _copies(os.path.join(shoot, "processed")).items():
+            counts[use] += len(exports & names)
+    best = max(_DESTINATIONS, key=lambda d: counts[d[0]])
+    if not total:
+        return {"use": "fine_art", "why": "nothing exported yet"}
+    if not counts[best[0]]:
+        return {"use": "fine_art", "why": "no export has a copy for social, stock or print"}
+    return {"use": best[0], "why": "%d of %d exports have a copy under %s" % (counts[best[0]], total, best[1])}
+
+
+LEADS = {
+    ("horizon", "none"): "Frames without a horizon",
+    ("horizon", "upper_third"): "Frames with the horizon in the upper third",
+    ("horizon", "middle"): "Frames with the horizon across the middle",
+    ("horizon", "lower_third"): "Wide views with the horizon in the lower third",
+    ("subject_scale", "no_clear_subject"): "Frames without a clear subject",
+    ("subject_scale", "small"): "Frames with a small subject",
+    ("subject_scale", "medium"): "Frames with a medium-sized subject",
+    ("subject_scale", "large"): "Frames with a large subject",
+    ("subject_scale", "fills_frame"): "Frames the subject fills",
+    ("foreground_anchor", True): "Frames anchored by a foreground",
+    ("foreground_anchor", False): "Frames without a foreground",
+    ("weather", "clear"): "Clear-sky frames",
+    ("weather", "partly_cloudy"): "Frames under a partly cloudy sky",
+    ("weather", "overcast"): "Overcast frames",
+    ("weather", "fog_mist"): "Frames in fog or mist",
+    ("weather", "rain_snow"): "Frames in rain or snow",
+    ("weather", "storm"): "Stormy frames",
+    ("weather", "night"): "Night frames",
+    ("weather", "indoors"): "Indoor frames",
+    ("people", "none"): "Frames without people",
+    ("people", "incidental"): "Frames with people in passing",
+    ("people", "prominent"): "Frames where people are prominent",
+    ("negative_space", "little"): "Frames with little empty space",
+    ("negative_space", "some"): "Frames with some empty space",
+    ("negative_space", "much"): "Frames with much empty space",
+    ("symmetry", "symmetric"): "Symmetric frames",
+    ("symmetry", "balanced"): "Balanced frames",
+    ("symmetry", "asymmetric"): "Asymmetric frames",
+    ("saturation", "low"): "Muted frames",
+    ("saturation", "medium"): "Moderately coloured frames",
+    ("saturation", "high"): "Strongly coloured frames",
+    ("tonal_range", "narrow"): "Low-contrast frames",
+    ("tonal_range", "wide"): "Frames with a full tonal range",
+    ("shadows", "crushed"): "Frames with deep black shadows",
+    ("shadows", "open"): "Frames with open shadows",
+    ("sharpness_where", "center"): "Frames sharp at the centre",
+    ("sharpness_where", "edge"): "Frames sharp away from the centre",
+    ("sharpness_where", "even"): "Frames sharp from edge to edge",
+}
+_WITHOUT_HORIZON = "Revisit {shoot} and make a second composition of the same subject without the horizon."
+ACTIONS = {
+    ("horizon", "none"): "Revisit {shoot} and make a second composition that includes the horizon.",
+    ("horizon", "upper_third"): _WITHOUT_HORIZON,
+    ("horizon", "middle"): _WITHOUT_HORIZON,
+    ("horizon", "lower_third"): _WITHOUT_HORIZON,
+    ("subject_scale", "small"): "Revisit {shoot} and fill the frame with one element of the scene.",
+    ("subject_scale", "large"): "Revisit {shoot} and step back to show where the subject is.",
+    ("subject_scale", "fills_frame"): "Revisit {shoot} and step back to show where the subject is.",
+    ("foreground_anchor", True): "Revisit {shoot} and make one frame with no foreground: let the distance carry it.",
+    ("saturation", "high"): "Revisit {shoot} and make a version that keeps its colour quiet.",
+    ("saturation", "low"): "Revisit {shoot} and make a version where one colour is strong.",
+    ("weather", "clear"): "Go back to {shoot} when it's overcast or misty.",
+    ("weather", "overcast"): "Go back to {shoot} in clear, hard light.",
+    ("weather", "fog_mist"): "Go back to {shoot} in clear, hard light.",
+    ("weather", "night"): "Go back to {shoot} in daylight.",
+    ("people", "none"): "Revisit {shoot} and include a person for scale or story.",
+    ("people", "prominent"): "Revisit {shoot} and make a frame of the place without anyone in it.",
+    ("negative_space", "little"): "Revisit {shoot} and leave half the frame empty.",
+    ("negative_space", "much"): "Revisit {shoot} and fill the frame: leave no empty space.",
+    ("symmetry", "symmetric"): "Revisit {shoot} and put the subject off-centre.",
+    ("symmetry", "asymmetric"): "Revisit {shoot} and find a symmetric composition of the same subject.",
+    ("tonal_range", "wide"): "Revisit {shoot} and make a soft, low-contrast version.",
+    ("tonal_range", "narrow"): "Revisit {shoot} and find light with deep shadows and bright highlights.",
+    ("shadows", "crushed"): "Revisit {shoot} in soft light and keep detail in the shadows.",
+    ("shadows", "open"): "Revisit {shoot} and let the shadows go black.",
+    ("sharpness_where", "even"): "Revisit {shoot} and let one plane be sharp and the rest fall away.",
+    ("sharpness_where", "center"): "Revisit {shoot} and put the sharpest point away from the centre.",
+}
+_ANY_ACTION = "Revisit {shoot} and make a second composition of the same subject that changes this one thing."
+EXERCISE_CLOSE = "Keep the first version for comparison."
+
+
+def exercise(rows, bursts, traits):
+    """One field exercise from the most disproportionately kept value (the highest ratio among the rows flagged
+    "kept"), naming the shoot with the most kept bursts showing it. {"trait", "value", "ratio", "shoot", "text"}, or
+    None without such a row."""
+    flagged = [r for r in rows if r.get("flag") == "kept" and r.get("ratio") is not None]
+    if not flagged:
+        return None
+    best = max(flagged, key=lambda r: r["ratio"])
+    trait, value = best["trait"], best["value"]
+    counts = {}
+    for b in bursts:
+        if b["kept"] and _value(traits, b["rep"], trait) == value:
+            counts[b["shoot"]] = counts.get(b["shoot"], 0) + 1
+    shoot = max(counts, key=lambda s: counts[s]) if counts else None
+    name = os.path.basename(shoot) if shoot else "the shoot"
+    lead = "%s are kept %.1f\u00d7 as often as they're shot." % (LEADS.get((trait, value), "%s %s" % (trait, value)),
+                                                               best["ratio"])
+    action = ACTIONS.get((trait, value), _ANY_ACTION).format(shoot=name)
+    return {"trait": trait, "value": value, "ratio": best["ratio"], "shoot": shoot,
+            "text": " ".join([lead, action, EXERCISE_CLOSE])}
