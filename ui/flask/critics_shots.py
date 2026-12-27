@@ -19,6 +19,7 @@ import hashlib
 import io
 import os
 import re
+import threading
 
 import ai_keys
 import copies
@@ -226,6 +227,29 @@ def camera_preview_of(export_path, cache=None):
     return min(found, key=lambda f: (cull._rank(f), f))
 
 
+_PREPARED = {}            # (source, mtime_ns, size) -> JPEG bytes: an estimate and its run prepare once
+_PREPARED_MAX = 48
+_prepared_lock = threading.Lock()
+
+
+def _prepare(lib, source):
+    try:
+        st = os.stat(source)
+        key = (source, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    with _prepared_lock:
+        if key in _PREPARED:
+            return _PREPARED[key]
+    data = lib.prepare_image(source)
+    if key is not None:
+        with _prepared_lock:
+            while len(_PREPARED) >= _PREPARED_MAX:
+                _PREPARED.pop(next(iter(_PREPARED)))
+            _PREPARED[key] = data
+    return data
+
+
 def _jpeg(img, quality):
     out = io.BytesIO()
     img.save(out, "JPEG", quality=quality, optimize=True)
@@ -249,7 +273,7 @@ def rendition(shot, kind, social, cache=None):
         raise ValueError("unknown rendition: %s" % kind)
     lib = ai_keys.cloud_lib()
     try:
-        data = lib.prepare_image(source)
+        data = _prepare(lib, source)
     except lib.ImageUnavailable as exc:
         raise NoRendition(str(exc)) from None
     feed = None

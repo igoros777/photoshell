@@ -2024,6 +2024,46 @@ def api_ai_critics_outcome():
     return jsonify({"outcomes": outcomes, "tally": critics_store.tally(shoot)})
 
 
+@app.route("/api/ai/critics/estimate", methods=["POST"])
+def api_ai_critics_estimate():
+    """What asking the critics would do: {files, uses, brief, rendition, round2} → per shot the picture
+    judged (or why none), requests new and already answered, the estimate, the cap and the critics."""
+    import critics_run
+    try:
+        plan = critics_run.make_plan(request.get_json(silent=True), normalize=_normalize_browser_path)
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(critics_run.estimate(plan))
+
+
+@app.route("/api/ai/critics", methods=["GET", "POST"])
+def api_ai_critics():
+    """GET ?path=: the shot's reviews with their comparison, and the shoot's tally. POST {files, uses,
+    brief, rendition, round2}: ask the critics (a job, no folder lock: nothing is written to the photos;
+    progress per critic, each shot's review in the result as it completes)."""
+    import critics_run
+    if request.method == "GET":
+        path = _normalize_browser_path(request.args.get("path", ""))
+        if not os.path.isfile(path):
+            return jsonify({"error": "Not found: %s" % os.path.basename(path)}), 404
+        return jsonify(critics_run.reviews_of(path))
+    try:
+        plan = critics_run.make_plan(request.get_json(silent=True), normalize=_normalize_browser_path)
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not plan["settings"]["critics_consent"]:
+        return jsonify({"error": "Agree to send pictures to the critics first"}), 400
+    if not any(c["key"] for c in plan["critics"]):
+        return jsonify({"error": "Add a key in Settings \u203a AI to ask the critics"}), 400
+    job_id = job_manager.create("critics", ["Ask the critics"])
+    hooks = critics_run.JobHooks(job_manager, job_id)
+
+    def work():
+        job_manager.finish(job_id, critics_run.run(plan, hooks))
+    job_manager.start_thread(job_id, work)
+    return jsonify({"job_id": job_id, "shots": len(plan["shots"])})
+
+
 @app.route("/api/raw/shoots", methods=["GET", "POST"])
 def api_raw_shoots():
     """Protect RAW originals' per-shoot switches: GET lists the shoots with one on; POST {path, sidecars?,

@@ -151,8 +151,17 @@ def cached(shoot, rendition_hash, brief_hash, model, prompt_version):
             continue
         for critic in r.get("critics") or []:
             if critic.get("model") == model and critic.get("status") == "ok":
-                return critic
+                return dict(critic, from_review=r.get("id"))
     return None
+
+
+def costs(shoot, model, uses):
+    """What ``model``'s answers for ``uses`` uses cost in this shoot (round 1, asked, not reused): the
+    estimate's evidence once there are a few."""
+    data, _ = _read(shoot)
+    return [c["cost"] for r in data["reviews"] for c in r.get("critics") or []
+            if c.get("model") == model and c.get("status") == "ok" and not c.get("cached")
+            and len(c.get("answers") or []) == uses and isinstance(c.get("cost"), (int, float))]
 
 
 def cached_round2(shoot, review_id, purpose, model, peer_hash):
