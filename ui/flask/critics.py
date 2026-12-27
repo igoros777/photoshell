@@ -60,7 +60,7 @@ USES = {
                               "frames."},
 }
 for _id, _use in USES.items():
-    _use["enabled"] = _id != "portfolio"       # (needs neighbouring frames: comes with the portfolio review)
+    _use["enabled"] = _id != "portfolio"       # (needs neighbouring frames: not yet available)
 DEFAULT_USES = ["fine_art", "stock"]
 BRIEF_FIELDS = ("name", "audience", "placement", "aspect", "must")
 ASPECTS = ("free", "3:2", "2:3", "4:5", "5:4", "1:1", "16:9", "9:16")
@@ -113,7 +113,7 @@ def rubric(uses, edits, brief):
         if use is None:
             raise ValueError("Unknown use: %s" % use_id)
         if not use["enabled"]:
-            raise ValueError("%s needs neighbouring frames (comes with the portfolio review)" % use["name"])
+            raise ValueError("%s needs neighbouring frames (not yet available)" % use["name"])
         seen.add(use_id)
         edit = (edits or {}).get(use_id) or {}
         out.append({"id": use_id, "name": use["name"],

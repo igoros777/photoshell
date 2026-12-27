@@ -105,3 +105,14 @@ test("Settings › AI › Critics: the challenger chooser is saved", async () =>
   await settle();
   assert.deepEqual(posts, [["/api/user_settings", { critics_chooser: "cloud:google/gemini-3.8-flash" }]]);
 });
+
+test("Settings › AI › Critics: the portfolio review's cap", async () => {
+  const { page, posts, critics } = criticsPage();
+  await critics.refresh();
+  const cap = page.els["ps-portfolio-cap"];
+  assert.equal(cap.value, "15.00");
+  cap.value = "20";
+  cap.dispatch("change");
+  await settle();
+  assert.deepEqual(posts, [["/api/user_settings", { portfolio_cap: 20 }]]);
+});

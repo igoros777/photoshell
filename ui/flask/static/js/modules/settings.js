@@ -434,6 +434,7 @@ export function initCriticsSettings({ doc, legacy }) {
     fillChooser();
     threshold.value = String(settings.critics_threshold ?? 3);
     cap.value = Number(settings.critics_cap ?? 5).toFixed(2);
+    $("ps-portfolio-cap").value = Number(settings.portfolio_cap ?? 15).toFixed(2);
     consent.checked = !!settings.critics_consent;
     renderBriefs();
     renderRubric();
@@ -447,6 +448,7 @@ export function initCriticsSettings({ doc, legacy }) {
   $("ps-critics-chooser").addEventListener("change", () => save({ critics_chooser: $("ps-critics-chooser").value }));
   threshold.addEventListener("change", () => save({ critics_threshold: Math.round(Number(threshold.value)) }));
   cap.addEventListener("change", () => save({ critics_cap: Number(cap.value) }));
+  $("ps-portfolio-cap").addEventListener("change", () => save({ portfolio_cap: Number($("ps-portfolio-cap").value) }));
   consent.addEventListener("change", () => save({ critics_consent: consent.checked }));
   $("ps-critics-brief-add").addEventListener("click", async () => {
     if (await openBriefForm(doc)) refresh();

@@ -26,7 +26,7 @@ const SHORT_NAMES = {
 };
 export const ENABLED_USES = ["fine_art", "stock", "advertising", "editorial", "travel", "large_print", "wildlife",
                              "social", "wallpaper"];
-export const PORTFOLIO_TEXT = "Portfolio or sequence \u2014 needs neighbouring frames (comes with the portfolio review)";
+export const PORTFOLIO_TEXT = "Portfolio or sequence \u2014 needs neighbouring frames (not yet available)";
 export const MAX_SHOTS = 20;
 const LABELS = { anthropic: "Claude", openai: "GPT", google: "Gemini" };
 const COMPANIES = { anthropic: "Anthropic", openai: "OpenAI", google: "Google" };

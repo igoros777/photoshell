@@ -84,6 +84,11 @@
         <!-- populated by JS: photo count, GPS %, dates -->
     </div>
     <div class="ps-header-end">
+        <button type="button" class="btn btn-sm btn-outline-secondary ps-portfolio-open" id="ps-portfolio-open" hidden
+                aria-haspopup="dialog"
+                title="Portfolio review: what you keep against what you shoot, across these shoots, and frames worth another look">
+            <i class="bi bi-grid-3x3-gap" aria-hidden="true"></i> Portfolio review&hellip;
+        </button>
         <span class="ps-catalog-state" id="ps-catalog-state" hidden></span>
         <div class="ps-status">
             <button type="button" class="ps-status-badge" id="ps-status-badge" aria-haspopup="true"
@@ -2036,6 +2041,8 @@
                 <input type="number" class="form-control form-control-sm" id="ps-critics-threshold" min="1" max="9" step="1" value="3">
                 <label class="form-label" for="ps-critics-cap">Cost cap per run (USD)</label>
                 <input type="number" class="form-control form-control-sm" id="ps-critics-cap" min="0.01" max="100" step="0.5" value="5.00">
+                <label class="form-label" for="ps-portfolio-cap" title="The portfolio review: measuring every burst and asking the critics about the frames worth another look">Cost cap per portfolio review (USD)</label>
+                <input type="number" class="form-control form-control-sm" id="ps-portfolio-cap" min="0.01" max="100" step="0.5" value="15.00">
             </div>
             <label class="ps-switch"><input type="checkbox" id="ps-critics-consent-setting"> Pictures may be sent to the critics
                 (resized, without metadata)</label>
@@ -2050,6 +2057,50 @@
     <div class="ps-dialog-footer">
         <button type="button" class="btn btn-primary-ps" id="ps-settings-done">Done</button>
     </div>
+</dialog>
+
+<dialog class="ps-dialog ps-portfolio-dialog" id="ps-portfolio" aria-labelledby="ps-portfolio-title">
+    <!-- The portfolio review (portfolio.js): the setup -->
+    <div class="ps-dialog-header">
+        <h2 class="ps-dialog-title" id="ps-portfolio-title"><i class="bi bi-grid-3x3-gap" aria-hidden="true"></i> Portfolio review</h2>
+        <button type="button" class="ps-icon-button" id="ps-portfolio-close" aria-label="Close" title="Close">
+            <i class="bi bi-x-lg" aria-hidden="true"></i>
+        </button>
+    </div>
+    <section class="ps-dialog-section">
+        <p class="ps-dialog-help">What you keep (a finished edit, five stars or a flag) against what you shoot, a burst
+            counted once and compared within each shoot; up to 20 frames worth another look; one field exercise.
+            Nothing is changed in your photos.</p>
+        <p class="form-label">Shoots</p>
+        <div class="ps-portfolio-shoots" id="ps-portfolio-shoots"></div>
+        <label class="ps-critics-choice"><input type="checkbox" id="ps-portfolio-rejects"> Include frames moved to _rejects/ (normally left out)</label>
+        <label class="form-label" for="ps-portfolio-usual">Your usual use</label>
+        <select class="form-select form-select-sm" id="ps-portfolio-usual"></select>
+        <p class="ps-dialog-help" id="ps-portfolio-usual-why"></p>
+        <p class="form-label">Uses for the frames worth another look</p>
+        <div class="ps-portfolio-uses" id="ps-portfolio-uses"></div>
+        <div class="ps-portfolio-score-row" id="ps-portfolio-score-row" hidden>
+            <span id="ps-portfolio-scoring"></span>
+            <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-portfolio-score">Score them first</button>
+        </div>
+        <p class="ps-critics-estimate" id="ps-portfolio-cost"></p>
+        <label class="ps-critics-choice" id="ps-portfolio-consent-row" hidden><input type="checkbox" id="ps-portfolio-consent">
+            I agree to send these pictures to the critics (resized, without metadata; asked once)</label>
+        <p class="ps-critics-status" id="ps-portfolio-status" role="status" aria-live="polite"></p>
+        <div class="ps-portfolio-earlier" id="ps-portfolio-earlier"></div>
+    </section>
+    <div class="ps-dialog-footer">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-portfolio-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary-ps" id="ps-portfolio-start" disabled>Start</button>
+    </div>
+</dialog>
+
+<!-- The portfolio review (portfolio.js): the report, a full-window page -->
+<dialog class="ps-portfolio-report" id="ps-portfolio-report" aria-label="Portfolio review">
+    <div class="ps-portfolio-report-bar">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-portfolio-report-close">Close</button>
+    </div>
+    <div class="ps-portfolio-report-body" id="ps-portfolio-report-body"></div>
 </dialog>
 
 <!-- One frame I nearly missed (nearly.js): the blind rounds -->

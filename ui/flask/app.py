@@ -2270,10 +2270,13 @@ def api_portfolio_review():
 
 @app.route("/api/portfolio/reviews")
 def api_portfolio_reviews():
-    """The opened folder's reviews, newest first (?path)."""
+    """The opened folder's reviews, newest first, and how many shoots it holds (?path)."""
     import portfolio_run
     path = _normalize_browser_path(request.args.get("path") or "")
-    return jsonify({"reviews": portfolio_run.reviews_view(path) if os.path.isdir(path) else []})
+    if not os.path.isdir(path):
+        return jsonify({"reviews": [], "shoots": 0})
+    import portfolio
+    return jsonify({"reviews": portfolio_run.reviews_view(path), "shoots": len(portfolio.shoots_under(path))})
 
 
 def _nearly_shoot(value):

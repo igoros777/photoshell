@@ -93,7 +93,8 @@ def test_a_review_end_to_end(keyed, tmp_path, cloud_stub):  # noqa: F811
                       if ".photoshell" in d})
     assert set(written) <= {"cull.json", "traits.json", "critics.json", "portfolio_reviews.json"}, written
     listed = keyed.get("/api/portfolio/reviews", query_string={"path": str(lib)}).get_json()
-    assert [r["id"] for r in listed["reviews"]] == [review["id"]]
+    assert [r["id"] for r in listed["reviews"]] == [review["id"]] and listed["shoots"] == 3
+    assert keyed.get("/api/portfolio/reviews", query_string={"path": str(shoots[0])}).get_json()["shoots"] == 1
 
 
 def test_a_second_review_asks_nothing(keyed, tmp_path, cloud_stub):  # noqa: F811

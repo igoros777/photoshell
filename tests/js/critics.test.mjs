@@ -134,7 +134,7 @@ test("the dialog: last time's uses ticked, Portfolio disabled, the estimate, con
   assert.equal(els["ps-critics-use-stock"].checked, false);
   assert.equal(els["ps-critics-use-portfolio"].disabled, true);
   assert.equal(els["ps-critics-use-portfolio-label"].textContent, PORTFOLIO_TEXT);
-  assert.equal(PORTFOLIO_TEXT, "Portfolio or sequence \u2014 needs neighbouring frames (comes with the portfolio review)");
+  assert.equal(PORTFOLIO_TEXT, "Portfolio or sequence \u2014 needs neighbouring frames (not yet available)");
   assert.equal(els["ps-critics-estimate"].textContent, "2 critics \u00d7 1 shot = 2 requests \u00b7 \u2248 $0.19 \u00b7 cap $5.00");
   assert.match(els["ps-critics-who"].textContent, /Gemini: no key \u2014 left out/);
   assert.equal(els["ps-critics-sent"].textContent, "Sent to Anthropic and OpenAI: 1 picture, resized, without metadata");

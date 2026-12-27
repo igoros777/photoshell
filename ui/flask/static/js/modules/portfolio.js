@@ -1,0 +1,396 @@
+// The portfolio review: across the shoots of the open folder, what the photographer keeps (a finished edit, five
+// stars or a flag) against what they shot, a burst counted once; up to twenty frames worth another look; one field
+// exercise (portfolio_run.py). Opt-in: a setup dialog (the shoots, the usual use, the uses for the exceptions, the
+// cost), scoring first when frames aren't scored, then a job, then the report as a full-window page, kept and
+// reopenable.
+//
+// shareText(), rowFlag(), exceptionLines(), exerciseHtml() and reportHtml() are pure and unit-tested;
+// initPortfolio() wires the page. Every name and every model's text is escaped. A frame that wasn't exported is
+// "not exported", never "rejected".
+
+import { escapeHtml, formatCount } from "./util.js";
+import { money } from "./critics.js";
+import { cullSettings } from "./cull.js";
+
+const e = escapeHtml;
+const stem = (path) => String(path || "").split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+const base = (path) => String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+const thumb = (path, size = 240) => `/api/thumbnail?path=${encodeURIComponent(path)}&size=${size}`;
+
+const USE_SHORT = { fine_art: "fine art", stock: "stock", advertising: "advertising", editorial: "editorial",
+                    travel: "travel", large_print: "large print", wildlife: "wildlife", social: "social feed",
+                    wallpaper: "wallpaper" };
+const TRAITS = { horizon: "Horizon", subject_scale: "Subject", foreground_anchor: "Foreground anchor",
+                 weather: "Weather", people: "People", negative_space: "Empty space", symmetry: "Symmetry",
+                 saturation: "Saturation", tonal_range: "Tonal range", shadows: "Shadows",
+                 sharpness_where: "Sharpest" };
+const VALUES = { upper_third: "upper third", lower_third: "lower third", middle: "across the middle",
+                 no_clear_subject: "no clear subject", small: "small in the frame", fills_frame: "fills the frame",
+                 partly_cloudy: "partly cloudy", fog_mist: "fog or mist", rain_snow: "rain or snow",
+                 incidental: "in passing", center: "at the centre", edge: "away from the centre",
+                 even: "edge to edge", true: "yes", false: "no" };
+const valueName = (v) => VALUES[String(v)] || String(v).replace(/_/g, " ");
+
+export function shareText([n, d] = [0, 0]) {
+  if (!d) return "\u2014";
+  return `${Math.round((100 * n) / d)}% (${formatCount(n)}/${formatCount(d)})`;
+}
+
+export function rowFlag(row) {
+  return { kept: "\u2691 disproportionately kept", frequent: "frequently shot, not especially kept" }[row && row.flag] || "";
+}
+
+function scoresText(scores) {
+  return (scores || []).map((s) => `${s.label} ${s.score ?? "\u2014"}`).join(" \u00b7 ");
+}
+
+export function exceptionLines(x) {
+  const use = USE_SHORT[x.use] || String(x.use || "").replace(/_/g, " ");
+  const scores = scoresText(x.scores);
+  const kind = { other_use: `strong fit for ${use} (${scores})`,
+                 minority: `a credible minority favourite for ${use} (${scores})`,
+                 departure: `a stylistic departure (${use}: ${scores})` }[x.class] || "";
+  const lines = [[x.rejects ? "Moved to _rejects" : "Not exported", stem(x.rep), base(x.shoot), kind].join(" \u00b7 ")];
+  if (x.better && x.offers) {
+    lines.push(`Your usual pick does better: ${x.better}`, `This one offers instead: ${x.offers}`);
+  } else {
+    lines.push(`No comparison with your usual pick (${x.fallback || "not asked"})`);
+  }
+  return lines;
+}
+
+export function exerciseHtml(ex) {
+  if (!ex) return "<p>No habit is clear enough yet for an exercise (a value kept at least 1.5\u00d7 as often as it's shot, in ten or more kept bursts).</p>";
+  return `<p class="ps-portfolio-exercise-text">${e(ex.text)}</p>`;
+}
+
+function patternHtml(review) {
+  const p = review.pattern || {};
+  const withPortfolio = !!review.portfolio;
+  let lastTrait = "";
+  const rows = (p.rows || []).map((r) => {
+    const first = r.trait !== lastTrait;
+    lastTrait = r.trait;
+    const pairs = (r.pairs || []).map((pair) => `<span class="ps-portfolio-pair">
+        <img alt="kept" loading="lazy" src="${e(thumb(pair.kept, 160))}" title="${e(stem(pair.kept))} (kept)">
+        <img alt="not exported" loading="lazy" src="${e(thumb(pair.other, 160))}" title="${e(stem(pair.other))} (not exported)">
+      </span>`).join("");
+    return `<tr class="${r.flag ? `ps-portfolio-flag-${e(r.flag)}` : ""}">
+      <th scope="row">${first ? e(TRAITS[r.trait] || r.trait) : ""}</th><td>${e(valueName(r.value))}</td>
+      <td>${e(shareText(r.shot))}</td><td>${e(shareText(r.kept))}</td>
+      ${withPortfolio ? `<td>${r.portfolio ? e(shareText(r.portfolio)) : ""}</td>` : ""}
+      <td>${e(rowFlag(r))}</td></tr>${pairs ? `<tr class="ps-portfolio-pairs"><td></td><td colspan="${withPortfolio ? 5 : 4}">${pairs}</td></tr>` : ""}`;
+  }).join("");
+  const frequent = (p.rows || []).filter((r) => r.flag === "frequent")
+    .map((r) => `${e((TRAITS[r.trait] || r.trait).toLowerCase())} ${e(valueName(r.value))} ${e(shareText(r.shot).split(" ")[0])} shot / ${
+      e(shareText(r.kept).split(" ")[0])} kept`).join(" \u00b7 ");
+  const pf = review.portfolio;
+  return `<h3>The pattern</h3>
+    <table class="ps-portfolio-table"><thead><tr><th></th><th></th><th>shot (bursts)</th><th>kept</th>${
+      withPortfolio ? "<th>portfolio*</th>" : ""}<th></th></tr></thead><tbody>${rows}</tbody></table>
+    ${pf ? `<p class="ps-dialog-help">* your portfolio: ${formatCount(pf.frames)} finished frames${
+      pf.years ? `, ${pf.years[0]}\u2013${pf.years[1]}` : ""}, outside these shoots (a reference, not a selection step; what the model sees only)</p>` : ""}
+    ${frequent ? `<p><strong>Frequently shot, not especially kept:</strong> ${frequent}</p>` : ""}
+    ${(p.not_compared || []).length ? `<p class="ps-dialog-help">Not compared: nothing exported \u2014 ${
+      (p.not_compared || []).map((s) => e(base(s))).join(", ")}</p>` : ""}`;
+}
+
+function exceptionsHtml(review) {
+  const cards = (review.exceptions || []).map((x) => {
+    const [head, ...rest] = exceptionLines(x);
+    return `<li class="ps-portfolio-exception">
+      <img alt="" loading="lazy" src="${e(thumb(x.rep))}" title="${e(stem(x.rep))}">
+      ${x.kept_frame ? `<img class="ps-portfolio-usual" alt="your usual pick" loading="lazy" src="${e(thumb(x.kept_frame, 160))}" title="${e(stem(x.kept_frame))} (kept)">` : ""}
+      <div><p class="ps-portfolio-exception-head">${e(head)}</p>${rest.map((l) => `<p>${e(l)}</p>`).join("")}</div></li>`;
+  }).join("");
+  return `<h3>Up to 20 frames worth another look <span class="ps-dialog-help">(not exported)</span></h3>
+    ${review.exceptions_note ? `<p class="ps-dialog-help">${e(review.exceptions_note)}</p>` : ""}
+    ${cards ? `<ul class="ps-portfolio-exceptions">${cards}</ul>` : (review.exceptions_note ? "" : "<p>None stood out this time.</p>")}`;
+}
+
+export function reportHtml(review) {
+  const b = (review.pattern || {}).bursts || {};
+  const names = review.names || [];
+  const dates = review.dates ? ` \u00b7 ${e(review.dates[0])} \u2013 ${e(review.dates[1])}` : "";
+  const looked = b.measured < b.shot || review.stopped_at_cap
+    ? `<p class="ps-dialog-help">Looked at ${formatCount(b.measured || 0)} of ${formatCount(b.shot || 0)} bursts${
+      review.stopped_at_cap ? " (stopped at the cap)" : ""}: the shares count those.</p>` : "";
+  return `<header class="ps-portfolio-report-head">
+      <h2>Portfolio review \u00b7 ${formatCount(names.length)} shoots${dates} \u00b7 ${formatCount(b.shot || 0)} bursts shot \u00b7 ${
+        formatCount(b.kept || 0)} kept (finished edits, flags or five stars)</h2>
+      <p class="ps-portfolio-archive">An archive cannot show what was never photographed.</p>
+      <p class="ps-dialog-help">${names.map((n) => e(n)).join(" \u00b7 ")}${
+        review.usual_use ? ` \u00b7 your usual use: ${e(USE_SHORT[review.usual_use.use] || review.usual_use.use)}` : ""}${
+        review.spent != null ? ` \u00b7 spent ${e(money(review.spent))}` : ""}</p>
+      ${looked}
+    </header>
+    <section>${patternHtml(review)}</section>
+    <section>${exceptionsHtml(review)}</section>
+    <section><h3>A field exercise</h3>${exerciseHtml(review.exercise)}</section>`;
+}
+
+function earlierHtml(reviews) {
+  if (!(reviews || []).length) return "";
+  return `<p class="ps-dialog-help">Earlier reviews of this folder</p><ul class="ps-portfolio-earlier-list">${reviews.map((r) =>
+    `<li><button type="button" class="ps-link-button" data-portfolio-review="${e(r.id)}">${e(String(r.created_at || "").slice(0, 10))} \u00b7 ${
+      formatCount((r.names || []).length)} shoots \u00b7 ${formatCount(r.exceptions || 0)} frames worth another look</button></li>`).join("")}</ul>`;
+}
+
+const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify(body) }).then(async (r) => {
+  const data = await r.json();
+  if (!r.ok) throw new Error((data && data.error) || "PhotoShell couldn't do that");
+  return data;
+});
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function follow(jobId, onPoll = () => {}) {
+  for (;;) {
+    const job = await (await fetch("/api/status/" + encodeURIComponent(jobId))).json();
+    onPoll(job);
+    if (job.status !== "running") return job;
+    await pause(1000);
+  }
+}
+
+function progressText(job) {
+  const p = job && job.progress;
+  if (p && p.stage === "measuring") return `Measuring ${formatCount(p.done)} of ${formatCount(p.of)}\u2026`;
+  if (p && p.stage === "exceptions") return "Asking the critics about the frames worth another look\u2026";
+  return "Working\u2026";
+}
+
+export function initPortfolio({ store, legacy, doc = document, win = window }) {
+  const $ = (id) => doc.getElementById(id);
+  const openButton = $("ps-portfolio-open");
+  const dialog = $("ps-portfolio");
+  const shootsBox = $("ps-portfolio-shoots");
+  const rejects = $("ps-portfolio-rejects");
+  const usualSelect = $("ps-portfolio-usual");
+  const usesBox = $("ps-portfolio-uses");
+  const scoreRow = $("ps-portfolio-score-row");
+  const scoreButton = $("ps-portfolio-score");
+  const consent = $("ps-portfolio-consent");
+  const consentRow = $("ps-portfolio-consent-row");
+  const status = $("ps-portfolio-status");
+  const start = $("ps-portfolio-start");
+  const earlier = $("ps-portfolio-earlier");
+  const report = $("ps-portfolio-report");
+  const reportBody = $("ps-portfolio-report-body");
+  let folder = "";
+  let setup = null;          // {path, settings, uses, estimate, shoots: Set|null, usual: id|null, chosen: Set, job}
+  let request = 0;
+  openButton.hidden = true;
+
+  function body() {
+    const s = cullSettings(win.localStorage);
+    return { path: setup.path, shoots: setup.shoots ? [...setup.shoots] : null, include_rejects: !!rejects.checked,
+             uses: [...setup.chosen], usual_use: setup.usual, gap: s.gap, bits: s.bits,
+             library: (store.get() || {}).library || null };
+  }
+  const total = (est) => (est.measure_cost || 0) + (est.exceptions_cost || 0);
+  function canStart() {
+    const est = setup && setup.estimate;
+    if (!est || setup.job || est.unscored || est.bursts == null || !setup.chosen.size) return false;
+    const agreed = setup.settings.critics_consent || consent.checked;
+    return (est.providers || []).some((p) => p.key) && total(est) <= est.cap + 1e-9 && agreed;
+  }
+  function renderEstimate(est) {
+    const ticked = setup.shoots;
+    shootsBox.innerHTML = (setup.all || est.shoots).map((sh) => `<label class="ps-critics-choice"><input type="checkbox" data-portfolio-shoot="${
+      e(sh.path)}"${!ticked || ticked.has(sh.path) ? " checked" : ""}> ${e(sh.name)} (${formatCount(sh.frames)} frames \u00b7 ${
+      formatCount(sh.exports)} exports)</label>`).join("");
+    if (!setup.usual) usualSelect.value = est.usual_use.use;
+    $("ps-portfolio-usual-why").textContent = setup.usual && setup.usual !== est.usual_use.use ? ""
+      : `(from where your exports went: ${est.usual_use.why})`;
+    scoreRow.hidden = !est.unscored;
+    $("ps-portfolio-scoring").textContent = est.unscored
+      ? `${formatCount(est.unscored)} frames aren't scored yet (the Cull's sharpness and look; free, it takes a while):` : "";
+    $("ps-portfolio-cost").textContent = est.bursts == null
+      ? "The bursts and the cost are worked out once they're scored."
+      : `${formatCount(est.bursts)} bursts \u00b7 measuring ${money(est.measure_cost)}${est.chooser ? ` (${est.chooser})` : ""} \u00b7 exceptions ${
+        money(est.exceptions_cost)} \u00b7 cap $${Number(est.cap).toFixed(2)}`;
+    const keyed = (est.providers || []).some((p) => p.key);
+    status.textContent = !keyed ? "Add a key in Settings \u203a AI to ask the critics"
+      : (est.bursts != null && total(est) > est.cap + 1e-9
+        ? `${money(total(est))} is over the $${Number(est.cap).toFixed(2)} cap: tick fewer shoots, or raise the cap in Settings \u203a AI \u203a Critics`
+        : "");
+    start.disabled = !canStart();
+  }
+  async function estimate() {
+    if (!setup) return;
+    const mine = ++request;
+    start.disabled = true;
+    status.textContent = "Looking through the shoots\u2026";
+    let est;
+    try {
+      est = await post("/api/portfolio/estimate", body());
+    } catch (err) {
+      if (mine === request) status.textContent = err.message;
+      return;
+    }
+    if (mine !== request) return;
+    setup.estimate = est;
+    if (!setup.all) setup.all = est.shoots;
+    renderEstimate(est);
+  }
+  async function loadEarlier(path) {
+    try {
+      const got = await (await fetch(`/api/portfolio/reviews?path=${encodeURIComponent(path)}`)).json();
+      return got;
+    } catch (err) {
+      return { reviews: [], shoots: 0 };
+    }
+  }
+  async function open(path) {
+    const mine = ++request;
+    setup = { path, settings: null, estimate: null, shoots: null, usual: null, chosen: new Set(), job: null, all: null };
+    status.textContent = "Getting ready\u2026";
+    start.disabled = true;
+    rejects.checked = false;
+    consent.checked = false;
+    if (!dialog.open) {
+      if (dialog.showModal) dialog.showModal();
+      else dialog.open = true;
+    }
+    let s, uses, past;
+    try {
+      [s, uses, past] = await Promise.all([fetch("/api/user_settings").then((r) => r.json()),
+                                           fetch("/api/ai/critics/uses").then((r) => r.json()), loadEarlier(path)]);
+    } catch (err) {
+      if (mine === request) status.textContent = "Couldn't reach PhotoShell";
+      return;
+    }
+    if (mine !== request) return;
+    setup.settings = s;
+    const enabled = (uses.uses || []).filter((u) => u.enabled);
+    usualSelect.innerHTML = enabled.map((u) => `<option value="${e(u.id)}">${e(u.name)}</option>`).join("");
+    for (const id of s.critics_uses || ["fine_art", "stock"]) if (enabled.some((u) => u.id === id)) setup.chosen.add(id);
+    usesBox.innerHTML = enabled.map((u) => `<label class="ps-critics-choice"><input type="checkbox" data-portfolio-use="${
+      e(u.id)}"${setup.chosen.has(u.id) ? " checked" : ""}> ${e(u.name)}</label>`).join("");
+    earlier.innerHTML = earlierHtml(past.reviews);
+    consentRow.hidden = !!s.critics_consent;
+    await estimate();
+  }
+  function closeDialog() {
+    request++;
+    if (dialog.open && dialog.close) dialog.close();
+    else dialog.open = false;
+  }
+  async function runJob(url, label) {
+    const started = await post(url, body());
+    setup.job = started.job_id;
+    status.textContent = label;
+    const job = await follow(started.job_id, (j) => { if (j.status === "running" && url.endsWith("start")) status.textContent = progressText(j); });
+    setup.job = null;
+    return job;
+  }
+  async function score() {
+    if (!setup || setup.job) return;
+    scoreButton.disabled = true;
+    try {
+      const job = await runJob("/api/portfolio/prepare", "Scoring the frames (the Cull's sharpness and look)\u2026");
+      status.textContent = job.status === "cancelled" ? "Stopped" : "";
+      if (job.status === "failed") throw new Error("Scoring stopped (see the Log)");
+      await estimate();
+    } catch (err) {
+      status.textContent = err.message;
+    } finally {
+      scoreButton.disabled = false;
+    }
+  }
+  async function begin() {
+    if (!canStart()) return;
+    start.disabled = true;
+    try {
+      if (!setup.settings.critics_consent) {
+        await post("/api/user_settings", { critics_consent: true });
+        setup.settings.critics_consent = true;
+      }
+      const job = await runJob("/api/portfolio/start", "Measuring\u2026");
+      if (job.status === "cancelled") {
+        status.textContent = "Stopped: what was measured is kept, and a new review goes on from it";
+        start.disabled = !canStart();
+        return;
+      }
+      if (job.status !== "done" || !(job.result || {}).review) throw new Error("The review couldn't be made (see the Log)");
+      const path = setup.path;
+      closeDialog();
+      await showReport(path, job.result.review);
+    } catch (err) {
+      status.textContent = err.message;
+      start.disabled = !canStart();
+    }
+  }
+
+  // ---- the report ----
+  async function showReport(path, id) {
+    let review;
+    try {
+      const r = await fetch(`/api/portfolio/review?path=${encodeURIComponent(path)}&id=${encodeURIComponent(id)}`);
+      review = await r.json();
+      if (!r.ok) throw new Error(review.error || "No such review");
+    } catch (err) {
+      legacy.showToast(err.message, "danger");
+      return;
+    }
+    if (dialog.open) closeDialog();
+    reportBody.innerHTML = reportHtml(review);
+    if (!report.open) {
+      if (report.showModal) report.showModal();
+      else report.open = true;
+    }
+    doc.body.classList.add("ps-viewer-open");
+  }
+  function closeReport() {
+    if (report.open && report.close) report.close();
+    else report.open = false;
+    doc.body.classList.remove("ps-viewer-open");
+  }
+
+  openButton.addEventListener("click", () => { if (folder) open(folder); });
+  start.addEventListener("click", begin);
+  scoreButton.addEventListener("click", score);
+  consent.addEventListener("change", () => { start.disabled = !canStart(); });
+  rejects.addEventListener("change", () => estimate());
+  usualSelect.addEventListener("change", () => { if (setup) { setup.usual = usualSelect.value; estimate(); } });
+  shootsBox.addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (!setup || !t || !t.dataset || !t.dataset.portfolioShoot) return;
+    if (!setup.shoots) setup.shoots = new Set((setup.all || []).map((s) => s.path));
+    if (t.checked) setup.shoots.add(t.dataset.portfolioShoot);
+    else setup.shoots.delete(t.dataset.portfolioShoot);
+    estimate();
+  });
+  usesBox.addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (!setup || !t || !t.dataset || !t.dataset.portfolioUse) return;
+    if (t.checked) setup.chosen.add(t.dataset.portfolioUse);
+    else setup.chosen.delete(t.dataset.portfolioUse);
+    estimate();
+  });
+  earlier.addEventListener("click", (ev) => {
+    const button = ev.target && ev.target.closest ? ev.target.closest("[data-portfolio-review]") : null;
+    if (button && setup) showReport(setup.path, button.dataset.portfolioReview);
+  });
+  $("ps-portfolio-cancel").addEventListener("click", () => {
+    if (setup && setup.job) {                    // (scoring or the review: stop it; the dialog stays to say so)
+      post("/api/cancel/" + encodeURIComponent(setup.job), {}).catch(() => {});
+      status.textContent = "Stopping\u2026";
+      return;
+    }
+    closeDialog();
+  });
+  $("ps-portfolio-close").addEventListener("click", closeDialog);
+  $("ps-portfolio-report-close").addEventListener("click", closeReport);
+  report.addEventListener("cancel", (ev) => { if (ev.preventDefault) ev.preventDefault(); closeReport(); });
+  doc.addEventListener("ps:folder", async (ev) => {
+    folder = (ev && ev.detail && ev.detail.path) || "";
+    openButton.hidden = true;
+    if (!folder) return;
+    const asked = folder;
+    const got = await loadEarlier(folder);
+    if (asked === folder) openButton.hidden = !got.shoots;
+  });
+  return { open, showReport };
+}
