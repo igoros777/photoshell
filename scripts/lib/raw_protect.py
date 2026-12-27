@@ -316,7 +316,7 @@ def _normal(value):
 def fingerprint(value):
     """A short hash of a field's value (None for an empty one)."""
     text = _normal(value)
-    return hashlib.sha1(text.encode("utf-8", "surrogateescape")).hexdigest()[:12] if text else None
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:12] if text else None
 
 
 def _store(folder):

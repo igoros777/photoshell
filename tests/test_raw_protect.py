@@ -156,3 +156,11 @@ def test_the_check_command_names_the_refused_files(monkeypatch, tmp_path):
     assert [l["file"] for l in lines] == [str(raw)] and lines[0]["switch"] == "sidecars"
     proc = subprocess.run([sys.executable, str(LIB), "target", str(jpeg)], capture_output=True, text=True, env=env)
     assert proc.returncode == 0 and json.loads(proc.stdout) == {"kind": "file", "path": str(jpeg)}
+
+
+def test_a_fingerprint_is_sha256():
+    """(change detection only, but no weak hash on location or caption values: CodeQL)"""
+    import hashlib
+    rp = _mod()
+    assert rp.fingerprint("47.5,8.7") == hashlib.sha256(b"47.5,8.7").hexdigest()[:12]
+    assert rp.fingerprint("") is None and rp.fingerprint(None) is None
