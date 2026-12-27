@@ -271,6 +271,8 @@ class _Run:
                     self.prepared[i] = {"rendition": rendition, "fallback": fallback, "prompt": prompt}
                 except critics_shots.NoRendition as exc:
                     self.prepared[i] = {"skipped": str(exc)}
+                except Exception as exc:          # noqa: BLE001 - an unreadable file: skipped, the run goes on
+                    self.prepared[i] = {"skipped": "can't be prepared (%s)" % exc.__class__.__name__}
             return self.prepared[i]
 
     def publish(self):
@@ -336,12 +338,12 @@ class _Run:
         name = os.path.basename(shot["show"])
         if prep is None:                         # (cancelled before its picture was prepared)
             with self.lock:
-                self.shots[i] = {"show": shot["show"], "cancelled": True}
+                self.shots[i] = {"show": shot["show"], "files": shot["files"], "cancelled": True}
             return
         if "skipped" in prep:
             self.hooks.log("%s: skipped (%s)\n" % (name, prep["skipped"]))
             with self.lock:
-                self.shots[i] = {"show": shot["show"], "skipped": prep["skipped"]}
+                self.shots[i] = {"show": shot["show"], "files": shot["files"], "skipped": prep["skipped"]}
             return
         entries = [self.entries[i][c["provider"]] for c in self.asked]
         review = self.reused_review(shot, entries) or self.new_review(shot, prep, entries)
@@ -350,8 +352,13 @@ class _Run:
         self.hooks.log("%s: %s (%s)%s\n" % (name, line, comparison["opinions"],
                                             "" if review.get("_kept", True) else ": shown, not kept"))
         kept = review.pop("_kept", True)
+        entry = {"show": shot["show"], "files": shot["files"], "review": dict(review, comparison=comparison),
+                 "kept": kept}
+        if not any(e["status"] == "ok" for e in entries):
+            entry["failed"] = "no critic answered (%s)" % "; ".join(
+                "%s: %s" % (LABELS[e["provider"]], e.get("error") or "missing") for e in entries)
         with self.lock:
-            self.shots[i] = {"show": shot["show"], "review": dict(review, comparison=comparison), "kept": kept}
+            self.shots[i] = entry
 
     @staticmethod
     def score_text(entry):
@@ -404,8 +411,17 @@ class _Run:
                 if not queue:
                     return
                 i = queue.pop(0)
-            entry = self.ask(i, critic)
-            self.settle(i, critic, entry)
+            try:
+                entry = self.ask(i, critic)
+            except Exception as exc:              # noqa: BLE001 - one critic's failure never loses the others'
+                lib = ai_keys.cloud_lib()
+                entry = _entry(critic, "missing", "unexpected error: %s" % lib.scrub(
+                    str(exc) or exc.__class__.__name__, ai_keys.get(critic["provider"])))
+            try:
+                self.settle(i, critic, entry)
+            except Exception as exc:              # noqa: BLE001
+                self.hooks.log("%s: couldn't finish this shot (%s)\n" % (
+                    os.path.basename(self.plan["shots"][i]["show"]), exc.__class__.__name__))
 
     def run(self):
         threads = []
@@ -612,6 +628,17 @@ def argue(shoot, review_id, purpose, hooks, rng=None):
         hooks.log(budget.cap_line())
     hooks.log("Spent about $%.2f\n" % budget.spent)
     return "cancelled" if hooks.cancelled() else "done"
+
+
+def shoot_for(path):
+    """The shoot a shot's reviews are kept in, from any of its files (a NEF finds its JPG's shoot)."""
+    if os.path.isfile(path):
+        try:
+            return critics_shots.shots_for([path])[0]["shoot"]
+        except (IndexError, OSError):
+            pass
+    import raw_policy
+    return raw_policy.lib().shoot_of(path)
 
 
 def check_argue(shoot, review_id, purpose):

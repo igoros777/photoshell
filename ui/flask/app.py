@@ -2014,7 +2014,8 @@ def api_ai_critics_outcome():
         return jsonify({"error": "Unknown outcome: %s" % body.get("kind")}), 400
     if not isinstance(body.get("on"), bool):
         return jsonify({"error": "on is true or false"}), 400
-    shoot = raw_policy.lib().shoot_of(_normalize_browser_path(body["file"]))
+    import critics_run
+    shoot = critics_run.shoot_for(_normalize_browser_path(body["file"]))
     try:
         outcomes = critics_store.set_outcome(shoot, body["review_id"], body["kind"], body["on"], body.get("note"))
     except KeyError:
@@ -2090,7 +2091,7 @@ def api_ai_critics_argue():
     body = request.get_json(silent=True) or {}
     if not all(isinstance(body.get(k), str) for k in ("review_id", "file", "purpose")):
         return jsonify({"error": "Send the review, its photo and the use"}), 400
-    shoot = raw_policy.lib().shoot_of(_normalize_browser_path(body["file"]))
+    shoot = critics_run.shoot_for(_normalize_browser_path(body["file"]))
     try:
         critics_run.check_argue(shoot, body["review_id"], body["purpose"])
     except critics_run.ArgueError as exc:

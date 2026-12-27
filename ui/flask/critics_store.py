@@ -44,15 +44,21 @@ def _empty():
     return {"version": VERSION, "reviews": []}
 
 
-def _read(shoot):
-    """(data, damaged): the shoot's reviews; a file that isn't valid JSON reads as none (damaged True)."""
+def _read(shoot, strict=False):
+    """(data, damaged): the shoot's reviews; a file that isn't valid JSON reads as none (damaged True).
+    A file that can't be read (an I/O error) isn't damaged: it reads as none, or (``strict``, before a
+    write) raises StoreError, so the history is never set aside for it."""
     try:
         with open(store_path(shoot), encoding="utf-8") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return _empty(), False
-    except (OSError, ValueError):
+    except ValueError:
         return _empty(), True
+    except OSError as exc:
+        if strict:
+            raise StoreError(exc.errno, "can't read %s: %s" % (store_path(shoot), exc.strerror or exc)) from None
+        return _empty(), False
     if not isinstance(data, dict) or not isinstance(data.get("reviews"), list):
         return _empty(), True
     return data, False
@@ -83,7 +89,7 @@ def _write(shoot, data, damaged):
 def _change(shoot, fn):
     """Re-read the shoot's file, apply ``fn(data)``, write it back atomically; ``fn``'s result."""
     with _lock:
-        data, damaged = _read(shoot)
+        data, damaged = _read(shoot, strict=True)
         result = fn(data)
         _write(shoot, data, damaged)
         return result

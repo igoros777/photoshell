@@ -68,8 +68,10 @@ def _critics_error(key, value):
     if key == "critics_models":
         if not isinstance(value, dict) or set(value) - set(PROVIDERS):
             return "critics_models maps anthropic, openai and google to a model"
+        import ai_keys
+        known = ai_keys.cloud_lib().MODELS
         for provider, model in value.items():
-            if not (isinstance(model, str) and (not model or (_CLOUD_MODEL.match(model)
+            if not (isinstance(model, str) and (not model or (_CLOUD_MODEL.match(model) and model in known
                                                               and model.startswith("cloud:%s/" % provider)))):
                 return "critics_models: %s takes one of its own models, or \"\" for the default" % provider
     elif key == "critics_threshold":

@@ -147,7 +147,7 @@ function criticHtml(entry, answer, round2, models) {
     ${second}</details>`;
 }
 
-function useHtml(row, review, models) {
+function useHtml(row, review, models, cropHere) {
   const answered = (review.critics || []).filter((c) => c.status === "ok")
     .map((c) => [c, (c.answers || []).find((a) => a.purpose === row.purpose)]).filter(([, a]) => a)
     .sort((x, y) => ORDER.indexOf(x[0].provider) - ORDER.indexOf(y[0].provider));
@@ -161,16 +161,18 @@ function useHtml(row, review, models) {
     ${row.opposite.map((o) => `<div class="ps-critics-line">\u2691 opposite reads: ${e(o)}</div>`).join("")}
     ${d ? `<div class="ps-critics-line ps-critics-dissent">Strongest dissent \u2014 ${e(label(d.provider))} (${e(String(d.score))}):
       \u201c${e(d.evidence)}\u201d ${e(d.cost)}</div>` : ""}
-    ${x ? `<div class="ps-critics-line">Try (${e(label(x.provider))}): ${e(x.text)}${x.crop
-      ? ` <button type="button" class="ps-link-button" data-critics-crop="${e(row.purpose)}">show crop</button>` : ""}</div>` : ""}
+    ${x ? `<div class="ps-critics-line">Try (${e(label(x.provider))}): ${e(x.text)}${!x.crop ? "" : cropHere
+      ? ` <button type="button" class="ps-link-button" data-critics-crop="${e(row.purpose)}">show crop</button>`
+      : ` <span class="ps-critics-eye">(a crop of the ${e(kindText((review.rendition || {}).kind))})</span>`}</div>` : ""}
     ${answered.map(([c, a]) => criticHtml(c, a, round2.find((r) => r.provider === c.provider), models)).join("")}
     ${row.flagged && !round2.length ? `<button type="button" class="btn btn-sm btn-outline-secondary ps-critics-argue" data-critics-argue="${
       e(row.purpose)}">Argue it out \u00b7 ${e(money(review.argue_estimate))}</button>` : ""}
   </section>`;
 }
 
-// The panel for a shot: its review (``index`` of data.reviews, newest first), side by side
-export function panelHtml(data, index = 0) {
+// The panel for a shot: its review (``index`` of data.reviews, newest first), side by side. "show crop"
+// only where a crop can be drawn (``crop``) over the picture the critics judged (``shown`` is it).
+export function panelHtml(data, index = 0, { shown = null, crop = false } = {}) {
   const reviews = (data && data.reviews) || [];
   if (!reviews.length) {
     return `<p class="ps-critics-empty">No review by the critics yet.</p>
@@ -192,11 +194,13 @@ export function panelHtml(data, index = 0) {
       class="ps-link-button" data-critics-review="${i}">${e(when(x.created_at))} \u00b7 ${e(kindText((x.rendition || {}).kind))}
       \u00b7 ${e(((x.brief || {}).purposes || []).map((p) => shortOf(p)).join(", "))}</button></li>`)).join("")}</ul></details>` : "";
   const kind = kindText(rendition.kind);
+  const judged = data.shoot && rendition.source ? `${String(data.shoot).replace(/\/$/, "")}/${rendition.source}` : null;
+  const cropHere = !!(crop && judged && shown === judged);
   return `<div class="ps-critics-head"><span>${e(kind[0].toUpperCase() + kind.slice(1))}${e(fallback)} \u00b7 ${
       e(when(r.created_at))}</span>
       <button type="button" class="ps-link-button" data-critics-ask="1">Ask again\u2026</button></div>
     <div class="ps-critics-best">${e(worksBest(c, names))}</div>${missing}${left}
-    ${useRows(c, names).map((row) => useHtml(row, r, data.models)).join("")}
+    ${useRows(c, names).map((row) => useHtml(row, r, data.models, cropHere)).join("")}
     <div class="ps-critics-outcomes" role="group" aria-label="What came of it">What came of it:
       ${OUTCOMES.map(([kind, text]) => `<button type="button" class="ps-critics-outcome" data-critics-outcome="${kind}" aria-pressed="${
         on.has(kind) ? "true" : "false"}">${e(text)}</button>`).join("")}</div>
@@ -211,6 +215,9 @@ const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Typ
   return data;
 });
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// every file of the shots (a NEF open in the viewer hears of its JPG's review)
+const filesOf = (shots) => shots.flatMap((x) => x.files || [x.show]);
 
 async function follow(jobId, onPoll, stillMine) {
   for (;;) {
@@ -390,7 +397,7 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
         const shots = ((j.result || {}).shots || []).filter(Boolean);
         const fresh = shots.filter((x) => !announced.has(x.show));
         fresh.forEach((x) => announced.add(x.show));
-        if (fresh.length) doc.dispatchEvent(new CustomEvent("ps:critics-updated", { detail: { paths: fresh.map((x) => x.show) } }));
+        if (fresh.length) doc.dispatchEvent(new CustomEvent("ps:critics-updated", { detail: { paths: filesOf(fresh) } }));
         if (j.status === "running") status.textContent = `Asking the critics\u2026 ${progressText(j.progress)}`;
       }, () => mine === request);
     } catch (err) {
@@ -406,12 +413,15 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
     go.hidden = true;
     const result = job.result || {};
     const shots = (result.shots || []).filter(Boolean);
-    const reviewed = shots.filter((x) => x.review).length;
+    // again at the end: round 2 ("also argue out") came after the shots were announced
+    if (shots.length) doc.dispatchEvent(new CustomEvent("ps:critics-updated", { detail: { paths: filesOf(shots) } }));
+    const reviewed = shots.filter((x) => x.review && !x.failed).length;
     const parts = [`${plural(reviewed, "shot")} reviewed`, `spent ${money(result.spent)}`];
     if (job.status === "cancelled") parts.unshift("Stopped");
     if (result.stopped_at_cap) parts.push(capLine({ ...(result.requests || {}), cap: state.estimate.cap }));
     if (result.kept === false) parts.push("some shown, not kept: the shoot's folder can't be written");
-    const skipped = shots.filter((x) => x.skipped).map((x) => `${x.show.split("/").pop()}: ${x.skipped}`);
+    const skipped = shots.filter((x) => x.skipped || x.failed)
+      .map((x) => `${x.show.split("/").pop()}: ${x.skipped || x.failed}`);
     status.textContent = [...parts, ...skipped].join(" \u00b7 ");
     if (job.status === "failed") status.textContent = "The critics couldn't be asked (see the Log)";
   }
@@ -456,7 +466,7 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
   function panel(box, bodyEl, { onCrop = null } = {}) {
     const me = { path: null, data: null, index: 0, request: 0, crop: null };
     function render() {
-      bodyEl.innerHTML = panelHtml(me.data, me.index);
+      bodyEl.innerHTML = panelHtml(me.data, me.index, { shown: me.path, crop: !!onCrop });
     }
     me.load = async (path) => {
       me.path = path;

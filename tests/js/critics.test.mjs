@@ -62,7 +62,7 @@ test("criticsButtonState: 1 to 20 photos", () => {
   assert.deepEqual(criticsButtonState(21), { disabled: true, title: "Pick 20 or fewer" });
 });
 
-const REVIEW = { id: "r1", created_at: "2026-12-26T21:40:00+00:00", rendition: { kind: "camera_preview" },
+const REVIEW = { id: "r1", created_at: "2026-12-26T21:40:00+00:00", rendition: { kind: "camera_preview", source: "DSC_0001.JPG" },
   critics: [{ provider: "anthropic", model: "cloud:anthropic/claude-opus-5-6", status: "ok",
               answers: [{ purpose: "fine_art", score: 8, eye_path: ["lit farmhouse"], evidence: "<b>house</b>", gain: "g",
                           cost: "c", experiment: "e", tradeoff: "t", unknowns: [], features: [], framing: "as_is" }] },
@@ -74,7 +74,7 @@ const GOT = { shoot: "/p/s", show: "DSC_0001.JPG", reviews: [REVIEW], tally: { r
   models: { "cloud:anthropic/claude-opus-5-6": "Claude Opus 5.6" } };
 
 test("panelHtml: the review side by side, flags, argue only on flagged uses, every model text escaped", () => {
-  const html = panelHtml(GOT, 0);
+  const html = panelHtml(GOT, 0, { shown: "/p/s/DSC_0001.JPG", crop: true });
   assert.match(html, /Camera preview \u00b7 /);
   assert.match(html, /Works best for: Fine art \(8 \u00b7 7 \u00b7 4\)/);
   assert.match(html, /\u2691 split/);
@@ -223,4 +223,33 @@ test("Argue it out starts round 2 for that use, then shows it", async () => {
   const argue = calls.find((c) => c[1] === "/api/ai/critics/argue");
   assert.deepEqual(argue[2], { review_id: "r1", file: "/p/s/DSC_0001.JPG", purpose: "fine_art" });
   assert.ok(calls.filter((c) => c[1].startsWith("/api/ai/critics?")).length >= 2);     // (reloaded after)
+});
+
+test("show crop only over the picture the critics judged, and only where it can be drawn", () => {
+  const edit = { ...GOT, reviews: [{ ...REVIEW, rendition: { kind: "finished_edit", source: "processed/full/lewes_0001.jpg" } }] };
+  assert.match(panelHtml(edit, 0, { shown: "/p/s/processed/full/lewes_0001.jpg", crop: true }), /data-critics-crop=/);
+  const other = panelHtml(edit, 0, { shown: "/p/s/DSC_0001.JPG", crop: true });
+  assert.ok(!/data-critics-crop=/.test(other));
+  assert.match(other, /a crop of the finished edit/);
+  assert.ok(!/data-critics-crop=/.test(panelHtml(GOT, 0, { shown: "/p/s/DSC_0001.JPG" })));     // (the Cull's drawer)
+});
+
+test("a run announces every file of its shots, again when it ends; a shot no critic answered says so", async () => {
+  const done = { status: "done", progress: {}, result: { spent: 0.1, stopped_at_cap: false, kept: true,
+    requests: { made: 6, needed: 6, cached: 0 },
+    shots: [{ show: "/p/s/jpg/a.jpg", files: ["/p/s/jpg/a.jpg", "/p/s/raw/a.NEF"], review: { id: "r1" } },
+            { show: "/p/s/jpg/b.jpg", files: ["/p/s/jpg/b.jpg"], review: { id: null }, kept: false,
+              failed: "no critic answered (Claude: 401; GPT: 401; Gemini: 401)" }] } };
+  const { page } = openDialog({ "/api/user_settings": (body) => (body ? { ...SETTINGS, ...body } : { ...SETTINGS, critics_consent: true }),
+                                "/api/ai/critics": () => ({ job_id: "j3" }), "/api/status/j3": () => done });
+  const announced = [];
+  page.doc.addEventListener("ps:critics-updated", (ev) => announced.push(ev.detail.paths));
+  await settle();
+  page.els["ps-critics-go"].click();
+  await settle(10);
+  assert.ok(announced.length >= 2);                                   // (as the shots came, and at the end)
+  assert.ok(announced[announced.length - 1].includes("/p/s/raw/a.NEF"));
+  const status = page.els["ps-critics-status"].textContent;
+  assert.match(status, /^1 shot reviewed/);
+  assert.match(status, /b\.jpg: no critic answered \(Claude: 401/);
 });

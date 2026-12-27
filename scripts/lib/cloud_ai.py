@@ -366,7 +366,7 @@ def _to_srgb(img, icc):
 def prepare_image(path, max_edge=MAX_EDGE):
     """JPEG bytes to send for ``path``: upright, long edge at most ``max_edge`` (never
     upscaled), in sRGB (converted from its embedded ICC profile; none: taken as sRGB),
-    no EXIF, XMP, ICC profile or GPS. A RAW is read from its largest embedded preview
+    no EXIF, XMP, ICC profile, comment or GPS. A RAW is read from its largest embedded preview
     (never sent itself); one with only a thumbnail raises ImageUnavailable."""
     from PIL import Image
     cull = _cull_index()
@@ -387,6 +387,7 @@ def prepare_image(path, max_edge=MAX_EDGE):
     if max(img.size) > max_edge:
         img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
     img = _to_srgb(img, icc)
+    img.info = {}                   # (Pillow writes a JPEG comment back from info: nothing of the file goes out)
     out = io.BytesIO()
     img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True)        # (no exif=, xmp=, icc_profile=)
     return out.getvalue()

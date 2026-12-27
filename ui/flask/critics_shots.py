@@ -118,6 +118,52 @@ def is_export(path):
     return os.path.isdir(os.path.join(shoot, "processed")) and _under(path, os.path.join(shoot, "processed"))
 
 
+_FOLDER_KEYS = {}           # folder -> (its mtime, {photo: capture key}): bursts and brackets share a folder
+_FOLDER_KEYS_MAX = 64
+_folder_lock = threading.Lock()
+
+
+def _folder_keys(folder):
+    try:
+        mtime = os.stat(folder).st_mtime_ns
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return {}
+    with _folder_lock:
+        hit = _FOLDER_KEYS.get(folder)
+        if hit and hit[0] == mtime:
+            return hit[1]
+    files = [os.path.join(folder, n) for n in names if _is_photo(n)]
+    records = _records(files)
+    keys = {f: capture_key(records.get(f)) for f in files}
+    with _folder_lock:
+        while len(_FOLDER_KEYS) >= _FOLDER_KEYS_MAX:
+            _FOLDER_KEYS.pop(next(iter(_FOLDER_KEYS)))
+        _FOLDER_KEYS[folder] = (mtime, keys)
+    return keys
+
+
+def _ambiguous(key, path):
+    """Whether a capture identity without sub-seconds is also another shot's in ``path``'s folder (a burst
+    or bracket within one second: a camera, drone or scan that writes no SubSecTimeOriginal)."""
+    if not key or key.split("|")[1]:
+        return False
+    stem = _stem(path)
+    return any(k == key and _stem(f) != stem for f, k in _folder_keys(os.path.dirname(path)).items())
+
+
+def shot_key(path, key):
+    """The shot's key: its capture identity, told apart by the original's name when another shot in its
+    folder has the same one."""
+    return "%s|%s" % (key, _stem(path)) if _ambiguous(key, path) else key
+
+
+def _plain(key):
+    """A told-apart key's capture identity, and whether it was told apart."""
+    parts = (key or "").split("|")
+    return ("|".join(parts[:3]), True) if len(parts) > 3 else (key, False)
+
+
 def shots_for(paths):
     """[{"show", "files", "shoot", "key", "size"}] for ``paths`` (each path's shot once, in their order):
     the Cull's grouping, with each shot's partner files (a JPG's RAW) found beside it."""
@@ -136,6 +182,12 @@ def shots_for(paths):
             key = capture_key(records.get(f))
             if key:
                 break
+        if is_export(shot["show"]):
+            original = camera_preview_of(shot["show"])        # (an export shares its original's history)
+            if original:
+                key = shot_key(original, capture_key(_records([original]).get(os.path.normpath(original))))
+        else:
+            key = shot_key(shot["show"], key)
         out.append({"show": shot["show"], "files": shot["files"], "shoot": _shoot(shot["show"]), "key": key,
                     "size": _size(records.get(shot["show"]))})
     return out
@@ -203,8 +255,9 @@ def finished_edit(shot, cache=None):
     if is_export(shot["show"]):
         return shot["show"]
     index = _index(cache, os.path.join(shot["shoot"], "processed"))
-    if shot.get("key"):
-        found = [f for f in index.files if index.key.get(f) == shot["key"]]
+    key, told_apart = _plain(shot.get("key"))
+    if key and not told_apart:                  # (a told-apart key isn't the export's: by name only)
+        found = [f for f in index.files if index.key.get(f) == key]
         if found:
             return _best_export(found, index)
     stems = {_stem(f) for f in shot["files"]}
@@ -219,6 +272,9 @@ def camera_preview_of(export_path, cache=None):
     index = _index(cache, os.path.join(shoot, "originals"))
     key = capture_key(_records([export_path]).get(os.path.normpath(export_path)))
     found = [f for f in index.files if key and index.key.get(f) == key]
+    if len({_stem(f) for f in found}) > 1:      # (several originals share it: the name decides)
+        stems = set(sync_stems(export_path))
+        found = [f for f in found if _stem(f) in stems]
     if not found:
         stems = set(sync_stems(export_path))
         found = [f for f in index.files if _stem(f) in stems]
@@ -281,6 +337,7 @@ def rendition(shot, kind, social, cache=None):
         from PIL import Image
         img = Image.open(io.BytesIO(data))
         img.thumbnail((FEED_EDGE, FEED_EDGE), Image.Resampling.LANCZOS)
+        img.info = {}
         feed = _jpeg(img, lib.JPEG_QUALITY)
     width, height = _size(_records([source]).get(os.path.normpath(source)))
     if not width:
