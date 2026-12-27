@@ -100,7 +100,7 @@ function exceptionsHtml(review) {
     const [head, ...rest] = exceptionLines(x);
     return `<li class="ps-portfolio-exception">
       <img alt="" loading="lazy" src="${e(thumb(x.rep))}" title="${e(stem(x.rep))}">
-      ${x.kept_frame ? `<img class="ps-portfolio-usual" alt="your usual pick" loading="lazy" src="${e(thumb(x.kept_frame, 160))}" title="${e(stem(x.kept_frame))} (kept)">` : ""}
+      ${x.kept_frame ? `<figure class="ps-portfolio-usual"><img alt="your usual pick" loading="lazy" src="${e(thumb(x.kept_frame, 160))}" title="${e(stem(x.kept_frame))} (kept)"><figcaption>your usual pick</figcaption></figure>` : ""}
       <div><p class="ps-portfolio-exception-head">${e(head)}</p>${rest.map((l) => `<p>${e(l)}</p>`).join("")}</div></li>`;
   }).join("");
   return `<h3>Up to 20 frames worth another look <span class="ps-dialog-help">(not exported)</span></h3>
@@ -112,17 +112,22 @@ export function reportHtml(review) {
   const b = (review.pattern || {}).bursts || {};
   const names = review.names || [];
   const dates = review.dates ? ` \u00b7 ${e(review.dates[0])} \u2013 ${e(review.dates[1])}` : "";
+  const compared = ((review.pattern || {}).compared || []).length;
+  const few = (b.kept || 0) < 10
+    ? `<p class="ps-dialog-help">With ${formatCount(b.kept || 0)} kept bursts, no habit can be named yet: a flag needs ten.</p>` : "";
   const looked = b.measured < b.shot || review.stopped_at_cap
     ? `<p class="ps-dialog-help">Looked at ${formatCount(b.measured || 0)} of ${formatCount(b.shot || 0)} bursts${
       review.stopped_at_cap ? " (stopped at the cap)" : ""}: the shares count those.</p>` : "";
   return `<header class="ps-portfolio-report-head">
-      <h2>Portfolio review \u00b7 ${formatCount(names.length)} shoots${dates} \u00b7 ${formatCount(b.shot || 0)} bursts shot \u00b7 ${
+      <h2>Portfolio review \u00b7 ${formatCount(names.length)} shoots${
+        compared && compared !== names.length ? ` (${formatCount(compared)} compared)` : ""}${dates} \u00b7 ${formatCount(b.shot || 0)} bursts shot \u00b7 ${
         formatCount(b.kept || 0)} kept (finished edits, flags or five stars)</h2>
       <p class="ps-portfolio-archive">An archive cannot show what was never photographed.</p>
       <p class="ps-dialog-help">${names.map((n) => e(n)).join(" \u00b7 ")}${
         review.usual_use ? ` \u00b7 your usual use: ${e(USE_SHORT[review.usual_use.use] || review.usual_use.use)}` : ""}${
-        review.spent != null ? ` \u00b7 spent ${e(money(review.spent))}` : ""}</p>
-      ${looked}
+        review.spent == null ? "" : (Number(review.spent) > 0 ? ` \u00b7 spent ${e(money(review.spent))}`
+          : " \u00b7 nothing spent (every answer reused)")}</p>
+      ${looked}${few}
     </header>
     <section>${patternHtml(review)}</section>
     <section>${exceptionsHtml(review)}</section>

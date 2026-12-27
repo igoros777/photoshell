@@ -65,7 +65,7 @@ test("exerciseHtml", () => {
 
 test("reportHtml: the header, the archive line, the pattern with counts and flags, the exceptions, the exercise", () => {
   const html = reportHtml(REVIEW);
-  assert.match(html, /Portfolio review \u00b7 3 shoots \u00b7 2026-10-09 \u2013 2026-11-20 \u00b7 1,058 bursts shot \u00b7 120 kept/);
+  assert.match(html, /Portfolio review \u00b7 3 shoots \(2 compared\) \u00b7 2026-10-09 \u2013 2026-11-20 \u00b7 1,058 bursts shot \u00b7 120 kept/);
   assert.match(html, /An archive cannot show what was never photographed\./);
   assert.match(html, /lower third/);
   assert.match(html, /38% \(402\/1,058\)/);
@@ -85,6 +85,13 @@ test("reportHtml: the header, the archive line, the pattern with counts and flag
   assert.match(capped, /the exceptions were left out at the cap/);
   assert.match(capped, /Looked at 500 of 1,058 bursts \(stopped at the cap\)/);
   assert.match(reportHtml({ ...REVIEW, names: ["<img src=x>"] }), /&lt;img/);
+  assert.match(html, /3 shoots \(2 compared\)/);
+  assert.ok(!/no habit can be named yet/.test(html));
+  const few = reportHtml({ ...REVIEW, pattern: { ...REVIEW.pattern, bursts: { shot: 58, kept: 6, measured: 58, local: 58 } } });
+  assert.match(few, /With 6 kept bursts, no habit can be named yet: a flag needs ten\./);
+  assert.match(html, /<figcaption>your usual pick<\/figcaption>/);
+  assert.match(html, /spent \u2248 \$3\.21/);
+  assert.match(reportHtml({ ...REVIEW, spent: 0 }), /nothing spent \(every answer reused\)/);
 });
 
 const ESTIMATE = {

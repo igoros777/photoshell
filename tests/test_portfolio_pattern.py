@@ -82,3 +82,8 @@ def test_the_portfolio_column():
     out = portfolio.pattern(*_merge(_shoot("a", 50, 10, 10, 8)), portfolio=best)
     assert _row(out, "horizon", "lower_third")["portfolio"] == [1, 2]
     assert _row(out, "saturation", "high")["portfolio"] is None
+
+
+def test_no_flag_without_ten_kept_bursts():
+    out = portfolio.pattern(*_merge(_shoot("a", 30, 3, 20, 2), _shoot("b", 30, 3, 20, 2)))
+    assert all(r["flag"] is None for r in out["rows"])                  # (6 kept: too few to call anything)

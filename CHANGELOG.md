@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.9.0 — 2026-12-27
+
+### Portfolio review
+- **Portfolio review…** (the header, for a folder of shoots or a shoot): what you keep against what you shoot, across shoots. Each burst (the Cull's scenes: seconds apart and alike) counts once; a burst is kept when one of its frames has a finished edit, five stars or the flag. Opt-in, with the cost shown first; the Cull scores the frames it hasn't yet, for free, before the estimate.
+- **The pattern, within shoots:** saturation, tonal range, crushed shadows and where the sharpness is (measured locally), and horizon, subject size, a foreground anchor, weather, people, empty space and symmetry (one blind look per burst by an inexpensive model, at 768 px). Every share comes with its count and denominator; "⚑ disproportionately kept" (1.5× with ten or more kept bursts) shows example pairs from the same shoot; shoots with nothing exported are listed as not compared; a `portfolio` folder beside the shoots is a reference column.
+- **Up to 20 frames worth another look:** not exported, judged by the three critics for the uses you choose — a strong fit for another use than your usual one (preset from where your exports went), a credible minority favourite, a stylistic departure — each with what your usual pick does better and what this one offers instead.
+- **A field exercise** from the clearest habit, naming the shoot to revisit.
+- A cap per review (Settings › AI › Critics, default $15.00); measurements and answers are kept and never asked for again; Stop keeps what's done. Nothing is written to a photo. Reviews are kept in the folder's `.photoshell/portfolio_reviews.json`.
+
+### Also
+- The critics' "Portfolio or sequence" use now says it isn't available yet (it needs neighbouring frames).
+
 ## 2.8.0 — 2026-12-27
 
 ### One frame I nearly missed

@@ -198,7 +198,8 @@ def pattern(bursts, traits, portfolio=None):
     denominator: the bursts measured for that trait), compared within shoots — the kept count expected if keeping
     ignored the value (Σ over shoots of the shoot's kept bursts × its shot share) and the ratio of the real one to
     it; flagged "kept" (ratio ≥ 1.5 with ≥ 10 kept) or "frequent" (shot share ≥ 25%, ratio ≤ 1.1); up to three
-    pairs (a kept burst with the value, the nearest not-exported one of its shoot without it). Shoots with nothing
+    pairs (a kept burst with the value, the nearest not-exported one of its shoot without it); neither flag with fewer
+    than ten kept bursts measured. Shoots with nothing
     kept are listed as not compared and counted in no column. ``portfolio``: [{"seen"}] for a reference column."""
     shoots = []
     for b in bursts:
@@ -225,7 +226,8 @@ def pattern(bursts, traits, portfolio=None):
             flag = None
             if ratio is not None and ratio >= KEPT_RATIO and len(kept_with) >= KEPT_MIN:
                 flag = "kept"
-            elif ratio is not None and share >= FREQUENT_SHARE and ratio <= FREQUENT_RATIO:
+            elif (ratio is not None and share >= FREQUENT_SHARE and ratio <= FREQUENT_RATIO
+                  and len(kept_measured) >= KEPT_MIN):              # (with fewer kept bursts, nothing can be called)
                 flag = "frequent"
             column = None
             if portfolio is not None and trait in SEEN:
