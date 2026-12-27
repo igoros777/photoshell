@@ -344,3 +344,141 @@ def validate_round1(obj, ids):
     if missing:
         raise InvalidAnswer("the answer leaves out %s" % ", ".join(missing))
     return [by_id[i] for i in ids]
+
+
+# ---------------------------------------------------------------------------
+# Comparison within each use (deterministic: no model writes the summary)
+# ---------------------------------------------------------------------------
+
+PROVIDER_ORDER = ("anthropic", "openai", "google")
+BANDS = (("poor", 1, 3), ("conditional", 4, 6), ("strong", 7, 8), ("exceptional", 9, 10))
+_COUNT_WORDS = {1: "one", 2: "two", 3: "three"}
+_OPINIONS = {0: "no opinions", 1: "single opinion", 2: "two opinions", 3: "three opinions"}
+
+
+def band(score):
+    for name, low, high in BANDS:
+        if low <= score <= high:
+            return name
+    return None
+
+
+def _median(values):
+    values = sorted(values)
+    if not values:
+        return None
+    mid = len(values) // 2
+    return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+
+def _order(provider):
+    return PROVIDER_ORDER.index(provider) if provider in PROVIDER_ORDER else len(PROVIDER_ORDER)
+
+
+def agreement(scores):
+    """"all three strong", "two strong, one conditional", "one poor, one strong, one exceptional"…:
+    the bands of the present scores, the most common first (ties in band order)."""
+    if not scores:
+        return "no scores"
+    counts = {}
+    for s in scores:
+        counts[band(s)] = counts.get(band(s), 0) + 1
+    names = [b[0] for b in BANDS]
+    if len(counts) == 1:
+        (name, n), = counts.items()
+        return {1: name, 2: "both " + name}.get(n, "all %s %s" % (_COUNT_WORDS.get(n, str(n)), name))
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], names.index(kv[0])))
+    return ", ".join("%s %s" % (_COUNT_WORDS.get(n, str(n)), name) for name, n in ordered)
+
+
+def _dissent(scored):
+    """The critic furthest from the median of the others (ties: the lower score, then provider
+    order); None with fewer than two scores or when all agree."""
+    if len(scored) < 2:
+        return None
+    best = None
+    for critic, answer in scored:
+        others = [a["score"] for c, a in scored if c is not critic]
+        gap = abs(answer["score"] - _median(others))
+        rank = (-gap, answer["score"], _order(critic["provider"]))
+        if best is None or rank < best[0]:
+            best = (rank, critic, answer)
+    if best[0][0] == 0:
+        return None
+    return best[1], best[2]
+
+
+def _opposite(answered):
+    """Two critics naming a feature in the same place, one as an asset and one as a problem."""
+    out, seen = [], set()
+    for where in WHERE:
+        for critic_a, answer_a in answered:
+            for fa in answer_a["features"]:
+                if fa["where"] != where or fa["role"] != "asset":
+                    continue
+                for critic_b, answer_b in answered:
+                    if critic_b["provider"] == critic_a["provider"]:
+                        continue
+                    for fb in answer_b["features"]:
+                        key = (where, critic_a["provider"], critic_b["provider"])
+                        if fb["where"] == where and fb["role"] == "problem" and key not in seen:
+                            seen.add(key)
+                            out.append({"where": where,
+                                        "asset": {"provider": critic_a["provider"], "feature": fa["feature"]},
+                                        "problem": {"provider": critic_b["provider"], "feature": fb["feature"]}})
+    return out
+
+
+def _compare_use(purpose, answered, threshold):
+    scored = [(c, a) for c, a in answered if a["score"] is not None]
+    values = [a["score"] for _, a in scored]
+    spread = (max(values) - min(values)) if values else None
+    flags = []
+    if spread is not None and len(values) >= 2 and spread >= threshold:
+        flags.append("split")
+    if len({a["framing"] for _, a in answered if a["framing"] in ("tighter", "as_is", "wider")}) >= 2:
+        flags.append("framing")
+    opposite = _opposite(answered)
+    if opposite:
+        flags.append("opposite")
+    dissent = _dissent(scored)
+    median = _median(values)
+    if flags and dissent:
+        chosen = dissent
+    elif scored:
+        chosen = min(scored, key=lambda ca: (abs(ca[1]["score"] - median), _order(ca[0]["provider"])))
+    else:
+        chosen = None
+    return {
+        "purpose": purpose,
+        "scores": [{"provider": c["provider"], "score": a["score"]} for c, a in answered],
+        "median": median, "range": spread, "flags": flags, "opposite": opposite,
+        "agreement": agreement(values),
+        "dissent": ({"provider": dissent[0]["provider"], "score": dissent[1]["score"],
+                     "evidence": dissent[1]["evidence"], "cost": dissent[1]["cost"]} if dissent else None),
+        "experiment": ({"provider": chosen[0]["provider"], "text": chosen[1]["experiment"],
+                        "crop": chosen[1].get("crop")} if chosen else None),
+    }
+
+
+def compare(critic_answers, threshold):
+    """The comparison of one review: per use (ordered by median score, highest first; uses are never
+    combined, scores never averaged) the scores, range, flags (split, framing, opposite), agreement,
+    strongest dissent and one experiment; the use(s) it works best for; which critics are missing."""
+    critics_ok = sorted((c for c in critic_answers if c.get("status") == "ok"), key=lambda c: _order(c["provider"]))
+    missing = [{"provider": c["provider"], "error": c.get("error")}
+               for c in sorted(critic_answers, key=lambda c: _order(c["provider"])) if c.get("status") != "ok"]
+    purposes = []
+    for critic in critics_ok:
+        for answer in critic.get("answers") or []:
+            if answer["purpose"] not in purposes:
+                purposes.append(answer["purpose"])
+    uses = []
+    for purpose in purposes:
+        answered = [(c, a) for c in critics_ok for a in c.get("answers") or [] if a["purpose"] == purpose]
+        uses.append(_compare_use(purpose, answered, threshold))
+    uses.sort(key=lambda u: (u["median"] is None, -(u["median"] or 0)))      # (stable: ties keep their order)
+    top = max((u["median"] for u in uses if u["median"] is not None), default=None)
+    return {"opinions": _OPINIONS.get(len(critics_ok), "%d opinions" % len(critics_ok)), "uses": uses,
+            "works_best": [u["purpose"] for u in uses if top is not None and u["median"] == top],
+            "missing": missing}
