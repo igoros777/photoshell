@@ -27,7 +27,7 @@ import threading
 PROVIDERS = ("anthropic", "openai", "google")
 CRITICS_DEFAULTS = {"critics_models": {p: "" for p in PROVIDERS}, "critics_threshold": 3, "critics_cap": 5.0,
                     "critics_consent": False, "critics_uses": ["fine_art", "stock"], "critics_briefs": [],
-                    "critics_rubric": {}, "critics_chooser": ""}
+                    "critics_rubric": {}, "critics_chooser": "", "portfolio_cap": 15.0}
 DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
             "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS_DEFAULTS}
 BOOLS = ("raw_protect", "raw_protect_notice", "critics_consent")
@@ -82,9 +82,9 @@ def _critics_error(key, value):
     elif key == "critics_threshold":
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 9:
             return "critics_threshold is a whole number from 1 to 9"
-    elif key == "critics_cap":
+    elif key in ("critics_cap", "portfolio_cap"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.01 <= value <= 100:
-            return "critics_cap is an amount from 0.01 to 100 (USD)"
+            return "%s is an amount from 0.01 to 100 (USD)" % key
     elif key == "critics_uses":
         if not isinstance(value, list) or len(set(value)) != len(value):
             return "critics_uses is a list of uses"
@@ -128,7 +128,7 @@ def _critics_value(key, value):
     """A valid critics setting as kept (briefs and models completed with their defaults)."""
     if key == "critics_models":
         return dict({p: "" for p in PROVIDERS}, **value)
-    if key == "critics_cap":
+    if key in ("critics_cap", "portfolio_cap"):
         return float(value)
     if key == "critics_briefs":
         return [{"name": b["name"].strip(), "audience": b.get("audience", ""), "placement": b.get("placement", ""),

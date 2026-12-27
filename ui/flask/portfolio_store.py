@@ -44,6 +44,26 @@ def keep_traits(folder, records):
     shoot_store.change(_traits_path(folder), _empty_traits, "traits", add)
 
 
+def contrast_key(a_jpeg, b_jpeg, model, use_hash):
+    import hashlib
+    h = hashlib.sha256()
+    for part in (hashlib.sha256(a_jpeg).hexdigest(), hashlib.sha256(b_jpeg).hexdigest(), model, use_hash):
+        h.update(part.encode("utf-8") + b"\n")
+    return h.hexdigest()
+
+
+def contrast_cached(folder, ident):
+    data, _ = shoot_store.read(_traits_path(folder), _empty_traits, "traits")
+    return next((c for c in data.get("contrasts") or [] if isinstance(c, dict) and c.get("id") == ident), None)
+
+
+def keep_contrast(folder, ident, record):
+    def add(data):
+        kept = [c for c in data.get("contrasts") or [] if isinstance(c, dict) and c.get("id") != ident]
+        data["contrasts"] = kept + [dict(record, id=ident, at=_now())]
+    shoot_store.change(_traits_path(folder), _empty_traits, "traits", add)
+
+
 def _reviews_path(folder):
     return os.path.join(folder, ".photoshell", "portfolio_reviews.json")
 

@@ -2145,14 +2145,14 @@ def api_nearly_start():
     hooks = critics_run.JobHooks(job_manager, job_id)
 
     def work():
-        job_manager.finish(job_id, nearly_run.start_session(plan, hooks, score=_nearly_scorer(job_id)))
+        job_manager.finish(job_id, nearly_run.start_session(plan, hooks, score=_cull_scorer(job_id)))
     job_manager.start_thread(job_id, work)
     return jsonify({"job_id": job_id})
 
 
-def _nearly_scorer(job_id):
-    """A session's scoring of one camera folder: after the Cull's own scoring of it, if one runs; the Cull's engine
-    through _run_step (its progress in the job, stopped by the job's cancel)."""
+def _cull_scorer(job_id):
+    """A job's scoring of one camera folder (a nearly-missed session's, a portfolio review's): after the Cull's own
+    scoring of it, if one runs; the Cull's engine through _run_step (its progress in the job, stopped by its cancel)."""
     import cull
     import nearly_run
 
@@ -2183,6 +2183,97 @@ def _nearly_scorer(job_id):
             except OSError:
                 pass
     return score
+
+
+# ---------------------------------------------------------------------------
+# The portfolio review (portfolio*.py): what's kept against what's shot, across shoots
+# ---------------------------------------------------------------------------
+
+def _portfolio_plan():
+    import portfolio_run
+    return portfolio_run.plan_review(request.get_json(silent=True), normalize=_normalize_browser_path)
+
+
+@app.route("/api/portfolio/estimate", methods=["POST"])
+def api_portfolio_estimate():
+    """What a review would be: {path, shoots?, include_rejects?, uses?, usual_use?, gap?, bits?} → the shoots (frames,
+    exports, unscored), then (once scored) the bursts, what measuring and the exceptions cost, the cap."""
+    import critics_run
+    import portfolio_run
+    try:
+        plan = _portfolio_plan()
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(portfolio_run.estimate_review(plan))
+
+
+def _portfolio_job(plan, kind, steps, work):
+    try:          # (a shared hold: a run that renames or moves the shoots' photos waits, as for the Cull)
+        job_id = job_manager.create(kind, steps, folder=plan["path"], lock="shared")
+    except FolderBusy as busy:
+        return _busy_response(busy)
+    import critics_run
+    hooks = critics_run.JobHooks(job_manager, job_id)
+
+    def run():
+        status = "failed"
+        try:
+            status = work(job_id, hooks)
+        finally:
+            job_manager.finish(job_id, status)
+    job_manager.start_thread(job_id, run)
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/api/portfolio/prepare", methods=["POST"])
+def api_portfolio_prepare():
+    """Score the chosen shoots' frames (a job; free: it writes only the Cull's scores)."""
+    import critics_run
+    import portfolio_run
+    try:
+        plan = _portfolio_plan()
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return _portfolio_job(plan, "portfolio", ["Score the frames (the Cull's scores)"],
+                          lambda job_id, hooks: portfolio_run.prepare_review(plan, hooks, score=_cull_scorer(job_id)))
+
+
+@app.route("/api/portfolio/start", methods=["POST"])
+def api_portfolio_start():
+    """Start a review (a job); its result names the review."""
+    import critics_run
+    import portfolio_run
+    try:
+        plan = _portfolio_plan()
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not plan["settings"]["critics_consent"]:
+        return jsonify({"error": "Agree to send pictures to the critics first"}), 400
+    if not any(c["key"] for c in plan["critics"]):
+        return jsonify({"error": "Add a key in Settings \u203a AI to ask the critics"}), 400
+    if any(portfolio_run._unprepared(folder, items) for _, folder, items, _ in portfolio_run._camera_folders(plan)):
+        return jsonify({"error": "Score the frames first"}), 400
+    return _portfolio_job(plan, "portfolio", ["Measure the bursts and ask the critics"],
+                          lambda job_id, hooks: portfolio_run.run_review(plan, hooks))
+
+
+@app.route("/api/portfolio/review")
+def api_portfolio_review():
+    """A kept review of the opened folder (?path&id)."""
+    import portfolio_run
+    path = _normalize_browser_path(request.args.get("path") or "")
+    found = portfolio_run.review_view(path, request.args.get("id") or "") if os.path.isdir(path) else None
+    if not found:
+        return jsonify({"error": "No such review"}), 404
+    return jsonify(found)
+
+
+@app.route("/api/portfolio/reviews")
+def api_portfolio_reviews():
+    """The opened folder's reviews, newest first (?path)."""
+    import portfolio_run
+    path = _normalize_browser_path(request.args.get("path") or "")
+    return jsonify({"reviews": portfolio_run.reviews_view(path) if os.path.isdir(path) else []})
 
 
 def _nearly_shoot(value):

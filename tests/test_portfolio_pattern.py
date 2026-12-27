@@ -37,7 +37,7 @@ def test_shares_come_with_their_counts():
     out = portfolio.pattern(*_merge(_shoot("a", 50, 10, 15, 6), _shoot("b", 50, 10, 15, 6)))
     row = _row(out, "horizon", "lower_third")
     assert row["shot"] == [30, 100] and row["kept"] == [12, 20]
-    assert out["bursts"] == {"shot": 100, "kept": 20, "measured": 100}
+    assert out["bursts"] == {"shot": 100, "kept": 20, "measured": 100, "local": 100}
 
 
 def test_disproportionately_kept_needs_ratio_and_numbers():

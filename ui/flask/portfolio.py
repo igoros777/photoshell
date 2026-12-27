@@ -246,9 +246,11 @@ def pattern(bursts, traits, portfolio=None):
             rows.append({"trait": trait, "value": value, "shot": [len(with_value), len(measured)],
                          "kept": [len(kept_with), len(kept_measured)], "expected": round(expected, 4),
                          "ratio": ratio, "flag": flag, "portfolio": column, "pairs": pairs})
-    measured_any = [b for b in pool if (traits.get(b["rep"]) or {}).get("local") or (traits.get(b["rep"]) or {}).get("seen")]
+    looked = sum(1 for b in pool if (traits.get(b["rep"]) or {}).get("seen"))
+    local = sum(1 for b in pool if (traits.get(b["rep"]) or {}).get("local"))
     return {"rows": rows, "compared": compared, "not_compared": [s for s in shoots if s not in compared],
-            "bursts": {"shot": len(pool), "kept": sum(1 for b in pool if b["kept"]), "measured": len(measured_any)}}
+            "bursts": {"shot": len(pool), "kept": sum(1 for b in pool if b["kept"]), "measured": looked,
+                       "local": local}}
 
 
 # ---------------------------------------------------------------------------
