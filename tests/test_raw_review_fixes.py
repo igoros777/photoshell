@@ -127,7 +127,10 @@ def test_undo_of_a_folder_run_removes_the_sidecars_it_made(client, tmp_path, mon
 
 # I1: a selection run with a whole-folder step (Consistency --fix) is checked over the whole folder
 def test_a_whole_folder_step_checks_the_whole_folder(client, tmp_path, monkeypatch):
+    import app as app_module
     monkeypatch.setenv("PHOTOSHELL_RAW_PROTECT", "1")
+    # (Consistency needs Ollama to run; this checks what happens before the run, so the tools don't matter)
+    monkeypatch.setattr(app_module, "run_preflight", lambda enabled, cloud_steps=(): {"ok": True, "missing": []})
     folder = tmp_path / "2019 Old"
     older = make_nef(folder / "DSC_0001.NEF", {"Model": "NIKON D850"})
     allowed = make_nef(folder / "DSC_0002.NEF", {"Model": "NIKON D850"})
