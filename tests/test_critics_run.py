@@ -213,7 +213,9 @@ def test_a_cached_answer_costs_nothing_and_a_changed_rendition_asks_again(keyed,
 def test_the_cap_stops_new_requests(keyed, tmp_path, cloud_stub):
     user_settings.save({"critics_cap": 0.30})
     photos = [_photo(tmp_path, "DSC_%04d.jpg" % i) for i in range(1, 4)]
-    cloud_stub.reply = scoring({}, usage=(3000, 2500))           # (about $0.19 a shot with the default critics)
+    # answers that cost a little less than estimated (about $0.15 a shot with the default critics): the cap
+    # bounds what's started by its estimates, so then the spend stays under it whatever the timing
+    cloud_stub.reply = scoring({}, usage=(2000, 2000))
     job = _ask(keyed, photos)
     made = len(cloud_stub.posts())
     assert job["status"] == "done" and job["result"]["stopped_at_cap"] is True
