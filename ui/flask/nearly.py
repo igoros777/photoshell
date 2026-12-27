@@ -80,3 +80,72 @@ def picks_of(shoot, selection=None, library=None):
                     [item["path"]] + critics_shots._partners(item["path"])):
                 add(item["path"], None)
     return {"picks": list(picks.values()), "skipped": skipped}
+
+
+# ---------------------------------------------------------------------------
+# Bursts and the challenger shortlist (local, free, deterministic)
+# ---------------------------------------------------------------------------
+
+SHORTLIST_MAX = 6
+WIDEN_BELOW = 3
+WINDOW = 600                  # seconds either side of the pick when its burst is thin
+NEVER_FROM = {"_rejects", "panoramas"}
+
+
+def bursts(shots, gap):
+    """Consecutive shots (in capture order) at most ``gap`` seconds apart: time only (the Cull's scenes also split on
+    look, which would leave a pick only its near-duplicates). A shot without a time is a burst of its own."""
+    out, prev = [], None
+    for shot in shots:
+        if prev is None or shot.get("time") is None or prev.get("time") is None or shot["time"] - prev["time"] > gap:
+            out.append([])
+        out[-1].append(shot)
+        prev = shot
+    return out
+
+
+def _floor(values):
+    """The 25th percentile (nearest rank) of ``values``: below it a frame is clearly soft for its neighbours."""
+    values = sorted(values)
+    if not values:
+        return None
+    return values[max(0, -(-len(values) // 4) - 1)]
+
+
+def _outside(path):
+    return any(part.casefold() in NEVER_FROM for part in path.split(os.sep))
+
+
+def shortlist(pick, shots, picks, gap=5, bits=10, window=WINDOW, most=SHORTLIST_MAX, widen_below=WIDEN_BELOW):
+    """Up to ``most`` challengers for ``pick`` among ``shots`` (its camera folder's, as cull.shots gives them, in capture
+    order): another take of the moment first (its burst, nearest in time), then — when fewer than ``widen_below`` —
+    frames within ``window`` seconds; never the pick, another pick (``picks``: shown paths), a reject, a frame under
+    _rejects/ or panoramas/, an unscored or unreadable frame, one without a time, a near-duplicate of the pick (hash at
+    most ``bits`` apart) or of one already chosen, nor one clearly softer than its neighbours (under the 25th
+    percentile of the burst's, or the window's, candidates)."""
+    if not pick.get("hash") or pick.get("time") is None:
+        return []
+
+    def eligible(s):
+        return (s is not pick and s["show"] != pick["show"] and s["show"] not in picks and s.get("rating") != -1
+                and not _outside(s["show"]) and s.get("sharpness") is not None and not s.get("error")
+                and s.get("time") is not None and s.get("hash") and cull.hamming(pick["hash"], s["hash"]) > bits)
+
+    def nearest(group):
+        floor = _floor([s["sharpness"] for s in group])
+        kept = [s for s in group if s["sharpness"] >= floor]
+        return sorted(kept, key=lambda s: (abs(s["time"] - pick["time"]), s["show"]))
+
+    burst = next((b for b in bursts(shots, gap) if any(s["show"] == pick["show"] for s in b)), [pick])
+    ordered = nearest([s for s in burst if eligible(s)])
+    if len(ordered) < widen_below:
+        in_burst = {s["show"] for s in burst}
+        ordered += nearest([s for s in shots if eligible(s) and s["show"] not in in_burst
+                            and abs(s["time"] - pick["time"]) <= window])
+    out = []
+    for s in ordered:
+        if all(cull.hamming(s["hash"], o["hash"]) > bits for o in out):
+            out.append(s)
+            if len(out) == most:
+                break
+    return out
