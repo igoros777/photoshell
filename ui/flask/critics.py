@@ -482,3 +482,57 @@ def compare(critic_answers, threshold):
     return {"opinions": _OPINIONS.get(len(critics_ok), "%d opinions" % len(critics_ok)), "uses": uses,
             "works_best": [u["purpose"] for u in uses if top is not None and u["median"] == top],
             "missing": missing}
+
+
+# ---------------------------------------------------------------------------
+# Round 2: argue out a flagged use (anonymised peers, shuffled)
+# ---------------------------------------------------------------------------
+
+ROUND2_TASK = ("Make the strongest case for the opposing interpretation. Name one observation that would change "
+               "your judgement. Say whether your score would change (revised_score, or null).")
+_IDENTITY = ("provider", "model", "model_label", "label")
+
+
+def peer_view(peers, rng):
+    """The other critics' answers as sent: without provider or model, in a shuffled order."""
+    out = [{k: v for k, v in p.items() if k not in _IDENTITY} for p in peers]
+    rng.shuffle(out)
+    return out
+
+
+def peer_hash(peers):
+    """SHA-256 of the peer answers sent (their order doesn't matter: they are shuffled each time)."""
+    canonical = sorted(json.dumps({k: v for k, v in p.items() if k not in _IDENTITY}, sort_keys=True,
+                                  ensure_ascii=False, separators=(",", ":")) for p in peers)
+    return hashlib.sha256("\n".join(canonical).encode("utf-8")).hexdigest()
+
+
+def round2_prompt(texts_for_use, own, peers):
+    """The challenge for one use: its texts, the critic's own first answer, the others' answers as
+    "Reviewer 1", "Reviewer 2" (``peers`` already anonymised and shuffled: peer_view), and the task."""
+    lines = ["You are an independent photography critic, asked to look again at the same picture.", "",
+             SHARED_PROMPT, VISTA_LINES, "", "The use:", _use_line(texts_for_use), "",
+             "Your first answer:", json.dumps(own, ensure_ascii=False, indent=1), "", "Other reviewers' answers:"]
+    for n, peer in enumerate(peers, 1):
+        lines += ["Reviewer %d:" % n, json.dumps(peer, ensure_ascii=False, indent=1)]
+    lines += ["", ROUND2_TASK,
+              "Answer with purpose (the use's id), opposing_case, would_change_if and revised_score (1\u201310, "
+              "or null if your score stands)."]
+    return "\n".join(lines)
+
+
+def round2_schema(purpose):
+    props = {"purpose": {"type": "string", "enum": [purpose]}, "opposing_case": {"type": "string"},
+             "would_change_if": {"type": "string"}, "revised_score": {"type": ["integer", "null"]}}
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def validate_round2(obj, purpose):
+    """The round-2 answer, cleaned; InvalidAnswer when it's for another use or breaks the contract."""
+    if not isinstance(obj, dict):
+        raise InvalidAnswer("the answer isn't an object")
+    if obj.get("purpose") != purpose:
+        raise InvalidAnswer("the answer is about another use (%s)" % str(obj.get("purpose"))[:40])
+    return {"purpose": purpose, "opposing_case": _capped(obj.get("opposing_case"), "opposing_case"),
+            "would_change_if": _capped(obj.get("would_change_if"), "would_change_if"),
+            "revised_score": _score(obj.get("revised_score"))}

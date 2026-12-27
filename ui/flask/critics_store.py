@@ -168,10 +168,10 @@ def cached_round2(shoot, review_id, purpose, model, peer_hash):
     """A kept round-2 answer of ``model`` for this review's use, given the same peers, or None."""
     found = review(shoot, review_id)
     for entry in (found or {}).get("round2") or []:
-        if entry.get("purpose") != purpose or entry.get("peer_hash") != peer_hash:
+        if entry.get("purpose") != purpose:
             continue
         for critic in entry.get("critics") or []:
-            if critic.get("model") == model and critic.get("status") == "ok":
+            if critic.get("model") == model and critic.get("status") == "ok" and critic.get("peer_hash") == peer_hash:
                 return critic
     return None
 

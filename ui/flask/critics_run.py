@@ -14,6 +14,7 @@ be written shows the review without keeping it.
 """
 
 import copy
+import hashlib
 import os
 import statistics
 import threading
@@ -171,15 +172,9 @@ def estimate(plan):
             new += 1
             each = request_estimate(critic["model"], prompt, len(plan["ids"]), plan["social"], shot["shoot"])
             cost += each
-            round2 += len(plan["ids"]) * round2_estimate(critic["model"], each, len(plan["ids"]))
+            round2 += len(plan["ids"]) * round2_request_estimate(critic["model"])
     return {"shots": shots, "requests": {"new": new, "cached": cached}, "cost": cost,
             "cap": plan["settings"]["critics_cap"], "providers": plan["critics"], "round2_max": round(round2, 4)}
-
-
-def round2_estimate(model, round1_each, uses):
-    """USD for arguing out one use of a request that cost about ``round1_each``: the picture again with
-    the answers to weigh, a shorter answer."""
-    return round1_each * 0.4 / max(1, uses)
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +200,39 @@ class JobHooks:
         return self.jobs.cancel_requested(self.job_id)
 
 
+class Budget:
+    """The run's spending: it never starts a request when what's spent, plus what's in flight, plus this
+    one's estimate would pass the cap; once one is refused, no further request starts."""
+
+    def __init__(self, cap, cancelled):
+        self.cap, self.cancelled = float(cap), cancelled
+        self.lock = threading.Lock()
+        self.spent = self.inflight = 0.0
+        self.made = self.refused = 0
+        self.stopped_at_cap = False
+
+    def start(self, each):
+        """None to go ahead (``each`` is then in flight), else why not ("cancelled", "stopped at the cap")."""
+        with self.lock:
+            if self.cancelled():
+                return "cancelled"
+            if self.stopped_at_cap or self.spent + self.inflight + each > self.cap + 1e-9:
+                self.stopped_at_cap = True
+                self.refused += 1
+                return "stopped at the cap"
+            self.inflight += each
+            self.made += 1
+            return None
+
+    def end(self, each, cost):
+        with self.lock:
+            self.inflight -= each
+            self.spent += cost
+
+    def cap_line(self):
+        return "stopped at the $%.2f cap: %d of %d requests made\n" % (self.cap, self.made, self.made + self.refused)
+
+
 def _rel(shoot, path):
     return os.path.relpath(path, shoot)
 
@@ -221,11 +249,8 @@ class _Run:
         self.lock = threading.Lock()
         self.asked = [c for c in plan["critics"] if c["key"]]
         self.left_out = [{"provider": c["provider"], "reason": "no key"} for c in plan["critics"] if not c["key"]]
-        self.cap = float(plan["settings"]["critics_cap"])
-        self.spent = 0.0
-        self.inflight = 0.0
-        self.made = self.refused = self.reused = 0
-        self.stopped_at_cap = False
+        self.budget = Budget(plan["settings"]["critics_cap"], hooks.cancelled)
+        self.reused = 0
         self.kept = True
         self.cache = {}
         self.prepared = {}
@@ -250,9 +275,10 @@ class _Run:
 
     def publish(self):
         self.hooks.progress({p: [n, len(self.plan["shots"])] for p, n in self.done.items()})
-        self.hooks.result({"shots": copy.deepcopy(self.shots), "spent": round(self.spent, 4),
-                           "stopped_at_cap": self.stopped_at_cap, "kept": self.kept,
-                           "requests": {"made": self.made, "needed": self.made + self.refused, "cached": self.reused}})
+        b = self.budget
+        self.hooks.result({"shots": copy.deepcopy(self.shots), "spent": round(b.spent, 4),
+                           "stopped_at_cap": b.stopped_at_cap, "kept": self.kept,
+                           "requests": {"made": b.made, "needed": b.made + b.refused, "cached": self.reused}})
 
     # -- one critic, one shot --
     def ask(self, i, critic):
@@ -271,15 +297,9 @@ class _Run:
             return dict(hit, cached=True, cost=0.0)
         each = request_estimate(critic["model"], prep["prompt"], len(self.plan["ids"]), self.plan["social"],
                                 shot["shoot"])
-        with self.lock:
-            if self.hooks.cancelled():
-                return _entry(critic, "missing", "cancelled")
-            if self.stopped_at_cap or self.spent + self.inflight + each > self.cap + 1e-9:
-                self.stopped_at_cap = True
-                self.refused += 1
-                return _entry(critic, "missing", "stopped at the cap")
-            self.inflight += each
-            self.made += 1
+        refused = self.budget.start(each)
+        if refused:
+            return _entry(critic, "missing", refused)
         images = [rendition["jpeg"]]
         if rendition.get("feed"):
             images.append(("The same frame at feed size (400 px):", rendition["feed"]))
@@ -297,9 +317,7 @@ class _Run:
         except lib.CloudError as exc:
             entry = _entry(critic, "missing", lib.scrub(str(exc), key))
         finally:
-            with self.lock:
-                self.inflight -= each
-                self.spent += entry["cost"] if entry else 0.0
+            self.budget.end(each, entry["cost"] if entry else 0.0)
         return entry
 
     # -- a shot whose critics are all settled --
@@ -416,10 +434,9 @@ def run(plan, hooks):
         argue_flagged(state)
     with state.lock:
         state.publish()
-    if state.stopped_at_cap:
-        hooks.log("stopped at the $%.2f cap: %d of %d requests made\n"
-                  % (state.cap, state.made, state.made + state.refused))
-    hooks.log("Spent about $%.2f\n" % state.spent)
+    if state.budget.stopped_at_cap:
+        hooks.log(state.budget.cap_line())
+    hooks.log("Spent about $%.2f\n" % state.budget.spent)
     if not state.kept:
         hooks.log("Some reviews are shown, not kept: the shoot's folder can't be written\n")
     return "cancelled" if hooks.cancelled() else "done"
@@ -441,12 +458,187 @@ def reviews_of(path):
     lib = ai_keys.cloud_lib()
     used = {c["model"] for r in found for c in r.get("critics") or []}
     return {"shoot": shoot, "show": rels[0], "key": shot["key"], "threshold": s["critics_threshold"],
-            "reviews": [dict(r, comparison=critics.compare(r.get("critics") or [], s["critics_threshold"]))
-                        for r in found],
+            "reviews": [dict(r, comparison=critics.compare(r.get("critics") or [], s["critics_threshold"]),
+                             argue_estimate=round(argue_estimate(r), 4)) for r in found],
             "tally": critics_store.tally(shoot), "labels": LABELS,
             "models": {m: (lib.MODELS.get(m) or {}).get("label", m) for m in used}}
 
 
+ROUND2_OUTPUT = 1900          # reasoning plus the shorter answer
+ROUND2_PROMPT_CHARS = 9000    # the use, three answers in JSON, the task
+
+
+def round2_request_estimate(model):
+    lib = ai_keys.cloud_lib()
+    provider = lib.parse_id(model)[0]
+    image = GOOGLE_HIGH_IMAGE_TOKENS if provider == "google" else (lib.MODELS.get(model) or {}).get(
+        "image_tokens", 1600)
+    price_in, price_out = lib.price_on(model)
+    return ((image + ROUND2_PROMPT_CHARS // 4 + 150) * price_in + ROUND2_OUTPUT * price_out) / 1e6
+
+
+def argue_estimate(review):
+    """USD for arguing out one use of ``review``: one request for each critic that answered."""
+    return sum(round2_request_estimate(c["model"]) for c in review.get("critics") or [] if c.get("status") == "ok")
+
+
+class ArgueError(Exception):
+    """A use that can't be argued out (``status``: the HTTP status to answer with)."""
+
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _round2_entry(critic, status, peer, error=None, answer=None, usage=None, cost=0.0):
+    return {"provider": critic["provider"], "model": critic["model"], "round": 2, "at": _now(), "status": status,
+            "error": error, "peer_hash": peer, "answers": [answer] if answer else [], "usage": usage, "cost": cost,
+            "settings": dict(REQUEST_SETTINGS, max_tokens=ai_keys.cloud_lib().CRITICS_MAX_TOKENS)}
+
+
+def _picture_of(shoot, review):
+    """The review's picture again, the same bytes (ArgueError 409 when it has changed since)."""
+    rendition = review.get("rendition") or {}
+    source = os.path.join(shoot, rendition.get("source") or "")
+    lib = ai_keys.cloud_lib()
+    try:
+        data = critics_shots._prepare(lib, source)
+    except (lib.ImageUnavailable, OSError):
+        data = None
+    if data is None or hashlib.sha256(data).hexdigest() != rendition.get("hash"):
+        raise ArgueError("The picture has changed since this review: ask the critics again", 409)
+    return data
+
+
+def argue_use(shoot, review, purpose, budget, hooks, rng=None):
+    """Round 2 of one use of a kept review: each critic that answered gets its own first answer and the
+    others' (anonymised, shuffled); answers given to the same peers before are reused. Kept beside round
+    1 (never altered). Returns the review as kept (or as shown, when the shoot can't be written)."""
+    import random
+    rng = rng or random.Random()
+    lib = ai_keys.cloud_lib()
+    texts = next((t for t in review.get("texts") or [] if t["id"] == purpose), None)
+    answered = [(c, a) for c in review.get("critics") or [] if c.get("status") == "ok"
+                for a in c.get("answers") or [] if a.get("purpose") == purpose]
+    if texts is None or len(answered) < 2:
+        raise ArgueError("Only a use two or more critics answered can be argued out")
+    data = _picture_of(shoot, review)
+    entries, threads, lock = {}, [], threading.Lock()
+
+    def one(critic, own):
+        peers = [a for c, a in answered if c is not critic]
+        peer = critics.peer_hash(peers)
+        hit = critics_store.cached_round2(shoot, review["id"], purpose, critic["model"], peer)
+        if hit:
+            with lock:
+                entries[critic["provider"]] = dict(hit, cached=True)
+            return
+        key = ai_keys.get(critic["provider"])
+        if not key:
+            with lock:
+                entries[critic["provider"]] = _round2_entry(critic, "missing", peer, "no key")
+            return
+        each = round2_request_estimate(critic["model"])
+        refused = budget.start(each)
+        if refused:
+            with lock:
+                entries[critic["provider"]] = _round2_entry(critic, "missing", peer, refused)
+            return
+        with lock:
+            view = critics.peer_view(peers, rng)
+        prompt = critics.round2_prompt(texts, own, view)
+        entry = None
+        try:
+            out = lib.ask(critic["model"], key, [data], prompt, schema=critics.round2_schema(purpose),
+                          max_tokens=lib.CRITICS_MAX_TOKENS, purpose="critics")
+            cost = actual_cost(critic["model"], out["usage"])
+            try:
+                entry = _round2_entry(critic, "ok", peer, answer=critics.validate_round2(out["json"], purpose),
+                                      usage=out["usage"], cost=cost)
+            except critics.InvalidAnswer as exc:
+                entry = _round2_entry(critic, "missing", peer, "invalid answer: %s" % exc, usage=out["usage"],
+                                      cost=cost)
+        except lib.CloudError as exc:
+            entry = _round2_entry(critic, "missing", peer, lib.scrub(str(exc), key))
+        finally:
+            budget.end(each, entry["cost"] if entry else 0.0)
+        with lock:
+            entries[critic["provider"]] = entry
+
+    for critic, own in answered:
+        t = threading.Thread(target=one, args=(critic, own), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
+    ordered = [entries[c["provider"]] for c, _ in answered]
+    if all(e.get("cached") for e in ordered):
+        return review                                   # (nothing new: the same peers, the same answers)
+    fresh = [{k: v for k, v in e.items() if k not in ("cached", "from_review")} for e in ordered]
+
+    def keep(r):
+        rounds = [x for x in r.get("round2") or [] if x.get("purpose") != purpose]
+        r["round2"] = rounds + [{"purpose": purpose, "critics": fresh}]
+    line = " \u00b7 ".join("%s %s" % (LABELS[e["provider"]], "argued" if e["status"] == "ok"
+                                        else "no answer (%s)" % e["error"]) for e in fresh)
+    hooks.log("%s, round 2: %s\n" % (purpose, line))
+    try:
+        return critics_store.update_review(shoot, review["id"], keep)
+    except (critics_store.StoreError, KeyError) as exc:
+        hooks.log("Round 2 couldn't be kept beside the photos (%s): shown, not kept\n" % exc)
+        shown = copy.deepcopy(review)
+        keep(shown)
+        return shown
+
+
+def flagged_uses(review, threshold):
+    return [u["purpose"] for u in critics.compare(review.get("critics") or [], threshold)["uses"] if u["flags"]]
+
+
+def argue(shoot, review_id, purpose, hooks, rng=None):
+    """The argue-out job: round 2 of one flagged use. Returns the job's final status."""
+    s = settings()
+    review = critics_store.review(shoot, review_id)
+    budget = Budget(s["critics_cap"], hooks.cancelled)
+    try:
+        kept = argue_use(shoot, review, purpose, budget, hooks, rng)
+    except ArgueError as exc:
+        hooks.log("Couldn't argue it out: %s\n" % exc)
+        return "failed"
+    hooks.result({"review": dict(kept, comparison=critics.compare(kept.get("critics") or [],
+                                                                    s["critics_threshold"])),
+                  "spent": round(budget.spent, 4), "stopped_at_cap": budget.stopped_at_cap})
+    if budget.stopped_at_cap:
+        hooks.log(budget.cap_line())
+    hooks.log("Spent about $%.2f\n" % budget.spent)
+    return "cancelled" if hooks.cancelled() else "done"
+
+
+def check_argue(shoot, review_id, purpose):
+    """The review to argue out (ArgueError: 404 no such review, 400 not a flagged use, 409 a changed picture)."""
+    review = critics_store.review(shoot, review_id)
+    if review is None:
+        raise ArgueError("No such review in this shoot", 404)
+    if purpose not in flagged_uses(review, settings()["critics_threshold"]):
+        raise ArgueError("Only a flagged use can be argued out")
+    _picture_of(shoot, review)
+    return review
+
+
 def argue_flagged(state):
-    """Round 2 for every flagged use (Task 7)."""
-    return None
+    """Round 2 for every flagged use of the run's kept reviews, within the run's cap."""
+    threshold = state.plan["settings"]["critics_threshold"]
+    for i, shot in enumerate(state.shots):
+        review = (shot or {}).get("review")
+        if not review or not review.get("id") or state.hooks.cancelled():
+            continue
+        shoot = state.plan["shots"][i]["shoot"]
+        for purpose in flagged_uses(review, threshold):
+            if state.hooks.cancelled() or state.budget.stopped_at_cap:
+                break
+            try:
+                review = argue_use(shoot, review, purpose, state.budget, state.hooks)
+            except ArgueError as exc:
+                state.hooks.log("%s, round 2: %s\n" % (purpose, exc))
+        with state.lock:
+            state.shots[i] = dict(shot, review=dict(review, comparison=critics.compare(review["critics"], threshold)))

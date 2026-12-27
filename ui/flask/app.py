@@ -2064,6 +2064,30 @@ def api_ai_critics():
     return jsonify({"job_id": job_id, "shots": len(plan["shots"])})
 
 
+@app.route("/api/ai/critics/argue", methods=["POST"])
+def api_ai_critics_argue():
+    """Round 2 of one flagged use: {review_id, file, purpose} → a job; the critics weigh each other's
+    answers (anonymised, shuffled); kept beside round 1, within the cap."""
+    import critics_run
+    body = request.get_json(silent=True) or {}
+    if not all(isinstance(body.get(k), str) for k in ("review_id", "file", "purpose")):
+        return jsonify({"error": "Send the review, its photo and the use"}), 400
+    shoot = raw_policy.lib().shoot_of(_normalize_browser_path(body["file"]))
+    try:
+        critics_run.check_argue(shoot, body["review_id"], body["purpose"])
+    except critics_run.ArgueError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    if not critics_run.settings()["critics_consent"]:
+        return jsonify({"error": "Agree to send pictures to the critics first"}), 400
+    job_id = job_manager.create("critics", ["Argue it out"])
+    hooks = critics_run.JobHooks(job_manager, job_id)
+
+    def work():
+        job_manager.finish(job_id, critics_run.argue(shoot, body["review_id"], body["purpose"], hooks))
+    job_manager.start_thread(job_id, work)
+    return jsonify({"job_id": job_id})
+
+
 @app.route("/api/raw/shoots", methods=["GET", "POST"])
 def api_raw_shoots():
     """Protect RAW originals' per-shoot switches: GET lists the shoots with one on; POST {path, sidecars?,
