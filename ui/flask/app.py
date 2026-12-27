@@ -1998,6 +1998,32 @@ def api_ai_rankings():
     return jsonify({"result": ranking.lookup(paths)})
 
 
+# ---------------------------------------------------------------------------
+# Three critics and fitness for use (critics*.py): read-only, nothing written to a photo
+# ---------------------------------------------------------------------------
+
+@app.route("/api/ai/critics/outcome", methods=["POST"])
+def api_ai_critics_outcome():
+    """What came of a review (the trial record): {review_id, file, kind, on, note?} turns an outcome on or
+    off; {outcomes, tally} (the review's, and the shoot's)."""
+    import critics_store
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body.get("file"), str) or not isinstance(body.get("review_id"), str):
+        return jsonify({"error": "Send the review and its photo"}), 400
+    if body.get("kind") not in critics_store.OUTCOMES:
+        return jsonify({"error": "Unknown outcome: %s" % body.get("kind")}), 400
+    if not isinstance(body.get("on"), bool):
+        return jsonify({"error": "on is true or false"}), 400
+    shoot = raw_policy.lib().shoot_of(_normalize_browser_path(body["file"]))
+    try:
+        outcomes = critics_store.set_outcome(shoot, body["review_id"], body["kind"], body["on"], body.get("note"))
+    except KeyError:
+        return jsonify({"error": "No such review in this shoot"}), 404
+    except OSError as exc:
+        return jsonify({"error": "Couldn't keep it: %s" % (exc.strerror or exc)}), 500
+    return jsonify({"outcomes": outcomes, "tally": critics_store.tally(shoot)})
+
+
 @app.route("/api/raw/shoots", methods=["GET", "POST"])
 def api_raw_shoots():
     """Protect RAW originals' per-shoot switches: GET lists the shoots with one on; POST {path, sidecars?,

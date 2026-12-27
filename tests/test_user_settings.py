@@ -9,6 +9,12 @@ import app as app_module
 import user_settings
 
 
+# the critics' defaults (Settings › AI › Critics, 2.7)
+CRITICS = {"critics_models": {"anthropic": "", "openai": "", "google": ""}, "critics_threshold": 3,
+           "critics_cap": 5.0, "critics_consent": False, "critics_uses": ["fine_art", "stock"], "critics_briefs": [],
+           "critics_rubric": {}}
+
+
 def _post(client, body):
     return client.post("/api/user_settings", data=json.dumps(body), content_type="application/json")
 
@@ -16,10 +22,10 @@ def _post(client, body):
 def test_defaults_without_a_file(client):
     assert not os.path.exists(os.path.join(user_settings.data_dir(), "settings.json"))
     assert user_settings.load() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
-                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS}
     r = client.get("/api/user_settings")
     assert r.status_code == 200 and r.get_json() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
-                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS}
 
 
 def test_save_validates(client):
@@ -34,7 +40,7 @@ def test_save_validates(client):
     assert r.status_code == 200, r.get_json()
     assert r.get_json() == {"raw_edits": "inside", "places": "auto", "cameras": {"Canon EOS R5": "photo_cameras/R5"},
                             "ai_search_model": "", "ai_rank_model": "",
-                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS}
     # camera mappings add up; null removes one
     _post(client, {"cameras": {"NIKON D750": "photo_cameras/D750"}})
     assert user_settings.load()["cameras"] == {"Canon EOS R5": "photo_cameras/R5", "NIKON D750": "photo_cameras/D750"}
@@ -55,12 +61,12 @@ def test_a_broken_settings_file_reads_as_the_defaults():
     with open(os.path.join(user_settings.data_dir(), "settings.json"), "w") as fh:
         fh.write('{"raw_edits": "nonsense", "places": "offline", "cameras": {"X": 3}')
     assert user_settings.load() == {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
-                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS}
     with open(os.path.join(user_settings.data_dir(), "settings.json"), "w") as fh:
         json.dump({"raw_edits": "nonsense", "places": "offline", "cameras": {"X": 3, "Y": "drones/DJI"}}, fh)
     assert user_settings.load() == {"raw_edits": "sidecar", "places": "offline", "cameras": {"Y": "drones/DJI"},
                                     "ai_search_model": "", "ai_rank_model": "",
-                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
+                                    "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS}
 
 
 def test_steps_get_the_settings_env(tmp_path):

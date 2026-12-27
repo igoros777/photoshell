@@ -6,6 +6,11 @@ where place names come from (``places``), and which equipment folder an
 unknown camera goes to on ingest (``cameras``, model -> "category/equipment"),
 and the cloud models AI search and Rank with AI use (``ai_search_model``:
 "" for the local model; ``ai_rank_model``: "" for the best model with a key).
+The critics (Settings › AI › Critics): ``critics_models`` (one per provider,
+"" for its default), ``critics_threshold`` (the spread that flags a split),
+``critics_cap`` (USD per run), ``critics_consent`` (pictures may be sent),
+``critics_uses`` (ticked last time), ``critics_briefs`` (saved custom briefs)
+and ``critics_rubric`` (the photographer's own texts for a use).
 
 The data folder is ``$PHOTOSHELL_DATA_DIR``, else ``~/.local/share/photoshell``
 (the offline places live there too). Every pipeline step gets the settings
@@ -18,9 +23,16 @@ import re
 import tempfile
 import threading
 
+PROVIDERS = ("anthropic", "openai", "google")
+CRITICS_DEFAULTS = {"critics_models": {p: "" for p in PROVIDERS}, "critics_threshold": 3, "critics_cap": 5.0,
+                    "critics_consent": False, "critics_uses": ["fine_art", "stock"], "critics_briefs": [],
+                    "critics_rubric": {}}
 DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
-            "raw_protect": None, "raw_protect_notice": False, "raw_shoots": []}
-BOOLS = ("raw_protect", "raw_protect_notice")
+            "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS_DEFAULTS}
+BOOLS = ("raw_protect", "raw_protect_notice", "critics_consent")
+MAX_BRIEFS = 20
+BRIEF_TEXT = 400
+RUBRIC_TEXT = 1000
 RAW_EDITS = ("sidecar", "inside")
 PLACES = ("auto", "offline")
 _SEGMENT = re.compile(r"^[A-Za-z0-9 ._-]+$")
@@ -50,13 +62,106 @@ def _camera_error(model, target):
     return None
 
 
+def _critics_error(key, value):
+    """What's wrong with a critics setting, or None."""
+    import critics
+    if key == "critics_models":
+        if not isinstance(value, dict) or set(value) - set(PROVIDERS):
+            return "critics_models maps anthropic, openai and google to a model"
+        for provider, model in value.items():
+            if not (isinstance(model, str) and (not model or (_CLOUD_MODEL.match(model)
+                                                              and model.startswith("cloud:%s/" % provider)))):
+                return "critics_models: %s takes one of its own models, or \"\" for the default" % provider
+    elif key == "critics_threshold":
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 9:
+            return "critics_threshold is a whole number from 1 to 9"
+    elif key == "critics_cap":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.01 <= value <= 100:
+            return "critics_cap is an amount from 0.01 to 100 (USD)"
+    elif key == "critics_uses":
+        if not isinstance(value, list) or len(set(value)) != len(value):
+            return "critics_uses is a list of uses"
+        for use in value:
+            if use not in critics.USES or not critics.USES[use]["enabled"]:
+                return "critics_uses: %s isn't a use the critics can judge" % use
+    elif key == "critics_briefs":
+        if not isinstance(value, list) or len(value) > MAX_BRIEFS:
+            return "critics_briefs is a list of at most %d briefs" % MAX_BRIEFS
+        names = set()
+        for brief in value:
+            if not isinstance(brief, dict) or set(brief) - set(critics.BRIEF_FIELDS):
+                return "a brief has a name, audience, placement, aspect and must-haves"
+            name = brief.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name) > 60:
+                return "a brief's name is 1 to 60 characters"
+            if name.strip().casefold() in names:
+                return "two briefs are called %s" % name.strip()
+            names.add(name.strip().casefold())
+            if brief.get("aspect", "free") not in critics.ASPECTS:
+                return "a brief's aspect ratio is one of %s" % ", ".join(critics.ASPECTS)
+            for field in ("audience", "placement", "must"):
+                text = brief.get(field, "")
+                if not isinstance(text, str) or len(text) > BRIEF_TEXT:
+                    return "a brief's %s is text of at most %d characters" % (field, BRIEF_TEXT)
+    elif key == "critics_rubric":
+        if not isinstance(value, dict):
+            return "critics_rubric maps a use to its own texts"
+        for use, texts in value.items():
+            if use not in critics.USES:
+                return "critics_rubric: unknown use %s" % use
+            if not isinstance(texts, dict) or set(texts) - {"examine", "decision"}:
+                return "critics_rubric: a use has examine and decision texts"
+            for text in texts.values():
+                if not isinstance(text, str) or len(text) > RUBRIC_TEXT:
+                    return "critics_rubric: a text of at most %d characters" % RUBRIC_TEXT
+    return None
+
+
+def _critics_value(key, value):
+    """A valid critics setting as kept (briefs and models completed with their defaults)."""
+    if key == "critics_models":
+        return dict({p: "" for p in PROVIDERS}, **value)
+    if key == "critics_cap":
+        return float(value)
+    if key == "critics_briefs":
+        return [{"name": b["name"].strip(), "audience": b.get("audience", ""), "placement": b.get("placement", ""),
+                 "aspect": b.get("aspect", "free"), "must": b.get("must", "")} for b in value]
+    if key == "critics_rubric":
+        return {use: {k: v for k, v in texts.items() if v.strip()} for use, texts in value.items()
+                if any(v.strip() for v in texts.values())}
+    return value
+
+
+def _clean_critics(data, out):
+    """A hand-edited file's critics settings: each valid one kept, the bad parts of a list dropped."""
+    for key in CRITICS_DEFAULTS:
+        if key == "critics_consent" or key not in data:
+            continue
+        value = data[key]
+        if key == "critics_uses" and isinstance(value, list):
+            value = [u for u in dict.fromkeys(value) if _critics_error(key, [u]) is None]
+        elif key == "critics_briefs" and isinstance(value, list):
+            kept = []
+            for brief in value[:MAX_BRIEFS]:
+                if _critics_error(key, kept + [brief]) is None:
+                    kept.append(brief)
+            value = kept
+        elif key == "critics_rubric" and isinstance(value, dict):
+            value = {u: t for u, t in value.items() if _critics_error(key, {u: t}) is None}
+        elif key == "critics_models" and isinstance(value, dict):
+            value = {p: m for p, m in value.items() if _critics_error(key, {p: m}) is None}
+        if _critics_error(key, value) is None:
+            out[key] = _critics_value(key, value)
+
+
 def _clean(data):
     """``data``'s valid settings over the defaults (anything else is ignored)."""
     out = {"raw_edits": DEFAULTS["raw_edits"], "places": DEFAULTS["places"], "cameras": {},
            "ai_search_model": "", "ai_rank_model": "", "raw_protect": None, "raw_protect_notice": False,
-           "raw_shoots": []}
+           "raw_shoots": [], **json.loads(json.dumps(CRITICS_DEFAULTS))}
     if not isinstance(data, dict):
         return out
+    _clean_critics(data, out)
     if data.get("raw_edits") in RAW_EDITS:
         out["raw_edits"] = data["raw_edits"]
     if data.get("places") in PLACES:
@@ -104,6 +209,11 @@ def save(patch):
     for key in AI_MODELS:
         if key in patch and not (isinstance(patch[key], str) and (not patch[key] or _CLOUD_MODEL.match(patch[key]))):
             raise ValueError("%s is a cloud model (cloud:<provider>/<model>) or empty" % key)
+    for key in CRITICS_DEFAULTS:
+        if key in patch and key != "critics_consent":
+            problem = _critics_error(key, patch[key])
+            if problem:
+                raise ValueError(problem)
     if "cameras" in patch:
         if not isinstance(patch["cameras"], dict):
             raise ValueError("cameras maps a camera model to category/equipment")
@@ -116,6 +226,9 @@ def save(patch):
         for key in ("raw_edits", "places", "raw_shoots") + AI_MODELS + BOOLS:
             if key in patch:
                 current[key] = patch[key]
+        for key in CRITICS_DEFAULTS:
+            if key in patch and key != "critics_consent":
+                current[key] = _critics_value(key, patch[key])
         for model, target in (patch.get("cameras") or {}).items():
             if target is None:
                 current["cameras"].pop(model, None)
