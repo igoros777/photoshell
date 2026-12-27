@@ -26,7 +26,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request, send_file, send_from_directory
+from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory
 
 from functions.advisory_checks import run_advisory_checks, scan_folder_metadata
 from functions.constants import (
@@ -2144,6 +2144,112 @@ def api_nearly_start():
         job_manager.finish(job_id, nearly_run.start_session(plan, hooks))
     job_manager.start_thread(job_id, work)
     return jsonify({"job_id": job_id})
+
+
+def _nearly_shoot(value):
+    import raw_policy as _rp
+    return _rp.lib().shoot_of(_normalize_browser_path(value or ""))
+
+
+def _nearly_error(exc):
+    return jsonify({"error": str(exc)}), exc.status
+
+
+def _nearly_critics_job(plan, on_done):
+    """A round's critics as a job (critics_run.run); ``on_done(result)`` when it ends."""
+    import critics_run
+    job_id = job_manager.create("critics", ["Ask the critics"])
+    hooks = critics_run.JobHooks(job_manager, job_id)
+
+    def work():
+        status = critics_run.run(plan, hooks)
+        try:
+            on_done((job_manager.get(job_id) or {}).get("result") or {})
+        finally:
+            job_manager.finish(job_id, status)
+    job_manager.start_thread(job_id, work)
+    return job_id
+
+
+@app.route("/api/nearly/round", methods=["POST"])
+def api_nearly_round():
+    """Show round n: {path, session, round} → {round, total, use, critics_job, skipped} (nothing naming a file)."""
+    import nearly_run
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(nearly_run.show_round(_nearly_shoot(body.get("path")), body.get("session"), body.get("round"),
+                                             _nearly_critics_job))
+    except nearly_run.RoundError as exc:
+        return _nearly_error(exc)
+
+
+@app.route("/api/nearly/picture")
+def api_nearly_picture():
+    """A shown round's picture (?path&session&round&side=a|b): its camera preview, no metadata."""
+    import nearly_run
+    try:
+        n = int(request.args.get("round", ""))
+    except ValueError:
+        return jsonify({"error": "round is a number"}), 400
+    try:
+        data = nearly_run.picture(_nearly_shoot(request.args.get("path")), request.args.get("session"), n,
+                                  request.args.get("side"))
+    except nearly_run.RoundError as exc:
+        return _nearly_error(exc)
+    response = Response(data, mimetype="image/jpeg")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/nearly/vote", methods=["POST"])
+def api_nearly_vote():
+    """{path, session, round, vote: a|b|same, why} → the reveal (409 before the round is shown or after a vote)."""
+    import nearly_run
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(nearly_run.vote(_nearly_shoot(body.get("path")), body.get("session"), body.get("round"),
+                                       body.get("vote"), body.get("why")))
+    except nearly_run.RoundError as exc:
+        return _nearly_error(exc)
+
+
+@app.route("/api/nearly/reveal")
+def api_nearly_reveal():
+    """A voted round's reveal (?path&session&round); 409 before the vote."""
+    import nearly_run
+    try:
+        n = int(request.args.get("round", ""))
+    except ValueError:
+        return jsonify({"error": "round is a number"}), 400
+    try:
+        return jsonify(nearly_run.reveal(_nearly_shoot(request.args.get("path")), request.args.get("session"), n))
+    except nearly_run.RoundError as exc:
+        return _nearly_error(exc)
+
+
+@app.route("/api/nearly/outcome", methods=["POST"])
+def api_nearly_outcome():
+    """{path, session, round, kind, on, note?} → the round's outcomes."""
+    import nearly_run
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body.get("on"), bool):
+        return jsonify({"error": "on is true or false"}), 400
+    try:
+        return jsonify({"outcomes": nearly_run.set_round_outcome(
+            _nearly_shoot(body.get("path")), body.get("session"), body.get("round"), body.get("kind"), body["on"],
+            body.get("note"))})
+    except nearly_run.RoundError as exc:
+        return _nearly_error(exc)
+
+
+@app.route("/api/nearly/session")
+def api_nearly_session():
+    """A session's rounds and tallies (?path&session)."""
+    import nearly_run
+    try:
+        return jsonify(nearly_run.session_view(_nearly_shoot(request.args.get("path")), request.args.get("session")))
+    except nearly_run.RoundError as exc:
+        return _nearly_error(exc)
 
 
 @app.route("/api/raw/shoots", methods=["GET", "POST"])

@@ -10,7 +10,8 @@ The critics (Settings › AI › Critics): ``critics_models`` (one per provider,
 "" for its default), ``critics_threshold`` (the spread that flags a split),
 ``critics_cap`` (USD per run), ``critics_consent`` (pictures may be sent),
 ``critics_uses`` (ticked last time), ``critics_briefs`` (saved custom briefs)
-and ``critics_rubric`` (the photographer's own texts for a use).
+``critics_rubric`` (the photographer's own texts for a use) and ``critics_chooser`` (the inexpensive critic that
+chooses a challenger in "One frame I nearly missed"; "" for the fast model of the first provider with a key).
 
 The data folder is ``$PHOTOSHELL_DATA_DIR``, else ``~/.local/share/photoshell``
 (the offline places live there too). Every pipeline step gets the settings
@@ -26,7 +27,7 @@ import threading
 PROVIDERS = ("anthropic", "openai", "google")
 CRITICS_DEFAULTS = {"critics_models": {p: "" for p in PROVIDERS}, "critics_threshold": 3, "critics_cap": 5.0,
                     "critics_consent": False, "critics_uses": ["fine_art", "stock"], "critics_briefs": [],
-                    "critics_rubric": {}}
+                    "critics_rubric": {}, "critics_chooser": ""}
 DEFAULTS = {"raw_edits": "sidecar", "places": "auto", "cameras": {}, "ai_search_model": "", "ai_rank_model": "",
             "raw_protect": None, "raw_protect_notice": False, "raw_shoots": [], **CRITICS_DEFAULTS}
 BOOLS = ("raw_protect", "raw_protect_notice", "critics_consent")
@@ -74,6 +75,10 @@ def _critics_error(key, value):
             if not (isinstance(model, str) and (not model or (_CLOUD_MODEL.match(model) and model in known
                                                               and model.startswith("cloud:%s/" % provider)))):
                 return "critics_models: %s takes one of its own models, or \"\" for the default" % provider
+    elif key == "critics_chooser":
+        import ai_keys
+        if not isinstance(value, str) or (value and value not in ai_keys.cloud_lib().MODELS):
+            return "critics_chooser is one of the cloud models, or \"\" for the fast model of a provider with a key"
     elif key == "critics_threshold":
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 9:
             return "critics_threshold is a whole number from 1 to 9"

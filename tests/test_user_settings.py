@@ -12,7 +12,7 @@ import user_settings
 # the critics' defaults (Settings › AI › Critics, 2.7)
 CRITICS = {"critics_models": {"anthropic": "", "openai": "", "google": ""}, "critics_threshold": 3,
            "critics_cap": 5.0, "critics_consent": False, "critics_uses": ["fine_art", "stock"], "critics_briefs": [],
-           "critics_rubric": {}}
+           "critics_rubric": {}, "critics_chooser": ""}
 
 
 def _post(client, body):

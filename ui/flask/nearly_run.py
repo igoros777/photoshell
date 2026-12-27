@@ -84,13 +84,6 @@ def _rel(shoot, path):
     return os.path.relpath(path, shoot) if path else None
 
 
-def _settings():
-    import user_settings
-    s = critics_run.settings()
-    s["critics_chooser"] = user_settings.load().get("critics_chooser") or ""
-    return s
-
-
 def plan_session(body, normalize=os.path.abspath):
     """The session ``body`` asks for: {path, selection?, use, brief?, rounds, gap, bits, library?} checked, with the
     shoot's picks found. critics_run.PlanError when it can't be played."""
@@ -101,7 +94,7 @@ def plan_session(body, normalize=os.path.abspath):
     if not os.path.exists(path):
         raise critics_run.PlanError("Not found: %s" % os.path.basename(path))
     shoot = raw_policy.lib().shoot_of(path)
-    s = _settings()
+    s = critics_run.settings()
     use = body.get("use") or "fine_art"
     brief = None
     if use == "brief":
@@ -276,3 +269,258 @@ def start_session(plan, hooks):
     hooks.result({"session": kept["id"], "rounds": len(rounds), "skipped": skipped})
     hooks.log("%d round%s ready\n" % (len(rounds), "" if len(rounds) == 1 else "s"))
     return "done"
+
+
+# ---------------------------------------------------------------------------
+# Rounds: the challenger, the blind pictures, the vote, the reveal, outcomes, the tally
+# ---------------------------------------------------------------------------
+
+WHY_CAP = 300
+
+
+class RoundError(Exception):
+    """A round that can't do what was asked (``status``: the HTTP status: 404 none, 409 not now)."""
+
+    def __init__(self, message, status=409):
+        super().__init__(message)
+        self.status = status
+
+
+def _side():
+    """Which side the pick goes on: drawn fresh for every round."""
+    return random.SystemRandom().choice(["pick", "challenger"])
+
+
+def _the_round(shoot, session_id, n):
+    import nearly_store
+    session = nearly_store.session(shoot, session_id)
+    if session is None:
+        raise RoundError("No such session in this shoot", 404)
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(session["rounds"]):
+        raise RoundError("No round %s in this session" % n, 404)
+    return session, session["rounds"][n - 1]
+
+
+def _abs(shoot, rel):
+    return os.path.join(shoot, rel) if rel else None
+
+
+def _texts_of(session):
+    return session.get("texts") or critics.rubric([session["use"]["id"]], {}, None)[0]
+
+
+def show_round(shoot, session_id, n, start_critics):
+    """Round ``n`` (from 1) as it's shown: the challenger chosen (the chooser, never seeing the pick; a replayed pick
+    gets a challenger it hasn't had), the sides drawn, the critics started for both frames
+    (``start_critics(plan, on_done) -> job id``). Showing it again returns the same. A file gone since the session
+    started skips the round. {"round", "total", "use", "critics_job", "skipped"}: nothing that names a file."""
+    import nearly_store
+    session, rnd = _the_round(shoot, session_id, n)
+    reply = {"round": n, "total": len(session["rounds"]), "use": session["use"]["name"]}
+    if rnd.get("skipped") or rnd.get("challenger"):
+        return dict(reply, critics_job=rnd.get("critics_job"), skipped=rnd.get("skipped"))
+
+    def skip(reason):
+        nearly_store.update_session(shoot, session_id, lambda s: s["rounds"][n - 1].update(skipped=reason))
+        return dict(reply, critics_job=None, skipped=reason)
+
+    if not os.path.isfile(_abs(shoot, rnd["pick"]["show"])):
+        return skip("the pick's file is gone")
+    there = [c for c in rnd["shortlist"] if os.path.isfile(_abs(shoot, c))]
+    earlier = nearly_store.played(shoot).get(nearly_store.pick_id(rnd["pick"]), [])
+    fresh = [c for c in there if c not in earlier]
+    candidates = fresh or [c for c in earlier if c in there][:1]
+    if not candidates:
+        return skip("the frames beside it are gone")
+    settings = critics_run.settings()
+    cap = float(settings["critics_cap"])
+    budget = critics_run.Budget(max(0.0, cap - float(session.get("spent") or 0)), lambda: False)
+    choice = choose([_abs(shoot, c) for c in candidates], _texts_of(session), settings, budget)
+    challenger = candidates[choice["index"]]
+    left = _side()
+    spent = float(session.get("spent") or 0) + float(choice.get("cost") or 0)
+    left_over = max(0.0, cap - spent)
+    job, state = None, "none"
+    if left_over <= 0:
+        state = "stopped_at_cap"
+    else:
+        uses, brief = ([], session["brief"]) if session["use"]["id"] == "brief" else ([session["use"]["id"]], None)
+        try:
+            plan = critics_run.make_plan({"files": [_abs(shoot, rnd["pick"]["show"]), _abs(shoot, challenger)],
+                                          "uses": uses, "brief": brief, "rendition": "camera_preview",
+                                          "round2": "none"})
+        except critics_run.PlanError:
+            plan = None
+        if plan and any(c["key"] for c in plan["critics"]):
+            plan["settings"] = dict(plan["settings"], critics_cap=left_over)
+            job = start_critics(plan, lambda result: critics_done(shoot, session_id, n, result))
+            state = "running"
+
+    def keep(s):
+        s["spent"] = round(float(s.get("spent") or 0) + float(choice.get("cost") or 0), 6)
+        if state == "stopped_at_cap":
+            s["stopped_at_cap"] = True
+        lib = ai_keys.cloud_lib()
+        s["rounds"][n - 1].update(
+            challenger=challenger, left=left, critics_job=job, critics_state=state,
+            chooser=dict({k: v for k, v in choice.items() if k != "index"},
+                         model_label=(lib.MODELS.get(choice.get("model")) or {}).get("label", choice.get("model"))))
+    nearly_store.update_session(shoot, session_id, keep)
+    return dict(reply, critics_job=job, skipped=None)
+
+
+def critics_done(shoot, session_id, n, result):
+    """The round's critics have answered (or stopped): their reviews named on the round, the spend added."""
+    import nearly_store
+    shots = [s for s in (result or {}).get("shots") or [] if s]
+
+    def review_of(i):
+        return ((shots[i].get("review") or {}).get("id") if i < len(shots) else None)
+
+    def keep(s):
+        rnd = s["rounds"][n - 1]
+        rnd["reviews"] = {"pick": review_of(0), "challenger": review_of(1)}
+        rnd["critics_state"] = "stopped_at_cap" if (result or {}).get("stopped_at_cap") else "done"
+        s["spent"] = round(float(s.get("spent") or 0) + float((result or {}).get("spent") or 0), 6)
+        if (result or {}).get("stopped_at_cap"):
+            s["stopped_at_cap"] = True
+    nearly_store.update_session(shoot, session_id, keep)
+
+
+def _frame_of(shoot, rnd, side):
+    if side not in ("a", "b"):
+        raise RoundError("A side is a or b", 400)
+    which = rnd["left"] if side == "a" else ("challenger" if rnd["left"] == "pick" else "pick")
+    return _abs(shoot, rnd["pick"]["show"] if which == "pick" else rnd["challenger"])
+
+
+def picture(shoot, session_id, n, side):
+    """A round's picture as it's shown: the frame's camera preview (upright, at most 1568 px, no metadata)."""
+    import critics_shots
+    _, rnd = _the_round(shoot, session_id, n)
+    if not rnd.get("challenger") or rnd.get("skipped"):
+        raise RoundError("Round %d isn't shown" % n)
+    shot, = critics_shots.shots_for([_frame_of(shoot, rnd, side)])
+    try:
+        return critics_shots.rendition(shot, "camera_preview", False)["jpeg"]
+    except critics_shots.NoRendition as exc:
+        raise RoundError(str(exc), 404) from None
+
+
+def _seconds(path):
+    import cull
+    import critics_shots
+    rec = critics_shots._records([path]).get(os.path.normpath(path)) or {}
+    return cull.engine.capture_time(rec.get("DateTimeOriginal"), rec.get("SubSecTimeOriginal"))
+
+
+def _relation(shoot, session, rnd):
+    try:
+        a, b = _seconds(_abs(shoot, rnd["pick"]["show"])), _seconds(_abs(shoot, rnd["challenger"]))
+    except Exception:                     # noqa: BLE001 - no capture time: no relation said
+        return None
+    if a is None or b is None:
+        return None
+    dt = b - a
+    later = "later" if dt >= 0 else "earlier"
+    if abs(dt) < 60:
+        same = " in the same burst" if abs(dt) <= float(session.get("gap") or 5) else ""
+        return "%d s %s%s" % (round(abs(dt)), later, same)
+    return "%d min %s, nearby" % (round(abs(dt) / 60), later)
+
+
+def reveal(shoot, session_id, n):
+    """After the vote: which side was the pick, both frames named, the chooser's reason, the critics' reviews of both
+    for the use. RoundError 409 before the vote."""
+    import critics_store
+    session, rnd = _the_round(shoot, session_id, n)
+    if not rnd.get("vote"):
+        raise RoundError("Vote first: the reveal comes after it")
+    threshold = critics_run.settings()["critics_threshold"]
+    reviews = {}
+    for side in ("pick", "challenger"):
+        found = critics_store.review(shoot, (rnd.get("reviews") or {}).get(side)) if (rnd.get("reviews") or {}).get(side) else None
+        reviews[side] = dict(found, comparison=critics.compare(found.get("critics") or [], threshold)) if found else None
+    chooser = rnd.get("chooser") or {}
+    side_seen = {"pick": "a" if rnd["left"] == "pick" else "b", "challenger": "a" if rnd["left"] == "challenger" else "b"}
+    return {
+        "round": n, "pick_side": side_seen["pick"],
+        "pick": {"name": os.path.basename(rnd["pick"]["show"]),
+                 "export": os.path.basename(rnd["pick"]["export"]) if rnd["pick"].get("export") else None},
+        "challenger": {"name": os.path.basename(rnd["challenger"]), "note": "(not exported)",
+                       "relation": _relation(shoot, session, rnd)},
+        "chooser": ({"model_label": chooser.get("model_label"), "reason": chooser.get("reason")}
+                    if chooser.get("reason") else {"fallback": chooser.get("fallback")}),
+        "vote": "same" if rnd["vote"] == "same" else side_seen[rnd["vote"]], "vote_kind": rnd["vote"],
+        "why": rnd.get("why"),
+        "critics": {"state": rnd.get("critics_state") or "none", "use": session["use"]["id"],
+                    "pick": reviews["pick"], "challenger": reviews["challenger"]},
+        "outcomes": rnd.get("outcomes") or [],
+    }
+
+
+def vote(shoot, session_id, n, side, why):
+    """Keep the vote (a, b or same, as the photographer saw them) and the why; the reveal. 409 when the round isn't
+    shown, was skipped, or already has a vote (the first stands)."""
+    import nearly_store
+    from datetime import datetime, timezone
+    _, rnd = _the_round(shoot, session_id, n)
+    if not rnd.get("challenger") or rnd.get("skipped"):
+        raise RoundError("Round %d isn't shown" % n)
+    if rnd.get("vote"):
+        raise RoundError("Round %d has its vote" % n)
+    if side not in ("a", "b", "same"):
+        raise RoundError("A vote is a, b or same", 400)
+    kind = "same" if side == "same" else (rnd["left"] if side == "a" else
+                                          ("challenger" if rnd["left"] == "pick" else "pick"))
+    text = why.strip()[:WHY_CAP] if isinstance(why, str) and why.strip() else None
+
+    def keep(s):
+        r = s["rounds"][n - 1]
+        if r.get("vote"):
+            raise RoundError("Round %d has its vote" % n)
+        r.update(vote=kind, why=text, voted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    nearly_store.update_session(shoot, session_id, keep)
+    return reveal(shoot, session_id, n)
+
+
+def set_round_outcome(shoot, session_id, n, kind, on, note):
+    """Turn an outcome of a voted round on or off; the round's outcomes."""
+    import critics_store
+    import nearly_store
+    from datetime import datetime, timezone
+    _, rnd = _the_round(shoot, session_id, n)
+    if kind not in critics_store.OUTCOMES:
+        raise RoundError("Unknown outcome: %s" % kind, 400)
+    if not rnd.get("vote"):
+        raise RoundError("Vote first")
+    text = note.strip()[:critics_store.NOTE_CAP] if isinstance(note, str) and note.strip() else None
+
+    def keep(s):
+        r = s["rounds"][n - 1]
+        kept = [o for o in r.get("outcomes") or [] if o.get("kind") != kind]
+        if on:
+            kept.append({"kind": kind, "note": text, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        r["outcomes"] = kept
+    return nearly_store.update_session(shoot, session_id, keep)["rounds"][n - 1]["outcomes"]
+
+
+def session_view(shoot, session_id):
+    """The session's rounds (a round's frames named only once it has its vote), its tally and the shoot's."""
+    import nearly_store
+    session = nearly_store.session(shoot, session_id)
+    if session is None:
+        raise RoundError("No such session in this shoot", 404)
+    rounds = []
+    for i, r in enumerate(session["rounds"], 1):
+        row = {"round": i, "state": "skipped" if r.get("skipped") else ("voted" if r.get("vote") else
+                                                                         ("shown" if r.get("challenger") else "waiting")),
+               "skipped": r.get("skipped")}
+        if r.get("vote"):
+            row.update(vote=r["vote"], why=r.get("why"), pick=os.path.basename(r["pick"]["show"]),
+                       challenger=os.path.basename(r["challenger"]))
+        rounds.append(row)
+    every = [r for s in nearly_store.sessions(shoot) for r in s.get("rounds") or []]
+    return {"id": session["id"], "use": session["use"], "created_at": session.get("created_at"), "rounds": rounds,
+            "tally": nearly_store.tally(session["rounds"]), "shoot_tally": nearly_store.tally(every),
+            "spent": session.get("spent", 0), "stopped_at_cap": session.get("stopped_at_cap", False)}
