@@ -1,6 +1,12 @@
 """One frame I nearly missed: running sessions — the chooser, the session's start (scores, shortlists, order), its
 rounds (blind pictures, the vote, the reveal with the critics' reviews), outcomes and the tally. See nearly.py."""
 
+import os
+import random
+import subprocess
+import sys
+import tempfile
+
 import ai_keys
 import critics
 import critics_run
@@ -65,3 +71,208 @@ def choose(candidates, texts, settings, budget):
     finally:
         budget.end(each, cost)
     return {"index": sent[index][0], "model": model, "reason": reason, "cost": cost}
+
+
+# ---------------------------------------------------------------------------
+# A session: its plan, estimate and start (scores, shortlists, order)
+# ---------------------------------------------------------------------------
+
+MAX_ROUNDS = 50
+
+
+def _rel(shoot, path):
+    return os.path.relpath(path, shoot) if path else None
+
+
+def _settings():
+    import user_settings
+    s = critics_run.settings()
+    s["critics_chooser"] = user_settings.load().get("critics_chooser") or ""
+    return s
+
+
+def plan_session(body, normalize=os.path.abspath):
+    """The session ``body`` asks for: {path, selection?, use, brief?, rounds, gap, bits, library?} checked, with the
+    shoot's picks found. critics_run.PlanError when it can't be played."""
+    import raw_policy
+    if not isinstance(body, dict) or not isinstance(body.get("path"), str):
+        raise critics_run.PlanError("Open a shoot first")
+    path = normalize(body["path"])
+    if not os.path.exists(path):
+        raise critics_run.PlanError("Not found: %s" % os.path.basename(path))
+    shoot = raw_policy.lib().shoot_of(path)
+    s = _settings()
+    use = body.get("use") or "fine_art"
+    brief = None
+    if use == "brief":
+        brief = next((b for b in s["critics_briefs"] if b["name"] == body.get("brief")), None)
+        if brief is None:
+            raise critics_run.PlanError("No saved brief called %s" % body.get("brief"))
+        texts = critics.rubric([], s["critics_rubric"], brief)[0]
+        name = brief["name"]
+    else:
+        try:
+            texts = critics.rubric([use], s["critics_rubric"], None)[0]
+        except ValueError as exc:
+            raise critics_run.PlanError(str(exc)) from None
+        name = texts["name"]
+    rounds = body.get("rounds", 10)
+    if rounds != "all" and not (isinstance(rounds, int) and not isinstance(rounds, bool) and 1 <= rounds <= MAX_ROUNDS):
+        raise critics_run.PlanError("Rounds is a number from 1 to %d, or all" % MAX_ROUNDS)
+    gap, bits = body.get("gap", 5), body.get("bits", 10)
+    if isinstance(gap, bool) or not isinstance(gap, (int, float)) or not 0 <= gap <= 3600:
+        raise critics_run.PlanError("The gap is 0 to 3600 seconds")
+    if isinstance(bits, bool) or not isinstance(bits, int) or not 0 <= bits <= 64:
+        raise critics_run.PlanError("The similarity is 0 to 64 bits")
+    selection = body.get("selection")
+    if selection is not None:
+        selection = [normalize(p) for p in selection if isinstance(p, str)]
+    library = body.get("library") if isinstance(body.get("library"), str) and body.get("library") else None
+    found = nearly.picks_of(shoot, selection, library)
+    if not found["picks"]:
+        raise critics_run.PlanError("No picks in this shoot (a finished edit, a flag or five stars)")
+    return {"shoot": shoot, "use": {"id": use if use != "brief" else "brief", "name": name}, "texts": texts,
+            "brief": brief, "rounds": rounds, "gap": gap, "bits": bits, "library": library,
+            "picks": found["picks"], "skipped": [dict(x, show=_rel(shoot, x["show"])) for x in found["skipped"]],
+            "settings": s, "critics": critics_run.critics_for(s)}
+
+
+def _cull_folders(plan):
+    import cull
+    out = []
+    for pick in plan["picks"]:
+        folder = cull.cull_folder(os.path.dirname(pick["show"]))
+        if folder not in out:
+            out.append(folder)
+    return out
+
+
+def _items(folder):
+    import listing
+    return listing.list_media(folder, True, "photos", include_originals=True)
+
+
+def _to_score(folder):
+    import cull
+    try:
+        return cull.unprepared(folder, _items(folder))
+    except Exception:                    # noqa: BLE001 - exiftool failed: scored when the session starts
+        return []
+
+
+def _round_count(plan):
+    n = len(plan["picks"])
+    return n if plan["rounds"] == "all" else min(n, plan["rounds"])
+
+
+def estimate_session(plan):
+    """{"picks", "rounds", "skipped", "to_score", "cost", "cap", "chooser", "providers"}: roughly what playing it costs
+    (the chooser and the critics for both frames of each round; the pick's answers already given are free)."""
+    import critics_shots
+    import critics_store
+    lib = ai_keys.cloud_lib()
+    asked = [c for c in plan["critics"] if c["key"]]
+    texts, bh = plan["texts"], critics.brief_hash([plan["texts"]])
+    chooser = chooser_model(plan["settings"])
+    per_pick = []
+    for pick in plan["picks"]:
+        cost = _chooser_estimate(chooser, nearly.SHORTLIST_MAX) if chooser else 0.0
+        try:
+            shot, = critics_shots.shots_for([pick["show"]])
+            r = critics_shots.rendition(shot, "camera_preview", False)
+            prompt = critics.round1_prompt([texts], r["width"], r["height"], False)
+            for c in asked:
+                each = critics_run.request_estimate(c["model"], prompt, 1, False, plan["shoot"])
+                cost += each                                                    # (the challenger)
+                if not critics_store.cached(shot["shoot"], r["hash"], bh, c["model"], critics.PROMPT_VERSION):
+                    cost += each                                                # (the pick, unless answered)
+        except (critics_shots.NoRendition, ValueError, OSError):
+            pass
+        per_pick.append(cost)
+    rounds = _round_count(plan)
+    total = sum(per_pick) if rounds >= len(per_pick) else rounds * sum(per_pick) / len(per_pick)
+    return {"picks": len(plan["picks"]), "rounds": rounds, "skipped": plan["skipped"],
+            "to_score": sum(len(_to_score(f)) for f in _cull_folders(plan)), "cost": round(total, 4),
+            "cap": plan["settings"]["critics_cap"],
+            "chooser": (lib.MODELS.get(chooser) or {}).get("label", chooser) if chooser else None,
+            "providers": plan["critics"]}
+
+
+def _score(folder, todo, hooks):
+    """The Cull's scores for ``todo`` (its engine, as the Cull's prepare job runs it)."""
+    import cull
+    fd, list_path = tempfile.mkstemp(prefix="photoshell-nearly-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(p + "\n" for p in todo if "\n" not in p and "\r" not in p))
+        hooks.log("Scoring %d frame%s in %s (the Cull's sharpness and look)\n"
+                  % (len(todo), "" if len(todo) == 1 else "s", os.path.basename(folder)))
+        done = subprocess.run([sys.executable, cull.ENGINE, folder, "--files-from", list_path],
+                               capture_output=True, text=True)
+        if done.returncode not in (0, 3):
+            hooks.log("Couldn't score every frame in %s: %s\n" % (os.path.basename(folder),
+                                                                   (done.stderr or "").strip()[-300:]))
+    finally:
+        try:
+            os.unlink(list_path)
+        except OSError:
+            pass
+
+
+def start_session(plan, hooks):
+    """The session's start (a job): the picks' camera folders scored where needed, a shortlist per pick, the order
+    (picks not played before first), the session kept. The job's result: {"session", "rounds", "skipped"}."""
+    import cull
+    import nearly_store
+    shoot = plan["shoot"]
+    for folder in _cull_folders(plan):
+        if hooks.cancelled():
+            return "cancelled"
+        todo = _to_score(folder)
+        if todo:
+            _score(folder, todo, hooks)
+    picks_set = {p["show"] for p in plan["picks"]}
+    shots_of, ready, skipped = {}, [], list(plan["skipped"])
+    for pick in plan["picks"]:
+        folder = cull.cull_folder(os.path.dirname(pick["show"]))
+        if folder not in shots_of:
+            try:
+                shots_of[folder] = cull.shots(folder, _items(folder), plan["library"])[0]
+            except Exception as exc:          # noqa: BLE001 - the folder can't be read: its picks are skipped
+                hooks.log("Couldn't read %s: %s\n" % (folder, exc))
+                shots_of[folder] = []
+        shots = shots_of[folder]
+        shot = next((s for s in shots if s["show"] == pick["show"]), None)
+        short = nearly.shortlist(shot, shots, picks_set, plan["gap"], plan["bits"]) if shot else []
+        if not short:
+            skipped.append({"show": _rel(shoot, pick["show"]), "reason": "no different frame nearby"})
+            continue
+        ready.append({"pick": {"key": pick["key"], "show": _rel(shoot, pick["show"]),
+                               "export": _rel(shoot, pick["export"]),
+                               "files": [_rel(shoot, f) for f in pick["files"]]},
+                      "shortlist": [_rel(shoot, s["show"]) for s in short], "challenger": None, "chooser": None,
+                      "left": None, "vote": None, "why": None, "voted_at": None,
+                      "reviews": {"pick": None, "challenger": None}, "critics_job": None, "outcomes": []})
+    played = nearly_store.played(shoot)
+    fresh = [r for r in ready if nearly_store.pick_id(r["pick"]) not in played]
+    again = [r for r in ready if nearly_store.pick_id(r["pick"]) in played]
+    rng = random.Random()
+    rng.shuffle(fresh)
+    rng.shuffle(again)
+    rounds = (fresh + again)[:len(ready) if plan["rounds"] == "all" else plan["rounds"]]
+    for line in skipped:
+        hooks.log("%s: %s\n" % (os.path.basename(line["show"] or ""), line["reason"]))
+    if not rounds:
+        hooks.result({"session": None, "rounds": 0, "skipped": skipped})
+        hooks.log("No pick has a different frame nearby to put beside it\n")
+        return "done"
+    session = {"use": plan["use"], "brief": (plan["brief"] or {}).get("name"), "texts": plan["texts"],
+               "gap": plan["gap"], "bits": plan["bits"], "rounds": rounds, "skipped": skipped}
+    try:
+        kept = nearly_store.add_session(shoot, session)
+    except nearly_store.StoreError as exc:
+        hooks.log("The session couldn't be kept: the shoot's folder can't be written (%s)\n" % exc.strerror)
+        return "failed"
+    hooks.result({"session": kept["id"], "rounds": len(rounds), "skipped": skipped})
+    hooks.log("%d round%s ready\n" % (len(rounds), "" if len(rounds) == 1 else "s"))
+    return "done"

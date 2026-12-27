@@ -2107,6 +2107,45 @@ def api_ai_critics_argue():
     return jsonify({"job_id": job_id})
 
 
+# ---------------------------------------------------------------------------
+# One frame I nearly missed (nearly*.py): blind rounds against a shoot's picks
+# ---------------------------------------------------------------------------
+
+@app.route("/api/nearly/estimate", methods=["POST"])
+def api_nearly_estimate():
+    """What a session would be: {path, selection?, use, brief?, rounds, gap, bits} → picks, rounds, frames to score,
+    the estimate, the cap, the chooser and the critics."""
+    import critics_run
+    import nearly_run
+    try:
+        plan = nearly_run.plan_session(request.get_json(silent=True), normalize=_normalize_browser_path)
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(nearly_run.estimate_session(plan))
+
+
+@app.route("/api/nearly/start", methods=["POST"])
+def api_nearly_start():
+    """Start a session (a job: the shoot scored where needed, a shortlist per pick); its result names the session."""
+    import critics_run
+    import nearly_run
+    try:
+        plan = nearly_run.plan_session(request.get_json(silent=True), normalize=_normalize_browser_path)
+    except critics_run.PlanError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not plan["settings"]["critics_consent"]:
+        return jsonify({"error": "Agree to send pictures to the critics first"}), 400
+    if not any(c["key"] for c in plan["critics"]):
+        return jsonify({"error": "Add a key in Settings \u203a AI to ask the critics"}), 400
+    job_id = job_manager.create("nearly", ["One frame I nearly missed"])
+    hooks = critics_run.JobHooks(job_manager, job_id)
+
+    def work():
+        job_manager.finish(job_id, nearly_run.start_session(plan, hooks))
+    job_manager.start_thread(job_id, work)
+    return jsonify({"job_id": job_id})
+
+
 @app.route("/api/raw/shoots", methods=["GET", "POST"])
 def api_raw_shoots():
     """Protect RAW originals' per-shoot switches: GET lists the shoots with one on; POST {path, sidecars?,
