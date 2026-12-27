@@ -492,6 +492,11 @@ def _record_after(job_id, recorder, outcome):
             inbox.rename(pairs)
         except OSError as exc:
             job_manager.append(job_id, "[WARN] the AI inbox couldn't follow the renames: %s\n" % exc)
+        import critics_store
+        try:
+            critics_store.follow_renames(pairs)
+        except OSError as exc:
+            job_manager.append(job_id, "[WARN] the critics' reviews couldn't follow the renames: %s\n" % exc)
         if library:
             lock = _hold_catalog(job_id, picks.db_path(library))
             if lock is not None:
