@@ -1386,7 +1386,7 @@
                     <button type="button" class="ps-link-button" data-action="rank" disabled>Rank with AI…</button>
                     <button type="button" class="ps-link-button" data-action="critics" disabled>Ask the critics…</button>
                     <button type="button" class="ps-link-button" data-action="nearly" disabled
-                            title="One frame I nearly missed: the selected picks, each beside a frame you didn't keep, blind">Nearly missed…</button>
+                            title="One frame I nearly missed: the selected picks, each beside another frame from the same burst, blind">Nearly missed…</button>
                 </div>
             </div>
             <div class="photo-thumbs-grid ps-grid" id="photo-thumbs-grid" role="listbox" aria-multiselectable="true"
@@ -1430,7 +1430,7 @@
                     <span class="ps-cull-spacer"></span>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-rank" disabled>Rank with AI</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-nearly" disabled
-                            title="One frame I nearly missed: each of this shoot's picks beside a frame you didn't keep, blind">Nearly missed…</button>
+                            title="One frame I nearly missed: each of this shoot's picks beside another frame from the same burst, blind">Nearly missed…</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-critics" disabled
                             title="Ask three critics about the focused shot, or this scene's picks">Ask the critics…</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-cull-pick-best" disabled
@@ -1802,8 +1802,7 @@
     </div>
     <section class="ps-dialog-section">
         <p class="ps-nearly-summary" id="ps-nearly-summary"></p>
-        <p class="ps-dialog-help">Each of your picks beside a frame from the same burst or nearby that you didn't keep:
-            the same size, sides at random, nothing saying which is yours. You vote; then it's revealed, with the
+        <p class="ps-dialog-help">Each of your picks beside another frame from the same burst or nearby: the same size, sides at random, nothing saying which is yours. You vote; then it's revealed, with the
             critics' reviews of both.</p>
         <label class="form-label" for="ps-nearly-use">Use</label>
         <select class="form-select form-select-sm" id="ps-nearly-use"></select>
@@ -2054,15 +2053,15 @@
 </dialog>
 
 <!-- One frame I nearly missed (nearly.js): the blind rounds -->
-<div class="ps-nearly-overlay" id="ps-nearly-overlay" role="dialog" aria-modal="true" aria-labelledby="ps-nearly-head" hidden>
+<dialog class="ps-nearly-overlay" id="ps-nearly-overlay" aria-labelledby="ps-nearly-head">
     <div class="ps-nearly-bar">
         <h2 class="ps-nearly-head" id="ps-nearly-head">Round</h2>
         <span class="ps-nearly-note" id="ps-nearly-note" aria-live="polite"></span>
         <button type="button" class="btn btn-sm btn-outline-secondary" id="ps-nearly-stop">Stop</button>
     </div>
     <div class="ps-nearly-pair" id="ps-nearly-pair">
-        <figure class="ps-nearly-frame"><img id="ps-nearly-a" alt="Picture A"><figcaption>A</figcaption></figure>
-        <figure class="ps-nearly-frame"><img id="ps-nearly-b" alt="Picture B"><figcaption>B</figcaption></figure>
+        <figure class="ps-nearly-frame"><img id="ps-nearly-a" alt="Picture A" title="Show it large (Space: A, B, both)"><figcaption>A</figcaption></figure>
+        <figure class="ps-nearly-frame"><img id="ps-nearly-b" alt="Picture B" title="Show it large (Space: A, B, both)"><figcaption>B</figcaption></figure>
     </div>
     <div class="ps-nearly-ask" id="ps-nearly-ask">
         <p class="ps-nearly-question" id="ps-nearly-question"></p>
@@ -2076,8 +2075,9 @@
     </div>
     <div class="ps-nearly-reveal" id="ps-nearly-reveal" aria-live="polite" hidden></div>
     <div class="ps-nearly-tally" id="ps-nearly-tally" aria-live="polite" hidden></div>
+    <div class="ps-nearly-rounds-list" id="ps-nearly-rounds-list"></div>
     <div class="ps-nearly-foot"><button type="button" class="btn btn-primary-ps" id="ps-nearly-next" hidden>Next round →</button></div>
-</div>
+</dialog>
 
 <!-- Photo viewer (viewer.js): the grid's photos full size, with their metadata -->
 <div class="ps-viewer" id="ps-viewer" role="dialog" aria-modal="true" aria-labelledby="ps-viewer-title" tabindex="-1" hidden>

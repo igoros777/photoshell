@@ -3,7 +3,7 @@
 ## 2.8.0 — 2026-12-27
 
 ### One frame I nearly missed
-- **Nearly missed…** (the Cull's toolbar, the grid's selection): each of a shoot's picks — its finished edits, five stars and flags — beside a frame from the same moment or nearby that wasn't kept, **blind**: the same size, sides at random, both as the camera took them, nothing saying which is the pick. Vote A, about the same or B (← = →) and say why; then the pick is revealed with the three critics' reviews of both for the chosen use, and what came of it is recorded.
+- **Nearly missed…** (the Cull's toolbar, the grid's selection): each of a shoot's picks — its finished edits, five stars and flags — beside another frame from the same moment or nearby, **blind**: the same size, sides at random, both as the camera took them, nothing saying which is the pick. Vote A, about the same or B (← = →) and say why; then the pick is revealed with the three critics' reviews of both for the chosen use, and what came of it is recorded.
 - **The challenger:** a shortlist from the pick's own camera (another take of the moment first, then within ten minutes; never a near-duplicate, a soft frame, a reject, `_rejects/` or `panoramas/`), and one inexpensive critic picks the strongest for the use without seeing the pick (Settings › AI › Critics › Challenger chooser). Pano and HDR exports are left out.
 - **The tally** per session and per shoot ("You kept your pick 7 of 10 · chose the other frame 2 · about the same 1"); picks not played yet come first, a replayed pick gets a new challenger.
 - Cost shown before a session and capped for the whole of it; the Cull scores the shoot's frames first where needed. Nothing is written to a photo; sessions are kept in the shoot's `.photoshell/nearly_missed.json`.

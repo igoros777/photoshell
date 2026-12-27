@@ -636,7 +636,7 @@ export function initGrid({ store, legacy, doc = document }) {
         detail: { paths: items.filter((it) => !it.missing).map((it) => it.path) } })));
     }
     else if (action.dataset.action === "nearly") {
-      // One frame I nearly missed (nearly.js): the selected picks, each beside a frame that wasn't kept
+      // One frame I nearly missed (nearly.js): the selected picks, each beside another frame from the same burst
       selectedItems().then((items) => doc.dispatchEvent(new CustomEvent("ps:nearly", {
         detail: { path: legacy.currentFolder(), selection: items.filter((it) => !it.missing).map((it) => it.path) } })));
     }

@@ -74,12 +74,25 @@ function open(routes) {
     "/api/status/j1": { status: "done", result: { session: "s1", rounds: 3, skipped: [] } },
     "/api/nearly/round": (b) => ({ round: b.round, total: 3, use: "Fine art or exhibition", critics_job: null, skipped: null }),
     "/api/nearly/vote": () => REVEAL,
-    "/api/nearly/session": { rounds: [], tally: { rounds: 1, kept: 1, other: 0, same: 0 },
-                             shoot_tally: { rounds: 4, kept: 2, other: 1, same: 1 } },
+    "/api/nearly/session": { shoot: "/p/s", use: { id: "fine_art", name: "Fine art or exhibition" },
+                             rounds: [{ round: 1, state: "voted", vote: "pick", why: "the light", pick: "DSC_2529.JPG",
+                                        pick_path: "originals/jpg/DSC_2529.JPG", challenger: "DSC_2533.JPG",
+                                        challenger_path: "originals/jpg/DSC_2533.JPG",
+                                        medians: { pick: 7, challenger: 8 } }],
+                             tally: { rounds: 1, kept: 1, other: 0, same: 0 }, critics_leaned: { other: 1, of: 1 },
+                             shoot_tally: { rounds: 4, kept: 2, other: 1, same: 1 },
+                             earlier: [{ id: "s0", created_at: "2026-12-26T21:40:00+00:00", use: "Fine art or exhibition",
+                                         tally: { rounds: 3, kept: 1, other: 1, same: 1 } }] },
     ...routes,
   });
+  const bodyClasses = new Set();
+  page.doc.body.classList = { add: (c) => bodyClasses.add(c), remove: (c) => bodyClasses.delete(c),
+                              contains: (c) => bodyClasses.has(c) };
+  const overlay = page.doc.getElementById("ps-nearly-overlay");
+  overlay.showModal = () => { overlay.open = true; overlay.modal = true; };
+  overlay.close = () => { overlay.open = false; };
   initNearly({ store: { get: () => ({ library: "" }) }, legacy: { showToast() {} }, doc: page.doc, win: page.win });
-  return { page, calls };
+  return { page, calls, bodyClasses };
 }
 
 test("the setup: the estimate, consent asked once, Start", async () => {
@@ -101,7 +114,7 @@ test("the setup: the estimate, consent asked once, Start", async () => {
 });
 
 test("a round: blind pictures, a key votes, the reveal, next, stop and the tally", async () => {
-  const { page, calls } = open({});
+  const { page, calls, bodyClasses } = open({});
   page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
   await settle(10);
   page.els["ps-nearly-consent"].checked = true;
@@ -109,7 +122,11 @@ test("a round: blind pictures, a key votes, the reveal, next, stop and the tally
   page.els["ps-nearly-start"].click();
   await settle(20);
   const els = page.els;
-  assert.equal(els["ps-nearly-overlay"].hidden, false);
+  // the rounds own the keyboard: a modal dialog, and the viewer's body class (the Cull, the grid's selection keys
+  // and the pipeline's shortcuts all stand down for them), so a key typed during a round never edits a photo
+  assert.equal(els["ps-nearly-overlay"].open, true);
+  assert.equal(els["ps-nearly-overlay"].modal, true);
+  assert.ok(bodyClasses.has("ps-viewer-open"));
   assert.deepEqual(calls.find((c) => c[1] === "/api/nearly/round")[2], { path: "/p/s", session: "s1", round: 1 });
   assert.match(els["ps-nearly-a"].src, /\/api\/nearly\/picture\?.*side=a/);
   assert.match(els["ps-nearly-b"].src, /side=b/);
@@ -136,4 +153,42 @@ test("a round: blind pictures, a key votes, the reveal, next, stop and the tally
   assert.match(els["ps-nearly-tally"].textContent, /In this shoot: 4 rounds/);
   assert.equal(els["ps-nearly-pair"].hidden, true);                     // (the tally replaces the last round)
   assert.equal(els["ps-nearly-ask"].hidden, true);
+  assert.match(els["ps-nearly-rounds-list"].innerHTML, /DSC_2529/);                       // (the rounds, named once voted)
+  assert.match(els["ps-nearly-tally"].textContent, /The critics leaned to the other frame in 1 of 1/);
+  assert.match(els["ps-nearly-rounds-list"].innerHTML, /Earlier sessions/);
+  page.key("Escape");
+  await settle(5);
+  assert.equal(els["ps-nearly-overlay"].open, false);
+  assert.ok(!bodyClasses.has("ps-viewer-open"));
+});
+
+test("a picture shown large, both in turn; Next is off while a round loads", async () => {
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  const { page, calls } = open({ "/api/nearly/round": async (b) => {
+    if (b.round === 2) await slow;
+    return { round: b.round, total: 3, use: "Fine art or exhibition", critics_job: null, skipped: null };
+  } });
+  page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
+  await settle(10);
+  page.els["ps-nearly-consent"].checked = true;
+  page.els["ps-nearly-consent"].dispatch("change");
+  page.els["ps-nearly-start"].click();
+  await settle(20);
+  const pair = page.els["ps-nearly-pair"];
+  page.els["ps-nearly-a"].click();
+  assert.equal(pair.dataset.large, "a");
+  page.key(" ");
+  assert.equal(pair.dataset.large, "b");
+  page.key(" ");
+  assert.equal(pair.dataset.large || "", "");
+  page.key("ArrowLeft");
+  await settle(10);
+  page.els["ps-nearly-next"].click();
+  await settle(2);
+  assert.equal(page.els["ps-nearly-next"].disabled, true);
+  page.els["ps-nearly-next"].click();                                   // (a second click while loading: nothing)
+  release();
+  await settle(10);
+  assert.equal(calls.filter((c) => c[1] === "/api/nearly/round" && c[2].round === 2).length, 1);
 });

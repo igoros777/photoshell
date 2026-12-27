@@ -128,7 +128,7 @@ A second opinion on a frame you keep: Claude, GPT and Gemini, as peers, each jud
 
 ## One frame I nearly missed (Nearly missed…)
 
-An exercise against your own habits: each of your picks beside a frame from the same moment (or nearby) that you didn't keep, **blind** — the same size, sides at random, nothing saying which is yours. You choose which works better for a use, and why; then it's revealed, with the three critics' reviews of both.
+An exercise against your own habits: each of your picks beside another frame from the same moment (or nearby), **blind** — the same size, sides at random, nothing saying which is yours. You choose which works better for a use, and why; then it's revealed, with the three critics' reviews of both.
 
 - **Where:** the Cull's toolbar (**Nearly missed…**: the open folder's shoot) and the grid's selection bar (the selected picks only).
 - **Your picks:** the frames with a finished edit (a full export under the shoot's `processed/`, found by capture time or by name), plus any with five stars or the P flag. A pick exported as a panorama or HDR merge (pano, hdr in its name) is left out: its other frames aren't alternatives.

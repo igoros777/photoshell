@@ -35,6 +35,7 @@ def add_session(shoot, session):
     session.setdefault("created_at", _now())
     session.setdefault("rounds", [])
     session.setdefault("spent", 0.0)
+    session.setdefault("reserved", 0.0)           # (the estimates of rounds whose critics are still answering)
     session.setdefault("stopped_at_cap", False)
 
     def add(data):

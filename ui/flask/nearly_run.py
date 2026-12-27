@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
 
 import ai_keys
 import critics
@@ -124,9 +125,11 @@ def plan_session(body, normalize=os.path.abspath):
     found = nearly.picks_of(shoot, selection, library)
     if not found["picks"]:
         raise critics_run.PlanError("No picks in this shoot (a finished edit, a flag or five stars)")
+    every = found["picks"] if selection is None else nearly.picks_of(shoot, None, library)["picks"]
     return {"shoot": shoot, "use": {"id": use if use != "brief" else "brief", "name": name}, "texts": texts,
             "brief": brief, "rounds": rounds, "gap": gap, "bits": bits, "library": library,
-            "picks": found["picks"], "skipped": [dict(x, show=_rel(shoot, x["show"])) for x in found["skipped"]],
+            "picks": found["picks"], "all_picks": [p["show"] for p in every],
+            "skipped": [dict(x, show=_rel(shoot, x["show"])) for x in found["skipped"]],
             "settings": s, "critics": critics_run.critics_for(s)}
 
 
@@ -145,7 +148,7 @@ def _items(folder):
     return listing.list_media(folder, True, "photos", include_originals=True)
 
 
-def _to_score(folder):
+def unscored(folder):
     import cull
     try:
         return cull.unprepared(folder, _items(folder))
@@ -186,7 +189,7 @@ def estimate_session(plan):
     total = sum(per_pick) if rounds >= len(per_pick) else rounds * sum(per_pick) / len(per_pick)
     return {"shoot": os.path.basename(plan["shoot"]), "picks": len(plan["picks"]), "rounds": rounds,
             "skipped": plan["skipped"],
-            "to_score": sum(len(_to_score(f)) for f in _cull_folders(plan)), "cost": round(total, 4),
+            "to_score": sum(len(unscored(f)) for f in _cull_folders(plan)), "cost": round(total, 4),
             "cap": plan["settings"]["critics_cap"],
             "chooser": (lib.MODELS.get(chooser) or {}).get("label", chooser) if chooser else None,
             "providers": plan["critics"]}
@@ -213,19 +216,26 @@ def _score(folder, todo, hooks):
             pass
 
 
-def start_session(plan, hooks):
-    """The session's start (a job): the picks' camera folders scored where needed, a shortlist per pick, the order
-    (picks not played before first), the session kept. The job's result: {"session", "rounds", "skipped"}."""
+def start_session(plan, hooks, score=None):
+    """The session's start (a job): the picks' camera folders scored where needed (``score(folder, hooks)``: the
+    app's, which waits for the Cull's own scoring of the folder and can be stopped; else the engine directly), a
+    shortlist per pick, the order (picks not played before first), the session kept. The job's result: {"session",
+    "rounds", "skipped"}."""
     import cull
     import nearly_store
     shoot = plan["shoot"]
     for folder in _cull_folders(plan):
         if hooks.cancelled():
             return "cancelled"
-        todo = _to_score(folder)
-        if todo:
-            _score(folder, todo, hooks)
-    picks_set = {p["show"] for p in plan["picks"]}
+        if score is not None:
+            score(folder, hooks)
+        else:
+            todo = unscored(folder)
+            if todo:
+                _score(folder, todo, hooks)
+        if hooks.cancelled():
+            return "cancelled"
+    picks_set = set(plan.get("all_picks") or [p["show"] for p in plan["picks"]])   # (never another pick, selected or not)
     shots_of, ready, skipped = {}, [], list(plan["skipped"])
     for pick in plan["picks"]:
         folder = cull.cull_folder(os.path.dirname(pick["show"]))
@@ -310,11 +320,26 @@ def _texts_of(session):
     return session.get("texts") or critics.rubric([session["use"]["id"]], {}, None)[0]
 
 
+_round_locks = {}
+_round_locks_guard = threading.Lock()
+
+
+def _round_lock(shoot, session_id, n):
+    with _round_locks_guard:
+        return _round_locks.setdefault((os.path.normpath(shoot), session_id, n), threading.Lock())
+
+
 def show_round(shoot, session_id, n, start_critics):
     """Round ``n`` (from 1) as it's shown: the challenger chosen (the chooser, never seeing the pick; a replayed pick
     gets a challenger it hasn't had), the sides drawn, the critics started for both frames
-    (``start_critics(plan, on_done) -> job id``). Showing it again returns the same. A file gone since the session
-    started skips the round. {"round", "total", "use", "critics_job", "skipped"}: nothing that names a file."""
+    (``start_critics(plan, on_done) -> job id``). Showing it again — even at the same moment — returns the same. A
+    file gone since the session started skips the round. {"round", "total", "use", "critics_job", "skipped"}:
+    nothing that names a file."""
+    with _round_lock(shoot, session_id, n):
+        return _show_round(shoot, session_id, n, start_critics)
+
+
+def _show_round(shoot, session_id, n, start_critics):
     import nearly_store
     session, rnd = _the_round(shoot, session_id, n)
     reply = {"round": n, "total": len(session["rounds"]), "use": session["use"]["name"]}
@@ -335,53 +360,66 @@ def show_round(shoot, session_id, n, start_critics):
         return skip("the frames beside it are gone")
     settings = critics_run.settings()
     cap = float(settings["critics_cap"])
-    budget = critics_run.Budget(max(0.0, cap - float(session.get("spent") or 0)), lambda: False)
+    budget = critics_run.Budget(max(0.0, cap - float(session.get("spent") or 0) - float(session.get("reserved") or 0)),
+                                lambda: False)
     choice = choose([_abs(shoot, c) for c in candidates], _texts_of(session), settings, budget)
     challenger = candidates[choice["index"]]
-    left = _side()
-    spent = float(session.get("spent") or 0) + float(choice.get("cost") or 0)
-    left_over = max(0.0, cap - spent)
-    job, state = None, "none"
-    if left_over <= 0:
-        state = "stopped_at_cap"
-    else:
-        uses, brief = ([], session["brief"]) if session["use"]["id"] == "brief" else ([session["use"]["id"]], None)
-        try:
-            plan = critics_run.make_plan({"files": [_abs(shoot, rnd["pick"]["show"]), _abs(shoot, challenger)],
-                                          "uses": uses, "brief": brief, "rendition": "camera_preview",
-                                          "round2": "none"})
-        except critics_run.PlanError:
-            plan = None
-        if plan and any(c["key"] for c in plan["critics"]):
-            plan["settings"] = dict(plan["settings"], critics_cap=left_over)
-            job = start_critics(plan, lambda result: critics_done(shoot, session_id, n, result))
-            state = "running"
+    uses, brief = ([], session["brief"]) if session["use"]["id"] == "brief" else ([session["use"]["id"]], None)
+    try:
+        plan = critics_run.make_plan({"files": [_abs(shoot, rnd["pick"]["show"]), _abs(shoot, challenger)],
+                                      "uses": uses, "brief": brief, "rendition": "camera_preview", "round2": "none"})
+    except critics_run.PlanError:
+        plan = None
+    asks = bool(plan and any(c["key"] for c in plan["critics"]))
+    estimate = critics_run.estimate(plan)["cost"] if asks else 0.0
+    lib = ai_keys.cloud_lib()
+    granted = {}
 
-    def keep(s):
+    def claim(s):
+        # under the store's lock: this round's spend reserved against what's left of the session's cap
         s["spent"] = round(float(s.get("spent") or 0) + float(choice.get("cost") or 0), 6)
-        if state == "stopped_at_cap":
+        left_over = cap - float(s["spent"]) - float(s.get("reserved") or 0)
+        state = "none"
+        if asks and left_over <= 0:
+            state = "stopped_at_cap"
             s["stopped_at_cap"] = True
-        lib = ai_keys.cloud_lib()
+        elif asks:
+            state = "running"
+            s["reserved"] = round(float(s.get("reserved") or 0) + estimate, 6)
+        granted.update(left_over=max(0.0, left_over), state=state)
         s["rounds"][n - 1].update(
-            challenger=challenger, left=left, critics_job=job, critics_state=state,
+            challenger=challenger, left=_side(), critics_job=None, critics_state=state,
+            reserved=estimate if state == "running" else 0.0,
             chooser=dict({k: v for k, v in choice.items() if k != "index"},
                          model_label=(lib.MODELS.get(choice.get("model")) or {}).get("label", choice.get("model"))))
-    nearly_store.update_session(shoot, session_id, keep)
+    nearly_store.update_session(shoot, session_id, claim)
+    job = None
+    if granted["state"] == "running":
+        plan["settings"] = dict(plan["settings"], critics_cap=granted["left_over"])
+        job = start_critics(plan, lambda result: critics_done(shoot, session_id, n, result))
+        nearly_store.update_session(shoot, session_id, lambda s: s["rounds"][n - 1].update(critics_job=job))
     return dict(reply, critics_job=job, skipped=None)
 
 
 def critics_done(shoot, session_id, n, result):
-    """The round's critics have answered (or stopped): their reviews named on the round, the spend added."""
+    """The round's critics have answered, stopped at the cap, or failed (``result`` None): their reviews named on the
+    round (by position: the pick first, the challenger second), the spend added and the round's reservation freed."""
     import nearly_store
-    shots = [s for s in (result or {}).get("shots") or [] if s]
+    shots = (result or {}).get("shots") or []
 
     def review_of(i):
-        return ((shots[i].get("review") or {}).get("id") if i < len(shots) else None)
+        shot = shots[i] if i < len(shots) else None
+        return ((shot or {}).get("review") or {}).get("id")
 
     def keep(s):
         rnd = s["rounds"][n - 1]
         rnd["reviews"] = {"pick": review_of(0), "challenger": review_of(1)}
-        rnd["critics_state"] = "stopped_at_cap" if (result or {}).get("stopped_at_cap") else "done"
+        if result is None:
+            rnd["critics_state"] = "none"
+        else:
+            rnd["critics_state"] = "stopped_at_cap" if result.get("stopped_at_cap") else "done"
+        s["reserved"] = round(max(0.0, float(s.get("reserved") or 0) - float(rnd.get("reserved") or 0)), 6)
+        rnd["reserved"] = 0.0
         s["spent"] = round(float(s.get("spent") or 0) + float((result or {}).get("spent") or 0), 6)
         if (result or {}).get("stopped_at_cap"):
             s["stopped_at_cap"] = True
@@ -506,22 +544,43 @@ def set_round_outcome(shoot, session_id, n, kind, on, note):
     return nearly_store.update_session(shoot, session_id, keep)["rounds"][n - 1]["outcomes"]
 
 
+def _medians(shoot, rnd, threshold):
+    import critics_store
+    out = {}
+    for side in ("pick", "challenger"):
+        review_id = (rnd.get("reviews") or {}).get(side)
+        found = critics_store.review(shoot, review_id) if review_id else None
+        uses = critics.compare(found.get("critics") or [], threshold)["uses"] if found else []
+        out[side] = uses[0]["median"] if uses else None
+    return out
+
+
 def session_view(shoot, session_id):
-    """The session's rounds (a round's frames named only once it has its vote), its tally and the shoot's."""
+    """The session's rounds (a round's frames named only once it has its vote, with the critics' medians), its tally,
+    how often the critics leaned to the other frame, the shoot's tally and its earlier sessions."""
     import nearly_store
     session = nearly_store.session(shoot, session_id)
     if session is None:
         raise RoundError("No such session in this shoot", 404)
-    rounds = []
+    threshold = critics_run.settings()["critics_threshold"]
+    rounds, leaned = [], {"other": 0, "of": 0}
     for i, r in enumerate(session["rounds"], 1):
         row = {"round": i, "state": "skipped" if r.get("skipped") else ("voted" if r.get("vote") else
                                                                          ("shown" if r.get("challenger") else "waiting")),
                "skipped": r.get("skipped")}
         if r.get("vote"):
+            medians = _medians(shoot, r, threshold)
             row.update(vote=r["vote"], why=r.get("why"), pick=os.path.basename(r["pick"]["show"]),
-                       challenger=os.path.basename(r["challenger"]))
+                       pick_path=r["pick"]["show"], challenger=os.path.basename(r["challenger"]),
+                       challenger_path=r["challenger"], medians=medians)
+            if medians["pick"] is not None and medians["challenger"] is not None:
+                leaned["of"] += 1
+                leaned["other"] += medians["challenger"] > medians["pick"]
         rounds.append(row)
-    every = [r for s in nearly_store.sessions(shoot) for r in s.get("rounds") or []]
-    return {"id": session["id"], "use": session["use"], "created_at": session.get("created_at"), "rounds": rounds,
-            "tally": nearly_store.tally(session["rounds"]), "shoot_tally": nearly_store.tally(every),
-            "spent": session.get("spent", 0), "stopped_at_cap": session.get("stopped_at_cap", False)}
+    every = nearly_store.sessions(shoot)
+    earlier = [{"id": s["id"], "created_at": s.get("created_at"), "use": (s.get("use") or {}).get("name"),
+                "tally": nearly_store.tally(s.get("rounds") or [])} for s in every if s["id"] != session_id]
+    return {"id": session["id"], "shoot": shoot, "use": session["use"], "created_at": session.get("created_at"),
+            "rounds": rounds, "tally": nearly_store.tally(session["rounds"]), "critics_leaned": leaned,
+            "shoot_tally": nearly_store.tally([r for s in every for r in s.get("rounds") or []]),
+            "earlier": earlier, "spent": session.get("spent", 0), "stopped_at_cap": session.get("stopped_at_cap", False)}

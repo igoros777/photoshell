@@ -602,7 +602,7 @@ export function initCull({ store, legacy, grid = null, viewer, edits, doc = docu
 
   // ---- Pick suggested best, Move rejects ----
 
-  // One frame I nearly missed (nearly.js): this shoot's picks, each beside a frame that wasn't kept
+  // One frame I nearly missed (nearly.js): this shoot's picks, each beside another frame from the same burst
   if (nearlyButton) {
     nearlyButton.addEventListener("click", () => {
       const folder = folderNow();

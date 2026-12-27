@@ -2137,13 +2137,52 @@ def api_nearly_start():
         return jsonify({"error": "Agree to send pictures to the critics first"}), 400
     if not any(c["key"] for c in plan["critics"]):
         return jsonify({"error": "Add a key in Settings \u203a AI to ask the critics"}), 400
-    job_id = job_manager.create("nearly", ["One frame I nearly missed"])
+    try:          # (a shared hold on the shoot: a run that renames or moves its photos waits, as for the Cull)
+        job_id = job_manager.create("nearly", ["Score the shoot's frames (the Cull's scores)"], folder=plan["shoot"],
+                                    lock="shared")
+    except FolderBusy as busy:
+        return _busy_response(busy)
     hooks = critics_run.JobHooks(job_manager, job_id)
 
     def work():
-        job_manager.finish(job_id, nearly_run.start_session(plan, hooks))
+        job_manager.finish(job_id, nearly_run.start_session(plan, hooks, score=_nearly_scorer(job_id)))
     job_manager.start_thread(job_id, work)
     return jsonify({"job_id": job_id})
+
+
+def _nearly_scorer(job_id):
+    """A session's scoring of one camera folder: after the Cull's own scoring of it, if one runs; the Cull's engine
+    through _run_step (its progress in the job, stopped by the job's cancel)."""
+    import cull
+    import nearly_run
+
+    def score(folder, hooks):
+        waited = False
+        while True:
+            running = _cull_job(folder)
+            if not running or running["id"] == job_id:
+                break
+            if not waited:
+                hooks.log("Waiting for the Cull's own scoring of %s\n" % os.path.basename(folder))
+                waited = True
+            if _cancel_requested(job_id):
+                return
+            time.sleep(0.5)
+        todo = nearly_run.unscored(folder)
+        if not todo or _cancel_requested(job_id):
+            return
+        fd, list_path = tempfile.mkstemp(prefix="photoshell-nearly-", suffix=".txt")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("".join(p + "\n" for p in todo if "\n" not in p and "\r" not in p))
+            _run_step(job_id, 0, [sys.executable, cull.ENGINE, folder, "--files-from", list_path],
+                      tempfile.gettempdir())
+        finally:
+            try:
+                os.unlink(list_path)
+            except OSError:
+                pass
+    return score
 
 
 def _nearly_shoot(value):
@@ -2162,11 +2201,15 @@ def _nearly_critics_job(plan, on_done):
     hooks = critics_run.JobHooks(job_manager, job_id)
 
     def work():
-        status = critics_run.run(plan, hooks)
+        status, result = "failed", None
         try:
-            on_done((job_manager.get(job_id) or {}).get("result") or {})
-        finally:
-            job_manager.finish(job_id, status)
+            status = critics_run.run(plan, hooks)
+            result = (job_manager.get(job_id) or {}).get("result") or {}
+        finally:            # (always: a run that fails mustn't leave the round "still answering")
+            try:
+                on_done(result)
+            finally:
+                job_manager.finish(job_id, status)
     job_manager.start_thread(job_id, work)
     return job_id
 

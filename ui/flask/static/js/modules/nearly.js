@@ -104,6 +104,25 @@ function revealHtml(r) {
         aria-pressed="${on.has(kind) ? "true" : "false"}">${e(text)}</button>`).join("")}</div>`;
 }
 
+const VOTED = { pick: "kept your pick", challenger: "chose the other frame", same: "about the same" };
+
+function roundsHtml(view) {
+  const thumb = (rel) => `/api/thumbnail?path=${encodeURIComponent(`${String(view.shoot).replace(/\/$/, "")}/${rel}`)}&size=160`;
+  const voted = (view.rounds || []).filter((r) => r.state === "voted");
+  const median = (v) => (v == null ? "\u2014" : String(v));
+  const rows = voted.map((r) => `<tr><td>${r.round}</td>
+      <td><img alt="" loading="lazy" src="${e(thumb(r.pick_path))}"> ${e(stem(r.pick))}</td>
+      <td><img alt="" loading="lazy" src="${e(thumb(r.challenger_path))}"> ${e(stem(r.challenger))}</td>
+      <td>${e(VOTED[r.vote] || r.vote)}${r.why ? ` \u00b7 \u201c${e(r.why)}\u201d` : ""}</td>
+      <td title="The critics' median score: your pick \u00b7 the other frame">${e(median((r.medians || {}).pick))} \u00b7 ${
+        e(median((r.medians || {}).challenger))}</td></tr>`).join("");
+  const table = rows ? `<table><thead><tr><th>#</th><th>Your pick</th><th>The other frame</th><th>You</th>
+      <th>Critics</th></tr></thead><tbody>${rows}</tbody></table>` : "";
+  const earlier = (view.earlier || []).map((x) => `<li>${e(String(x.created_at || "").slice(0, 10))} \u00b7 ${
+    e(x.use || "")} \u00b7 ${e(tallyLine(x.tally))}</li>`).join("");
+  return `${table}${earlier ? `<h3>Earlier sessions</h3><ul>${earlier}</ul>` : ""}`;
+}
+
 export function initNearly({ store, legacy, doc = document, win = window }) {
   const $ = (id) => doc.getElementById(id);
   const dialog = $("ps-nearly");
@@ -120,6 +139,9 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
   const stopButton = $("ps-nearly-stop");
   const tallyBox = $("ps-nearly-tally");
   const note = $("ps-nearly-note");
+  const pair = $("ps-nearly-pair");
+  const roundsList = $("ps-nearly-rounds-list");
+  const large = (side) => { pair.dataset.large = side || ""; };
   let setup = null;          // {detail, settings, estimate}
   let play = null;           // {path, session, round, total, use, voting, reveal, criticsJob}
   let request = 0;
@@ -207,7 +229,14 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
       }
       status.textContent = "Getting the rounds ready (the Cull scores the frames it hasn't yet)\u2026";
       const started = await post("/api/nearly/start", run);
+      setup.job = started.job_id;
       const job = await follow(started.job_id);
+      setup.job = null;
+      if (job.status === "cancelled") {
+        status.textContent = "Stopped";
+        start.disabled = !canStart();
+        return;
+      }
       if (job.status !== "done") throw new Error("The session couldn't start (see the Log)");
       const result = job.result || {};
       if (!result.session) {
@@ -217,8 +246,9 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
       }
       closeDialog();
       play = { path: run.path, session: result.session, round: 0, total: result.rounds, use: "", voting: false };
-      overlay.hidden = false;
+      openOverlay();
       tallyBox.hidden = true;
+      roundsList.innerHTML = "";
       await showRound(1);
     } catch (err) {
       status.textContent = err.message;
@@ -237,23 +267,31 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
       return;
     }
     let got;
+    play.loading = true;
+    nextButton.disabled = true;
+    note.textContent = "Choosing the challenger\u2026";
     try {
       got = await post("/api/nearly/round", { path: play.path, session: play.session, round: n });
     } catch (err) {
       legacy.showToast(err.message, "danger");
       return;
+    } finally {
+      if (play) play.loading = false;
+      nextButton.disabled = false;
+      note.textContent = "";
     }
     play.round = n;
     play.total = got.total;
     play.use = got.use;
     play.criticsJob = got.critics_job;
     if (got.skipped) {
-      note.textContent = `Round ${n} skipped: ${got.skipped}`;
+      legacy.showToast(`Round ${n} skipped: ${got.skipped}`, "info");
       await showRound(n + 1);
       return;
     }
-    $("ps-nearly-pair").hidden = false;
+    pair.hidden = false;
     $("ps-nearly-ask").hidden = false;
+    large("");
     $("ps-nearly-head").textContent = `Round ${n} of ${got.total} \u00b7 ${got.use}`;
     $("ps-nearly-question").textContent = questionText(got.use);
     imgA.src = picture("a");
@@ -308,20 +346,36 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
     } catch (err) {
       view = null;
     }
-    $("ps-nearly-pair").hidden = true;
+    pair.hidden = true;
     $("ps-nearly-ask").hidden = true;
     $("ps-nearly-head").textContent = `The tally \u00b7 ${play.use || ""}`;
     tallyBox.hidden = false;
+    const leaned = view && view.critics_leaned && view.critics_leaned.of
+      ? `The critics leaned to the other frame in ${view.critics_leaned.other} of ${view.critics_leaned.of}` : "";
     tallyBox.textContent = view && view.tally
-      ? `${tallyLine(view.tally)}\n${shootTallyLine(view.shoot_tally)}` : "Couldn't read the tally";
+      ? [tallyLine(view.tally), leaned, shootTallyLine(view.shoot_tally)].filter(Boolean).join("\n")
+      : "Couldn't read the tally";
+    roundsList.innerHTML = view ? roundsHtml(view) : "";
     revealBox.hidden = true;
     nextButton.hidden = true;
     stopButton.textContent = "Close";
     play.done = true;
   }
 
+  // The rounds own the keyboard: a modal dialog and the viewer's body class, which the Cull, the grid's selection
+  // keys and the pipeline's shortcuts all stand down for (a key typed during a round never edits a photo)
+  function openOverlay() {
+    if (!overlay.open) {
+      if (overlay.showModal) overlay.showModal();
+      else overlay.open = true;
+    }
+    doc.body.classList.add("ps-viewer-open");
+  }
+
   function closeOverlay() {
-    overlay.hidden = true;
+    if (overlay.open && overlay.close) overlay.close();
+    else overlay.open = false;
+    doc.body.classList.remove("ps-viewer-open");
     play = null;
     stopButton.textContent = "Stop";
   }
@@ -331,12 +385,22 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
   for (const id of ["ps-nearly-use", "ps-nearly-rounds-10", "ps-nearly-rounds-all"]) {
     $(id).addEventListener("change", () => estimate());
   }
-  $("ps-nearly-cancel").addEventListener("click", closeDialog);
+  $("ps-nearly-cancel").addEventListener("click", () => {
+    if (setup && setup.job) {                   // (scoring: stop it; the dialog stays to say so)
+      post("/api/cancel/" + encodeURIComponent(setup.job), {}).catch(() => {});
+      status.textContent = "Stopping\u2026";
+      return;
+    }
+    closeDialog();
+  });
   $("ps-nearly-close").addEventListener("click", closeDialog);
   $("ps-nearly-vote-a").addEventListener("click", () => vote("a"));
   $("ps-nearly-vote-same").addEventListener("click", () => vote("same"));
   $("ps-nearly-vote-b").addEventListener("click", () => vote("b"));
-  nextButton.addEventListener("click", () => { if (play) showRound(play.round + 1); });
+  nextButton.addEventListener("click", () => { if (play && !play.loading) showRound(play.round + 1); });
+  imgA.addEventListener("click", () => large(pair.dataset.large === "a" ? "" : "a"));
+  imgB.addEventListener("click", () => large(pair.dataset.large === "b" ? "" : "b"));
+  overlay.addEventListener("cancel", (ev) => { if (ev.preventDefault) ev.preventDefault(); });
   stopButton.addEventListener("click", () => { if (play && play.done) closeOverlay(); else finish(); });
   revealBox.addEventListener("click", async (ev) => {
     const button = ev.target && ev.target.closest ? ev.target.closest("[data-nearly-outcome]") : null;
@@ -358,13 +422,19 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
     }
   });
   doc.addEventListener("keydown", (ev) => {
-    if (!play || overlay.hidden) return;
+    if (!play || !overlay.open) return;
     if (ev.key === "Escape") {
       if (play.done) closeOverlay();
       else finish();
       return;
     }
     if (ev.target && ev.target.id === "ps-nearly-why") return;
+    if (ev.key === " " && !play.done) {
+      if (ev.preventDefault) ev.preventDefault();
+      const order = ["", "a", "b"];
+      large(order[(order.indexOf(pair.dataset.large || "") + 1) % order.length]);
+      return;
+    }
     const side = keyVote(ev.key);
     if (side && play.voting) {
       if (ev.preventDefault) ev.preventDefault();
