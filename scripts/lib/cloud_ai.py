@@ -46,6 +46,10 @@ RETRYABLE = {429, 500, 502, 503, 504, 529}
 TRIES = 4
 TIMEOUT = 120
 BACKOFF = (2, 4, 8)
+# The critics (purpose "critics"): the same for the three providers, so a difference between them comes
+# from the model: high image detail and each provider's middle reasoning setting
+CRITICS_REASONING = "medium"
+CRITICS_MAX_TOKENS = 16000
 
 
 def _load_models():
@@ -182,6 +186,8 @@ def _anthropic(model, key, images, text, schema, max_tokens, params, purpose):
     body = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": content}]}
     if schema:
         body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+    if purpose == "critics":
+        body.setdefault("output_config", {})["effort"] = CRITICS_REASONING
     answer = _call(_base("anthropic") + "/v1/messages",
                    {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}, key, body)
     if answer.get("stop_reason") == "refusal":
@@ -198,10 +204,15 @@ def _openai(model, key, images, text, schema, max_tokens, params, purpose):
     for label, data in _parts(images):
         if label:
             content.append({"type": "text", "text": label})
-        content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + _b64(data)}})
+        image = {"url": "data:image/jpeg;base64," + _b64(data)}
+        if purpose == "critics":
+            image["detail"] = "high"
+        content.append({"type": "image_url", "image_url": image})
     content.append({"type": "text", "text": text})
     body = {"model": model, "max_completion_tokens": max_tokens, "messages": [{"role": "user", "content": content}]}
-    if purpose != "rank" and params.get("reasoning_effort"):
+    if purpose == "critics":
+        body["reasoning_effort"] = CRITICS_REASONING
+    elif purpose != "rank" and params.get("reasoning_effort"):
         body["reasoning_effort"] = params["reasoning_effort"]
     if schema:
         body["response_format"] = {"type": "json_schema",
@@ -225,7 +236,11 @@ def _google(model, key, images, text, schema, max_tokens, params, purpose):
     parts.append({"text": text})
     config = {"maxOutputTokens": max_tokens,
               "mediaResolution": params.get("media_resolution", "MEDIA_RESOLUTION_MEDIUM")}
-    if purpose != "rank" and params.get("thinking_level"):
+    if purpose == "critics":
+        config["mediaResolution"] = "MEDIA_RESOLUTION_HIGH"
+        if params.get("critics_thinking_level"):         # (else the model's own default)
+            config["thinkingConfig"] = {"thinkingLevel": params["critics_thinking_level"]}
+    elif purpose != "rank" and params.get("thinking_level"):
         config["thinkingConfig"] = {"thinkingLevel": params["thinking_level"]}
     if schema:
         config["responseMimeType"] = "application/json"
@@ -261,7 +276,8 @@ def ask(model_id, key, images, text, *, schema=None, max_tokens=1024, purpose="a
     """Ask ``model_id`` about ``images`` (JPEG bytes, or (label, bytes) pairs, in
     order) and ``text``. ``schema``: the JSON schema of the answer (then
     ``json`` is the parsed object). ``purpose``: "annotate" and "text" keep the
-    model's reasoning low; "rank" leaves it to the provider.
+    model's reasoning low; "rank" leaves it to the provider; "critics" asks for high
+    image detail and the provider's middle reasoning (the same for the three).
     Returns {"text", "json", "usage": {"input", "output"}}; raises CloudError."""
     provider, model = parse_id(model_id)
     if not key:
@@ -334,9 +350,23 @@ def _magick_jpeg(path):
             pass
 
 
+def _to_srgb(img, icc):
+    """``img`` converted from its embedded ICC profile ``icc`` to sRGB; as it is without one,
+    or with one Pillow can't read (then its numbers are taken as sRGB)."""
+    if not icc:
+        return img
+    try:
+        from PIL import ImageCms
+        source = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        return ImageCms.profileToProfile(img, source, ImageCms.createProfile("sRGB"), outputMode="RGB")
+    except Exception:                   # noqa: BLE001 - PyCMSError, OSError, ValueError: a broken profile
+        return img
+
+
 def prepare_image(path, max_edge=MAX_EDGE):
     """JPEG bytes to send for ``path``: upright, long edge at most ``max_edge`` (never
-    upscaled), no EXIF, XMP or GPS. A RAW is read from its largest embedded preview
+    upscaled), in sRGB (converted from its embedded ICC profile; none: taken as sRGB),
+    no EXIF, XMP, ICC profile or GPS. A RAW is read from its largest embedded preview
     (never sent itself); one with only a thumbnail raises ImageUnavailable."""
     from PIL import Image
     cull = _cull_index()
@@ -352,11 +382,13 @@ def prepare_image(path, max_edge=MAX_EDGE):
         img = Image.open(io.BytesIO(data))
     if raw and max(img.size) < MIN_RAW_EDGE:
         raise ImageUnavailable("no usable preview (only a %dx%d thumbnail)" % img.size)
+    icc = img.info.get("icc_profile")          # (read before convert: the profile describes these numbers)
     img = img.convert("RGB")
     if max(img.size) > max_edge:
         img.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    img = _to_srgb(img, icc)
     out = io.BytesIO()
-    img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True)        # (no exif=, no xmp=: none written)
+    img.save(out, "JPEG", quality=JPEG_QUALITY, optimize=True)        # (no exif=, xmp=, icc_profile=)
     return out.getvalue()
 
 
