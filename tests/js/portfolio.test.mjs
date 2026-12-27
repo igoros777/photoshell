@@ -9,6 +9,7 @@ const X = { rep: "/lib/2026-11-20 Longwood Gardens/originals/Z9/jpg/DSC_2553.JPG
             scores: [{ provider: "anthropic", label: "Claude", score: 8 }, { provider: "openai", label: "GPT", score: 7 },
                      { provider: "google", label: "Gemini", score: 8 }],
             better: "The kept frame holds the light on the dome.", offers: "Clean negative space for copy.",
+            contrast_label: "Claude Opus 5.6",
             kept_frame: "/lib/2026-11-20 Longwood Gardens/originals/Z9/jpg/DSC_2549.JPG" };
 
 const REVIEW = {
@@ -46,6 +47,7 @@ test("exceptionLines: not exported, the class with the critics' scores, the cont
     "Not exported \u00b7 DSC_2553 \u00b7 2026-11-20 Longwood Gardens \u00b7 strong fit for stock (Claude 8 \u00b7 GPT 7 \u00b7 Gemini 8)",
     "Your usual pick does better: The kept frame holds the light on the dome.",
     "This one offers instead: Clean negative space for copy.",
+    "\u2014 Claude Opus 5.6, seeing both frames without names",
   ]);
   const minority = exceptionLines({ ...X, class: "minority", use: "fine_art", rejects: true, better: null, offers: null,
                                     fallback: "stopped at the cap" });
@@ -81,9 +83,13 @@ test("reportHtml: the header, the archive line, the pattern with counts and flag
   assert.match(html, /Keep the first version for comparison\./);
   assert.ok(!/\breject(ed)?\b|passed over|discarded/i.test(html.replace(/_rejects/g, "")));
   const capped = reportHtml({ ...REVIEW, exceptions: [], exceptions_note: "the exceptions were left out at the cap",
-                              stopped_at_cap: true, pattern: { ...REVIEW.pattern, bursts: { shot: 1058, kept: 120, measured: 500, local: 1058 } } });
+                              stopped_at_cap: true, measuring_stopped: true, pattern: { ...REVIEW.pattern, bursts: { shot: 1058, kept: 120, measured: 500, local: 1058 } } });
   assert.match(capped, /the exceptions were left out at the cap/);
   assert.match(capped, /Looked at 500 of 1,058 bursts \(stopped at the cap\)/);
+  const criticsOnly = reportHtml({ ...REVIEW, stopped_at_cap: true, measuring_stopped: false,
+                                   exceptions_note: "the critics stopped at the cap: some frames weren't judged" });
+  assert.ok(!/Looked at/.test(criticsOnly));
+  assert.match(criticsOnly, /the critics stopped at the cap/);
   assert.match(reportHtml({ ...REVIEW, names: ["<img src=x>"] }), /&lt;img/);
   assert.match(html, /3 shoots \(2 compared\)/);
   assert.ok(!/no habit can be named yet/.test(html));
@@ -97,7 +103,7 @@ test("reportHtml: the header, the archive line, the pattern with counts and flag
 const ESTIMATE = {
   shoots: [{ path: "/lib/2026-10-09 A", name: "2026-10-09 A", frames: 340, exports: 63, unscored: 0 },
            { path: "/lib/2026-11-07 Party", name: "2026-11-07 Party", frames: 120, exports: 0, unscored: 0 }],
-  unscored: 0, bursts: 300, kept: 40, measure_cost: 0.6, exceptions_cost: 6.4, cap: 15,
+  unscored: 0, bursts: 300, kept: 40, not_compared: ["2026-11-07 Party"], measure_cost: 0.6, exceptions_cost: 6.4, cap: 15,
   usual_use: { use: "social", why: "382 of 406 exports have a copy under processed/social" }, uses: ["fine_art", "stock"],
   chooser: "Claude Haiku 5.5", providers: [{ provider: "anthropic", key: true }], consent: false,
   portfolio: { frames: 24, years: [2016, 2025] },
@@ -115,7 +121,7 @@ function stub(routes) {
   return calls;
 }
 
-function open(routes = {}) {
+function open(routes = {}, opts = {}) {
   const page = fakePage();
   const calls = stub({
     "/api/user_settings": (b) => ({ critics_consent: !!b, critics_uses: ["fine_art", "stock"] }),
@@ -140,7 +146,8 @@ function open(routes = {}) {
     d.showModal = () => { d.open = true; d.modal = true; };
     d.close = () => { d.open = false; };
   }
-  initPortfolio({ store: { get: () => ({ library: "" }) }, legacy: { showToast() {} }, doc: page.doc, win: page.win });
+  initPortfolio({ store: { get: () => ({ library: "" }) }, legacy: { showToast() {} }, doc: page.doc, win: page.win,
+                  debounceMs: opts.debounceMs ?? 0, pollMs: 0 });
   return { page, calls, bodyClasses };
 }
 
@@ -174,7 +181,9 @@ test("the setup: shoots ticked, _rejects off, the usual use from the exports, th
   assert.match(els["ps-portfolio-usual-why"].textContent, /382 of 406/);
   assert.equal(els["ps-portfolio-score-row"].hidden, true);
   assert.match(els["ps-portfolio-cost"].textContent,
-               /300 bursts \u00b7 measuring \u2248 \$0\.60 \(Claude Haiku 5\.5\) \u00b7 exceptions \u2248 \$6\.40 \u00b7 cap \$15\.00/);
+               /300 bursts to measure \u00b7 measuring \u2248 \$0\.60 \(Claude Haiku 5\.5\) \u00b7 exceptions \u2248 \$6\.40 \u00b7 cap \$15\.00/);
+  assert.match(els["ps-portfolio-not-compared"].textContent,
+               /^Not compared \(nothing kept\): 2026-11-07 Party \u2014 its bursts aren't measured$/);
   assert.match(els["ps-portfolio-earlier"].innerHTML, /data-portfolio-review="r0"/);
   assert.equal(els["ps-portfolio-start"].disabled, true);                    // (no consent yet)
   els["ps-portfolio-consent"].checked = true;
@@ -255,4 +264,112 @@ test("an earlier review reopens", async () => {
   await settle(10);
   assert.ok(calls.some((c) => c[1] === "/api/portfolio/review?path=%2Flib&id=r0"));
   assert.equal(page.els["ps-portfolio-report"].open, true);
+});
+
+test("ticks in quick succession ask for one estimate", async () => {
+  const { page, calls } = open({}, { debounceMs: 30 });
+  page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  page.els["ps-portfolio-open"].click();
+  await new Promise((r) => setTimeout(r, 60));
+  await settle(10);
+  const before = calls.filter((c) => c[1] === "/api/portfolio/estimate").length;
+  for (const path of ["/lib/2026-10-09 A", "/lib/2026-11-07 Party"]) {
+    page.els["ps-portfolio-shoots"].dispatch("change", { target: { dataset: { portfolioShoot: path }, checked: false } });
+  }
+  await new Promise((r) => setTimeout(r, 60));
+  await settle(10);
+  assert.equal(calls.filter((c) => c[1] === "/api/portfolio/estimate").length, before + 1);
+});
+
+test("scoring shows its progress", async () => {
+  let polls = 0;
+  const seen = [];
+  const { page } = open({
+    "/api/portfolio/estimate": () => ({ ...ESTIMATE, unscored: polls > 1 ? 0 : 4980, bursts: polls > 1 ? 300 : null }),
+    "/api/status/j0": () => (++polls === 1 ? { status: "running", progress: { step: 0, i: 40, n: 122 } } : { status: "done" }),
+  });
+  page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  page.els["ps-portfolio-open"].click();
+  await settle(20);
+  const status = page.els["ps-portfolio-status"];
+  let text = "";
+  Object.defineProperty(status, "textContent", { get: () => text, set: (v) => { text = String(v); seen.push(text); } });
+  page.els["ps-portfolio-score"].click();
+  await settle(30);
+  assert.ok(seen.includes("Scoring 40 of 122 frames\u2026"), seen.join(" | "));
+});
+
+test("a review already running: the dialog follows it, then shows its report", async () => {
+  const { page, calls } = open({
+    "/api/portfolio/reviews": { reviews: [], shoots: 2, running: "j1" },
+  });
+  page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  page.els["ps-portfolio-open"].click();
+  await settle(30);
+  assert.ok(calls.some((c) => c[1] === "/api/status/j1"));
+  assert.ok(!calls.some((c) => c[1] === "/api/portfolio/start"));
+  assert.equal(page.els["ps-portfolio-report"].open, true);
+});
+
+test("Start refused because one is running: the dialog follows that one", async () => {
+  const { page, calls } = open({ "/api/portfolio/start": { __status: 409, error: "A portfolio review is already running for this folder", job_id: "j1" } });
+  page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  page.els["ps-portfolio-open"].click();
+  await settle(20);
+  page.els["ps-portfolio-consent"].checked = true;
+  page.els["ps-portfolio-consent"].dispatch("change");
+  page.els["ps-portfolio-start"].click();
+  await settle(30);
+  assert.ok(calls.some((c) => c[1] === "/api/status/j1"));
+  assert.equal(page.els["ps-portfolio-report"].open, true);
+});
+
+test("while a job runs, a tick doesn't ask for an estimate", async () => {
+  let finished = false;
+  const { page, calls } = open({ "/api/status/j1": () => (finished ? { status: "cancelled" }
+    : { status: "running", progress: { stage: "measuring", done: 3, of: 72 } }) });
+  page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  page.els["ps-portfolio-open"].click();
+  await settle(20);
+  page.els["ps-portfolio-consent"].checked = true;
+  page.els["ps-portfolio-consent"].dispatch("change");
+  page.els["ps-portfolio-start"].click();
+  await settle(10);
+  const before = calls.filter((c) => c[1] === "/api/portfolio/estimate").length;
+  page.els["ps-portfolio-shoots"].dispatch("change", { target: { dataset: { portfolioShoot: "/lib/2026-10-09 A" }, checked: false } });
+  await settle(10);
+  assert.equal(calls.filter((c) => c[1] === "/api/portfolio/estimate").length, before);
+  finished = true;
+  await settle(10);
+});
+
+test("a large library: the dialog follows the counting job, then shows the estimate", async () => {
+  let counted = false;
+  const seen = [];
+  const { page, calls } = open({
+    "/api/portfolio/estimate": () => (counted ? ESTIMATE
+      : { ...ESTIMATE, bursts: null, kept: null, measure_cost: null, exceptions_cost: null, not_compared: null,
+          to_count: ["a", "b"], counting: "j3" }),
+    "/api/status/j3": () => {
+      if (!seen.length) { seen.push(1); return { status: "running", progress: { stage: "counting", done: 0, of: 2 } }; }
+      counted = true;
+      return { status: "done" };
+    },
+  });
+  page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  const status = page.els["ps-portfolio-status"];
+  let text = "";
+  const shown = [];
+  Object.defineProperty(status, "textContent", { get: () => text, set: (v) => { text = String(v); shown.push(text); } });
+  page.els["ps-portfolio-open"].click();
+  await settle(40);
+  assert.ok(calls.some((c) => c[1] === "/api/status/j3"));
+  assert.ok(shown.includes("Counting the bursts: shoot 1 of 2\u2026"), shown.join(" | "));
+  assert.match(page.els["ps-portfolio-cost"].textContent, /300 bursts to measure/);
 });

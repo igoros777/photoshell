@@ -53,31 +53,41 @@ def _camera_groups(base):
     groups = {}
     if not os.path.isdir(base):
         return groups
+    culled = {}                         # (a folder's camera folder, found once: it lists the folder's parent)
     for item in listing.list_media(base, True, "photos", include_originals=True):
-        groups.setdefault(cull.cull_folder(os.path.dirname(item["path"])), []).append(item)
+        where = os.path.dirname(item["path"])
+        if where not in culled:
+            culled[where] = cull.cull_folder(where)
+        groups.setdefault(culled[where], []).append(item)
     return groups
 
 
-def bursts_of(shoot, gap=5, bits=10, include_rejects=False, library=None):
+def camera_groups(shoot, include_rejects=False):
+    """[(camera folder, its photos, from _rejects/)] of a shoot (originals/, and _rejects/ when asked)."""
+    out = []
+    for base, rejects in [(os.path.join(shoot, "originals"), False)] + (
+            [(os.path.join(shoot, "_rejects"), True)] if include_rejects else []):
+        for folder, items in sorted(_camera_groups(base).items()):
+            out.append((folder, items, rejects))
+    return out
+
+
+def bursts_of(shoot, gap=5, bits=10, include_rejects=False, library=None, groups=None):
     """The shoot's bursts, each counted once: [{"shoot", "folder", "frames", "rep", "kept", "rejects", "sharpness",
     "time", "hash"}]. A burst is kept when any of its frames is a pick (nearly.picks_of); its representative is the
     first kept frame, else the sharpest. Frames moved to ``_rejects/`` only with ``include_rejects``. The Cull's
-    scores are read, never made, here."""
+    scores are read, never made, here. ``groups``: camera_groups(shoot, include_rejects), if already listed."""
     picks = {p["show"] for p in nearly.picks_of(shoot, None, library)["picks"]}
-    sources = [(os.path.join(shoot, "originals"), False)]
-    if include_rejects:
-        sources.append((os.path.join(shoot, "_rejects"), True))
     out = []
-    for base, rejects in sources:
-        for folder, items in sorted(_camera_groups(base).items()):
-            shots = cull.shots(folder, items, library)[0]
-            for scene in scenes(shots, gap, bits):
-                kept = [s for s in scene if s["show"] in picks]
-                rep = kept[0] if kept else max(scene, key=lambda s: (s.get("sharpness") is not None,
-                                                                      s.get("sharpness") or 0))
-                out.append({"shoot": shoot, "folder": folder, "frames": [s["show"] for s in scene],
-                            "rep": rep["show"], "kept": bool(kept), "rejects": rejects,
-                            "sharpness": rep.get("sharpness"), "time": rep.get("time"), "hash": rep.get("hash")})
+    for folder, items, rejects in (groups if groups is not None else camera_groups(shoot, include_rejects)):
+        shots = cull.shots(folder, items, library)[0]
+        for scene in scenes(shots, gap, bits):
+            kept = [s for s in scene if s["show"] in picks]
+            rep = kept[0] if kept else max(scene, key=lambda s: (s.get("sharpness") is not None,
+                                                                  s.get("sharpness") or 0))
+            out.append({"shoot": shoot, "folder": folder, "frames": [s["show"] for s in scene],
+                        "rep": rep["show"], "kept": bool(kept), "rejects": rejects,
+                        "sharpness": rep.get("sharpness"), "time": rep.get("time"), "hash": rep.get("hash")})
     return out
 
 
@@ -280,9 +290,10 @@ def _lacks(traits, rep, flagged):
     return n
 
 
-def _hinted(traits, rep, usual_use):
+def _hinted(traits, rep, usual_use, asked=None):
     for (trait, value), uses in USE_HINTS.items():
-        if _value(traits, rep, trait) == value and any(u != usual_use for u in uses):
+        if _value(traits, rep, trait) == value and any(u != usual_use and (asked is None or u in asked)
+                                                         for u in uses):
             return True
     return False
 
@@ -292,10 +303,12 @@ def _p25(values):
     return values[int(0.25 * (len(values) - 1))] if values else None
 
 
-def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST_MOST, per_shoot=SHORTLIST_PER_SHOOT):
+def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST_MOST, per_shoot=SHORTLIST_PER_SHOOT,
+              uses=None):
     """Up to ``most`` not-exported bursts worth the critics' time: sharp enough (at least their shoot's 25th
     percentile), not a near-duplicate of a kept frame; in three thirds — stylistic departures (the most flagged kept
-    values lacking), other-use hints, then the sharpest — at most ``per_shoot`` per shoot and no two within ``bits``.
+    values lacking), other-use hints (for one of ``uses``, the critics' uses, other than the usual one), then the
+    sharpest — at most ``per_shoot`` per shoot and no two within ``bits``.
     Each a copy of its burst with "why" ("departure", "other_use", "sharp") and "lacks"."""
     import cull
     kept_hashes = [b["hash"] for b in bursts if b["kept"] and b.get("hash")]
@@ -314,7 +327,7 @@ def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST
     third = -(-most // 3)
     groups = [("departure", sorted((c for c in candidates if c["lacks"] > 0),
                                    key=lambda c: (-c["lacks"], -c["sharpness"])), third),
-              ("other_use", sorted((c for c in candidates if _hinted(traits, c["rep"], usual_use)),
+              ("other_use", sorted((c for c in candidates if _hinted(traits, c["rep"], usual_use, uses)),
                                    key=lambda c: -c["sharpness"]), third),
               ("sharp", sorted(candidates, key=lambda c: -c["sharpness"]), most)]
     out, per = [], {}
@@ -367,7 +380,22 @@ def pick_exceptions(items, most=EXCEPTIONS_MOST):
 
 
 CONTRAST_PROMPT = ("Two photographs from one shoot. In one or two sentences each: what does Picture A do better than "
-                   "Picture B, and what does Picture B offer that Picture A doesn't? Judge only what's visible.")
+                   "Picture B, and what does Picture B offer that Picture A doesn't? Judge only what's visible. "
+                   "Don't name the pictures by letter in your answer: describe each by what it shows.")
+_LETTER = None
+
+
+def unletter(text, kept_letter):
+    """The answer with "Picture A/B" (a model may still write them) named for the reader: the usual pick, this frame."""
+    import re
+    global _LETTER
+    if _LETTER is None:
+        _LETTER = re.compile(r"\b(picture|image|photo(?:graph)?|frame) ([AB])\b", re.IGNORECASE)
+
+    def name(m):
+        who = "your usual pick" if m.group(2).upper() == kept_letter else "this frame"
+        return who[0].upper() + who[1:] if m.group(0)[0].isupper() else who
+    return _LETTER.sub(name, text)
 CONTRAST_CAP = 400
 
 
@@ -413,20 +441,28 @@ def _copies(processed):
     return out
 
 
-def usual_use(shoots):
+def export_counts(shoot):
+    """(full exports, {destination: how many of them have a copy there}) for one shoot."""
+    counts = {u: 0 for u, _ in _DESTINATIONS}
+    full = os.path.join(shoot, "processed", "photos", "exports", "full")
+    try:
+        exports = {os.path.splitext(f)[0].lower() for f in os.listdir(full) if f.lower().endswith(_PHOTO_EXT)}
+    except OSError:
+        return 0, counts
+    for use, names in _copies(os.path.join(shoot, "processed")).items():
+        counts[use] += len(exports & names)
+    return len(exports), counts
+
+
+def usual_use(shoots, counted=None):
     """Where the exports went, as a use: most full exports with a copy (the same name) under processed/social → the
     social feed; under a stock folder → commercial stock; under a print folder → large print; else fine art.
-    {"use", "why"}."""
+    {"use", "why"}. ``counted``: export_counts per shoot, if already known."""
     total, counts = 0, {u: 0 for u, _ in _DESTINATIONS}
-    for shoot in shoots:
-        full = os.path.join(shoot, "processed", "photos", "exports", "full")
-        try:
-            exports = {os.path.splitext(f)[0].lower() for f in os.listdir(full) if f.lower().endswith(_PHOTO_EXT)}
-        except OSError:
-            continue
-        total += len(exports)
-        for use, names in _copies(os.path.join(shoot, "processed")).items():
-            counts[use] += len(exports & names)
+    for shoot, (n, per) in zip(shoots, counted or [export_counts(s) for s in shoots]):
+        total += n
+        for use in counts:
+            counts[use] += per[use]
     best = max(_DESTINATIONS, key=lambda d: counts[d[0]])
     if not total:
         return {"use": "fine_art", "why": "nothing exported yet"}

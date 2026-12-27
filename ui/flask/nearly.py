@@ -50,11 +50,12 @@ def picks_of(shoot, selection=None, library=None):
             picks[shot["show"]]["export"] = export
 
     processed = os.path.join(shoot, "processed")
-    indexes = {}
+    indexes, found = {}, {}             # (found: the shoot's originals/ walked once for all its exports)
     exports = [f for f in critics_shots._tree(processed) if copies.is_full_export(f, indexes)] \
         if os.path.isdir(processed) else []
+    critics_shots.warm([e for e in exports if not merge_marked(e)], found)
     for export in exports:
-        original = None if merge_marked(export) else critics_shots.camera_preview_of(export)
+        original = None if merge_marked(export) else critics_shots.camera_preview_of(export, found)
         partners = critics_shots._partners(original) if original else []
         if not wanted([export, original] + partners):
             continue

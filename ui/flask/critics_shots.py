@@ -243,6 +243,16 @@ def sync_stems(path):
     return found + [s.replace("_", "-") for s in found if "_" in s]
 
 
+def _tree_of(cache, folder):
+    """_tree(folder), walked once per ``cache`` (an estimate's or a shoot's picks)."""
+    if cache is None:
+        return _tree(folder)
+    key = ("tree", folder)
+    if key not in cache:
+        cache[key] = _tree(folder)
+    return cache[key]
+
+
 def _tree(folder):
     """The photo files under ``folder`` (no hidden folders, _rejects/ or Blur output), sorted."""
     out = []
@@ -295,6 +305,24 @@ def finished_edit(shot, cache=None):
     return _best_export(found, index)
 
 
+def warm(exports, cache=None):
+    """Read the capture identities of ``exports``, and of the originals named like them, in one batch each: matching
+    a shoot's exports one by one would ask exiftool once per file (seconds each on a Windows drive)."""
+    if not exports:
+        return
+    _records(exports)
+    by_shoot = {}
+    for export in exports:
+        by_shoot.setdefault(_shoot(export), []).append(export)
+    for shoot, theirs in by_shoot.items():
+        originals = os.path.join(shoot, "originals")
+        if os.path.isdir(originals):
+            stems = set()
+            for export in theirs:
+                stems.update(sync_stems(export))
+            _records([f for f in _tree_of(cache, originals) if _stem(f) in stems])
+
+
 def camera_preview_of(export_path, cache=None):
     """The original an export was made from (its shown file: the JPG, else the RAW), in its shoot's
     originals/: by capture identity, else by Sync's name rule; None if not found."""
@@ -304,7 +332,7 @@ def camera_preview_of(export_path, cache=None):
     stems = set(sync_stems(export_path))
     # by its name first, confirmed by capture identity: only those originals are read (Sync names an
     # export after its original); the whole shoot is read only for a renamed export
-    named = [f for f in _tree(originals) if _stem(f) in stems] if os.path.isdir(originals) else []
+    named = [f for f in _tree_of(cache, originals) if _stem(f) in stems] if os.path.isdir(originals) else []
     if named:
         records = _records(named)
         agree = [f for f in named if not key or capture_key(records.get(f)) == key]

@@ -218,6 +218,8 @@ def unprepared(folder, items, retry_errors=False):
     """The shown files of ``items`` (list_media's, below ``folder``) without valid scores
     (``retry_errors``: and those that couldn't be read)."""
     shown = [s["show"] for s in pair_shots([i["path"] for i in items])]
+    if not load_index(folder):          # (nothing scored here yet: no need to read every frame's EXIF to say so)
+        return shown
     valid = _entries(folder, shown, _records(shown))
     return [p for p in shown if not valid[p] or (retry_errors and valid[p].get("error"))]
 

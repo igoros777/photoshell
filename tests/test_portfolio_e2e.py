@@ -107,8 +107,9 @@ def test_a_portfolio_review_end_to_end(keyed, tmp_path, cloud_stub):  # noqa: F8
     assert est["portfolio"]["frames"] == 2
     _job(keyed, "/api/portfolio/prepare", lib)
     est = _post(keyed, "/api/portfolio/estimate", _body(lib)).get_json()
-    assert est["unscored"] == 0 and est["bursts"] == 16 + 1 + 17 + 4 and est["kept"] == 16   # (B's 17 and 18: one burst)
-    assert _post(keyed, "/api/portfolio/estimate", _body(lib, include_rejects=False)).get_json()["bursts"] == 37
+    assert est["unscored"] == 0 and est["bursts"] == 16 + 1 + 17 and est["kept"] == 16   # (B's 17 and 18: one burst)
+    assert est["not_compared"] == ["2026-11-07 C"]                             # (C's bursts: not measured)
+    assert _post(keyed, "/api/portfolio/estimate", _body(lib, include_rejects=False)).get_json()["bursts"] == 33
     assert cloud_stub.posts() == []
 
     job = _job(keyed, "/api/portfolio/start", lib)
@@ -133,7 +134,7 @@ def test_a_portfolio_review_end_to_end(keyed, tmp_path, cloud_stub):  # noqa: F8
         "for comparison.")
     assert "rejected" not in json.dumps(review)
     asked = kinds(cloud_stub.posts())
-    assert asked["seen"] == 34 + 4 + 2 and asked["contrast"] == len(review["exceptions"])
+    assert asked["seen"] == 34 + 2 and asked["contrast"] == len(review["exceptions"])
 
     total = len(cloud_stub.posts())
     _job(keyed, "/api/portfolio/start", lib)

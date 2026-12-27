@@ -53,6 +53,7 @@ export function exceptionLines(x) {
   const lines = [[x.rejects ? "Moved to _rejects" : "Not exported", stem(x.rep), base(x.shoot), kind].join(" \u00b7 ")];
   if (x.better && x.offers) {
     lines.push(`Your usual pick does better: ${x.better}`, `This one offers instead: ${x.offers}`);
+    if (x.contrast_label) lines.push(`\u2014 ${x.contrast_label}, seeing both frames without names`);
   } else {
     lines.push(`No comparison with your usual pick (${x.fallback || "not asked"})`);
   }
@@ -115,9 +116,9 @@ export function reportHtml(review) {
   const compared = ((review.pattern || {}).compared || []).length;
   const few = (b.kept || 0) < 10
     ? `<p class="ps-dialog-help">With ${formatCount(b.kept || 0)} kept bursts, no habit can be named yet: a flag needs ten.</p>` : "";
-  const looked = b.measured < b.shot || review.stopped_at_cap
+  const looked = (b.measured || 0) < (b.shot || 0)
     ? `<p class="ps-dialog-help">Looked at ${formatCount(b.measured || 0)} of ${formatCount(b.shot || 0)} bursts${
-      review.stopped_at_cap ? " (stopped at the cap)" : ""}: the shares count those.</p>` : "";
+      review.measuring_stopped ? " (stopped at the cap)" : ""}: the shares count those.</p>` : "";
   return `<header class="ps-portfolio-report-head">
       <h2>Portfolio review \u00b7 ${formatCount(names.length)} shoots${
         compared && compared !== names.length ? ` (${formatCount(compared)} compared)` : ""}${dates} \u00b7 ${formatCount(b.shot || 0)} bursts shot \u00b7 ${
@@ -144,17 +145,17 @@ function earlierHtml(reviews) {
 const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
                                          body: JSON.stringify(body) }).then(async (r) => {
   const data = await r.json();
-  if (!r.ok) throw new Error((data && data.error) || "PhotoShell couldn't do that");
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || "PhotoShell couldn't do that"), { data });
   return data;
 });
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function follow(jobId, onPoll = () => {}) {
+async function follow(jobId, onPoll = () => {}, pollMs = 1000) {
   for (;;) {
     const job = await (await fetch("/api/status/" + encodeURIComponent(jobId))).json();
     onPoll(job);
     if (job.status !== "running") return job;
-    await pause(1000);
+    await pause(pollMs);
   }
 }
 
@@ -162,10 +163,12 @@ function progressText(job) {
   const p = job && job.progress;
   if (p && p.stage === "measuring") return `Measuring ${formatCount(p.done)} of ${formatCount(p.of)}\u2026`;
   if (p && p.stage === "exceptions") return "Asking the critics about the frames worth another look\u2026";
+  if (p && p.stage === "counting") return `Counting the bursts: shoot ${formatCount(p.done + 1)} of ${formatCount(p.of)}\u2026`;
+  if (p && p.n) return `Scoring ${formatCount(p.i)} of ${formatCount(p.n)} frames\u2026`;
   return "Working\u2026";
 }
 
-export function initPortfolio({ store, legacy, doc = document, win = window }) {
+export function initPortfolio({ store, legacy, doc = document, win = window, debounceMs = 350, pollMs = 1000 }) {
   const $ = (id) => doc.getElementById(id);
   const openButton = $("ps-portfolio-open");
   const dialog = $("ps-portfolio");
@@ -185,6 +188,7 @@ export function initPortfolio({ store, legacy, doc = document, win = window }) {
   let folder = "";
   let setup = null;          // {path, settings, uses, estimate, shoots: Set|null, usual: id|null, chosen: Set, job}
   let request = 0;
+  let timer = null;
   openButton.hidden = true;
 
   function body() {
@@ -211,9 +215,14 @@ export function initPortfolio({ store, legacy, doc = document, win = window }) {
     scoreRow.hidden = !est.unscored;
     $("ps-portfolio-scoring").textContent = est.unscored
       ? `${formatCount(est.unscored)} frames aren't scored yet (the Cull's sharpness and look; free, it takes a while):` : "";
-    $("ps-portfolio-cost").textContent = est.bursts == null
+    const others = est.not_compared || [];
+    $("ps-portfolio-not-compared").textContent = others.length
+      ? `Not compared (nothing kept): ${others.join(", ")} \u2014 ${others.length === 1 ? "its" : "their"} bursts aren't measured` : "";
+    $("ps-portfolio-cost").textContent = est.counting
+      ? `Counting the bursts in ${formatCount((est.to_count || []).length)} shoots (the first look after PhotoShell starts reads each frame's EXIF: a few minutes for a large library)\u2026`
+      : est.bursts == null
       ? "The bursts and the cost are worked out once they're scored."
-      : `${formatCount(est.bursts)} bursts \u00b7 measuring ${money(est.measure_cost)}${est.chooser ? ` (${est.chooser})` : ""} \u00b7 exceptions ${
+      : `${formatCount(est.bursts)} bursts to measure \u00b7 measuring ${money(est.measure_cost)}${est.chooser ? ` (${est.chooser})` : ""} \u00b7 exceptions ${
         money(est.exceptions_cost)} \u00b7 cap $${Number(est.cap).toFixed(2)}`;
     const keyed = (est.providers || []).some((p) => p.key);
     status.textContent = !keyed ? "Add a key in Settings \u203a AI to ask the critics"
@@ -221,9 +230,10 @@ export function initPortfolio({ store, legacy, doc = document, win = window }) {
         ? `${money(total(est))} is over the $${Number(est.cap).toFixed(2)} cap: tick fewer shoots, or raise the cap in Settings \u203a AI \u203a Critics`
         : "");
     start.disabled = !canStart();
+    if (est.counting) watch(est.counting);      // (then the estimate again: immediate)
   }
   async function estimate() {
-    if (!setup) return;
+    if (!setup || setup.job) return;          // (while scoring or a review runs, the dialog shows its progress)
     const mine = ++request;
     start.disabled = true;
     status.textContent = "Looking through the shoots\u2026";
@@ -275,33 +285,56 @@ export function initPortfolio({ store, legacy, doc = document, win = window }) {
       e(u.id)}"${setup.chosen.has(u.id) ? " checked" : ""}> ${e(u.name)}</label>`).join("");
     earlier.innerHTML = earlierHtml(past.reviews);
     consentRow.hidden = !!s.critics_consent;
-    await estimate();
+    if (past.running) await watch(past.running);    // (a review or scoring already running here: follow it)
+    else await estimate();
   }
   function closeDialog() {
     request++;
     if (dialog.open && dialog.close) dialog.close();
     else dialog.open = false;
   }
-  async function runJob(url, label) {
-    const started = await post(url, body());
-    setup.job = started.job_id;
-    status.textContent = label;
-    const job = await follow(started.job_id, (j) => { if (j.status === "running" && url.endsWith("start")) status.textContent = progressText(j); });
-    setup.job = null;
-    return job;
+  function later() {                          // (ticks in quick succession: one estimate)
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; estimate(); }, debounceMs);
+  }
+  // A job (scoring or a review), started here or already running for this folder: its progress in the dialog, then
+  // the report (a review) or the estimate again (scoring, a stop).
+  async function watch(jobId) {
+    const mine = setup;
+    mine.job = jobId;
+    start.disabled = true;
+    scoreButton.disabled = true;
+    status.textContent = "Working\u2026";
+    const job = await follow(jobId, (j) => { if (j.status === "running" && setup === mine) status.textContent = progressText(j); },
+                             pollMs);
+    mine.job = null;
+    scoreButton.disabled = false;
+    if (setup !== mine) return;
+    if (job.status === "done" && (job.result || {}).review) {
+      closeDialog();
+      await showReport(mine.path, job.result.review);
+      return;
+    }
+    status.textContent = job.status === "cancelled" ? "Stopped: what was done is kept, and the next one goes on from it"
+      : (job.status === "done" ? "" : "It stopped (see the Log)");
+    await estimate();
+  }
+  async function startJob(url) {
+    let jobId;
+    try {
+      jobId = (await post(url, body())).job_id;
+    } catch (err) {
+      if (!(err.data && err.data.job_id)) throw err;
+      jobId = err.data.job_id;                // (one already running for this folder: follow that one)
+    }
+    await watch(jobId);
   }
   async function score() {
     if (!setup || setup.job) return;
-    scoreButton.disabled = true;
     try {
-      const job = await runJob("/api/portfolio/prepare", "Scoring the frames (the Cull's sharpness and look)\u2026");
-      status.textContent = job.status === "cancelled" ? "Stopped" : "";
-      if (job.status === "failed") throw new Error("Scoring stopped (see the Log)");
-      await estimate();
+      await startJob("/api/portfolio/prepare");
     } catch (err) {
       status.textContent = err.message;
-    } finally {
-      scoreButton.disabled = false;
     }
   }
   async function begin() {
@@ -312,16 +345,7 @@ export function initPortfolio({ store, legacy, doc = document, win = window }) {
         await post("/api/user_settings", { critics_consent: true });
         setup.settings.critics_consent = true;
       }
-      const job = await runJob("/api/portfolio/start", "Measuring\u2026");
-      if (job.status === "cancelled") {
-        status.textContent = "Stopped: what was measured is kept, and a new review goes on from it";
-        start.disabled = !canStart();
-        return;
-      }
-      if (job.status !== "done" || !(job.result || {}).review) throw new Error("The review couldn't be made (see the Log)");
-      const path = setup.path;
-      closeDialog();
-      await showReport(path, job.result.review);
+      await startJob("/api/portfolio/start");
     } catch (err) {
       status.textContent = err.message;
       start.disabled = !canStart();
@@ -357,22 +381,22 @@ export function initPortfolio({ store, legacy, doc = document, win = window }) {
   start.addEventListener("click", begin);
   scoreButton.addEventListener("click", score);
   consent.addEventListener("change", () => { start.disabled = !canStart(); });
-  rejects.addEventListener("change", () => estimate());
-  usualSelect.addEventListener("change", () => { if (setup) { setup.usual = usualSelect.value; estimate(); } });
+  rejects.addEventListener("change", later);
+  usualSelect.addEventListener("change", () => { if (setup) { setup.usual = usualSelect.value; later(); } });
   shootsBox.addEventListener("change", (ev) => {
     const t = ev.target;
     if (!setup || !t || !t.dataset || !t.dataset.portfolioShoot) return;
     if (!setup.shoots) setup.shoots = new Set((setup.all || []).map((s) => s.path));
     if (t.checked) setup.shoots.add(t.dataset.portfolioShoot);
     else setup.shoots.delete(t.dataset.portfolioShoot);
-    estimate();
+    later();
   });
   usesBox.addEventListener("change", (ev) => {
     const t = ev.target;
     if (!setup || !t || !t.dataset || !t.dataset.portfolioUse) return;
     if (t.checked) setup.chosen.add(t.dataset.portfolioUse);
     else setup.chosen.delete(t.dataset.portfolioUse);
-    estimate();
+    later();
   });
   earlier.addEventListener("click", (ev) => {
     const button = ev.target && ev.target.closest ? ev.target.closest("[data-portfolio-review]") : null;

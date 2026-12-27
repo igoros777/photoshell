@@ -2194,6 +2194,17 @@ def _portfolio_plan():
     return portfolio_run.plan_review(request.get_json(silent=True), normalize=_normalize_browser_path)
 
 
+def _portfolio_running(path):
+    """The portfolio job (scoring or a review) running on ``path`` or a folder overlapping it, or None."""
+    return next((job for job in job_manager.live_jobs(path) if job.get("kind") == "portfolio"), None)
+
+
+def _portfolio_failed(exc):
+    """An unexpected failure as JSON (the page shows the message, not an HTML error page)."""
+    app.logger.exception("portfolio review")
+    return jsonify({"error": "Couldn't look through the shoots (%s: %s)" % (exc.__class__.__name__, exc)}), 500
+
+
 @app.route("/api/portfolio/estimate", methods=["POST"])
 def api_portfolio_estimate():
     """What a review would be: {path, shoots?, include_rejects?, uses?, usual_use?, gap?, bits?} → the shoots (frames,
@@ -2202,16 +2213,34 @@ def api_portfolio_estimate():
     import portfolio_run
     try:
         plan = _portfolio_plan()
+        est = portfolio_run.estimate_review(plan)
+        if est.get("to_count"):      # (a large library: its bursts are counted by a job the dialog follows)
+            running = _portfolio_running(plan["path"])
+            if running:
+                est["counting"] = running["id"]
+            else:
+                job_id, refused = _portfolio_launch(plan, ["Count the bursts"],
+                                                    lambda job_id, hooks: portfolio_run.count_review(plan, hooks))
+                if refused:
+                    return refused
+                est["counting"] = job_id
+        return jsonify(est)
     except critics_run.PlanError as exc:
         return jsonify({"error": str(exc)}), 400
-    return jsonify(portfolio_run.estimate_review(plan))
+    except Exception as exc:              # noqa: BLE001
+        return _portfolio_failed(exc)
 
 
-def _portfolio_job(plan, kind, steps, work):
+def _portfolio_launch(plan, steps, work):
+    """(job id, None), or (None, the refusal): a portfolio job (scoring, counting or a review) on the opened folder."""
+    running = _portfolio_running(plan["path"])
+    if running:   # (one at a time: a second would ask and pay again for what the first hasn't kept yet)
+        return None, (jsonify({"error": "A portfolio review is already running for this folder",
+                               "job_id": running["id"]}), 409)
     try:          # (a shared hold: a run that renames or moves the shoots' photos waits, as for the Cull)
-        job_id = job_manager.create(kind, steps, folder=plan["path"], lock="shared")
+        job_id = job_manager.create("portfolio", steps, folder=plan["path"], lock="shared")
     except FolderBusy as busy:
-        return _busy_response(busy)
+        return None, _busy_response(busy)
     import critics_run
     hooks = critics_run.JobHooks(job_manager, job_id)
 
@@ -2222,7 +2251,12 @@ def _portfolio_job(plan, kind, steps, work):
         finally:
             job_manager.finish(job_id, status)
     job_manager.start_thread(job_id, run)
-    return jsonify({"job_id": job_id})
+    return job_id, None
+
+
+def _portfolio_job(plan, steps, work):
+    job_id, refused = _portfolio_launch(plan, steps, work)
+    return refused if refused else jsonify({"job_id": job_id})
 
 
 @app.route("/api/portfolio/prepare", methods=["POST"])
@@ -2234,7 +2268,9 @@ def api_portfolio_prepare():
         plan = _portfolio_plan()
     except critics_run.PlanError as exc:
         return jsonify({"error": str(exc)}), 400
-    return _portfolio_job(plan, "portfolio", ["Score the frames (the Cull's scores)"],
+    except Exception as exc:              # noqa: BLE001
+        return _portfolio_failed(exc)
+    return _portfolio_job(plan, ["Score the frames (the Cull's scores)"],
                           lambda job_id, hooks: portfolio_run.prepare_review(plan, hooks, score=_cull_scorer(job_id)))
 
 
@@ -2245,15 +2281,17 @@ def api_portfolio_start():
     import portfolio_run
     try:
         plan = _portfolio_plan()
+        if not plan["settings"]["critics_consent"]:
+            return jsonify({"error": "Agree to send pictures to the critics first"}), 400
+        if not any(c["key"] for c in plan["critics"]):
+            return jsonify({"error": "Add a key in Settings \u203a AI to ask the critics"}), 400
+        if any(portfolio_run._unprepared(folder, items) for _, folder, items, _ in portfolio_run._camera_folders(plan)):
+            return jsonify({"error": "Score the frames first"}), 400
     except critics_run.PlanError as exc:
         return jsonify({"error": str(exc)}), 400
-    if not plan["settings"]["critics_consent"]:
-        return jsonify({"error": "Agree to send pictures to the critics first"}), 400
-    if not any(c["key"] for c in plan["critics"]):
-        return jsonify({"error": "Add a key in Settings \u203a AI to ask the critics"}), 400
-    if any(portfolio_run._unprepared(folder, items) for _, folder, items, _ in portfolio_run._camera_folders(plan)):
-        return jsonify({"error": "Score the frames first"}), 400
-    return _portfolio_job(plan, "portfolio", ["Measure the bursts and ask the critics"],
+    except Exception as exc:              # noqa: BLE001
+        return _portfolio_failed(exc)
+    return _portfolio_job(plan, ["Measure the bursts and ask the critics"],
                           lambda job_id, hooks: portfolio_run.run_review(plan, hooks))
 
 
@@ -2270,13 +2308,16 @@ def api_portfolio_review():
 
 @app.route("/api/portfolio/reviews")
 def api_portfolio_reviews():
-    """The opened folder's reviews, newest first, and how many shoots it holds (?path)."""
+    """The opened folder's reviews, newest first, how many shoots it holds, and the portfolio job running on it
+    (?path)."""
     import portfolio_run
     path = _normalize_browser_path(request.args.get("path") or "")
     if not os.path.isdir(path):
-        return jsonify({"reviews": [], "shoots": 0})
+        return jsonify({"reviews": [], "shoots": 0, "running": None})
     import portfolio
-    return jsonify({"reviews": portfolio_run.reviews_view(path), "shoots": len(portfolio.shoots_under(path))})
+    running = _portfolio_running(path)
+    return jsonify({"reviews": portfolio_run.reviews_view(path), "shoots": len(portfolio.shoots_under(path)),
+                    "running": running["id"] if running else None})
 
 
 def _nearly_shoot(value):

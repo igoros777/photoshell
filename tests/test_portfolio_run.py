@@ -65,7 +65,8 @@ def test_the_estimate_waits_for_scores(keyed, tmp_path, cloud_stub):  # noqa: F8
     assert r.status_code == 400 and r.get_json()["error"] == "Score the frames first"
     _job(keyed, "/api/portfolio/prepare", lib)
     est = _estimate(keyed, lib)
-    assert est["unscored"] == 0 and est["bursts"] == 13 and est["kept"] == 3
+    assert est["unscored"] == 0 and est["bursts"] == 10 and est["kept"] == 3          # (C, nothing kept: not counted)
+    assert est["not_compared"] == ["2026-11-07 C"]
     assert est["measure_cost"] > 0 and est["exceptions_cost"] > 0 and est["chooser"]
     assert cloud_stub.posts() == []
 
@@ -114,7 +115,7 @@ def test_the_cap_keeps_a_report_of_what_was_measured(keyed, tmp_path, cloud_stub
     monkeypatch.setattr(critics_run, "actual_cost", lambda model, usage: 0.01)
     lib, _ = library(tmp_path)
     est = _estimate(keyed, lib)
-    assert est["measure_cost"] == pytest.approx(0.15)
+    assert est["measure_cost"] == pytest.approx(0.12)                   # (10 bursts and 2 portfolio frames)
     user_settings.save({"portfolio_cap": 0.075})
     review = _review(keyed, lib, _job(keyed, "/api/portfolio/start", lib))
     measured = review["pattern"]["bursts"]["measured"]
@@ -138,10 +139,10 @@ def test_stopping_keeps_what_was_measured(keyed, tmp_path, cloud_stub):  # noqa:
     job = _wait(job_id, timeout=60)
     assert job["status"] == "cancelled"
     first = kinds(cloud_stub.posts())["seen"]
-    assert 3 <= first < 15
+    assert 3 <= first < 12
     cloud_stub.reply = portfolio_stub()
     _job(keyed, "/api/portfolio/start", lib)
-    assert kinds(cloud_stub.posts())["seen"] == 15                     # (each burst and portfolio frame asked once)
+    assert kinds(cloud_stub.posts())["seen"] == 12                     # (each compared burst and portfolio frame, once)
 
 
 def test_starting_needs_consent_and_a_key(keyed, tmp_path, cloud_stub):  # noqa: F811
