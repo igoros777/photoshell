@@ -3899,3 +3899,11 @@ body.ps-viewer-open { overflow: hidden; }
 .ps-portfolio-exception p { margin: 2px 0; }
 .ps-portfolio-exception-head { font-weight: 600; }
 .ps-portfolio-exercise-text { font-size: 14px; }
+.ps-portfolio-exception > img[data-portfolio-large] { cursor: zoom-in; }
+.ps-portfolio-large { position: fixed; inset: 0; z-index: 1090; display: flex; align-items: center; justify-content: center;
+                      background: rgba(0, 0, 0, 0.92); cursor: zoom-out; }
+.ps-portfolio-large[hidden] { display: none; }
+.ps-portfolio-large img { max-width: 95vw; max-height: 92vh; object-fit: contain; }
+.ps-portfolio-reasons { margin-top: 4px; }
+.ps-portfolio-reasons summary { cursor: pointer; color: var(--ps-text-muted); }
+.ps-portfolio-reasons-list { margin: 4px 0; padding-left: 18px; }

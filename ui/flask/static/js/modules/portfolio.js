@@ -96,13 +96,33 @@ function patternHtml(review) {
       (p.not_compared || []).map((s) => e(base(s))).join(", ")}</p>` : ""}`;
 }
 
+const CRITIC_LABELS = { anthropic: "Claude", openai: "GPT", google: "Gemini" };
+const CRITIC_ORDER = ["anthropic", "openai", "google"];
+
+// The kept critics' review of a frame worth another look: each critic's score and reasons for the use
+export function reasonsHtml(review, use) {
+  if (!review) return '<p class="ps-dialog-help">This review is no longer kept beside the photos.</p>';
+  const items = CRITIC_ORDER.map((p) => (review.critics || []).find((c) => c.provider === p)).filter(Boolean).map((c) => {
+    const name = CRITIC_LABELS[c.provider] || c.provider;
+    if (c.status !== "ok") return `<li>${e(name)}: no answer (${e(c.error || "missing")})</li>`;
+    const a = (c.answers || []).find((x) => x.purpose === use);
+    if (!a) return `<li>${e(name)}: not asked about this use</li>`;
+    if (a.score == null) return `<li>${e(name)} abstained: ${e(a.abstain_reason || "")}</li>`;
+    return `<li><strong>${e(name)} ${e(String(a.score))}</strong>: ${e([a.evidence, a.gain, a.cost].filter(Boolean).join(" "))}</li>`;
+  }).join("");
+  return `<ul class="ps-portfolio-reasons-list">${items}</ul>`;
+}
+
 function exceptionsHtml(review) {
-  const cards = (review.exceptions || []).map((x) => {
+  const cards = (review.exceptions || []).map((x, i) => {
     const [head, ...rest] = exceptionLines(x);
     return `<li class="ps-portfolio-exception">
-      <img alt="" loading="lazy" src="${e(thumb(x.rep))}" title="${e(stem(x.rep))}">
+      <img alt="" loading="lazy" src="${e(thumb(x.rep))}" title="${e(stem(x.rep))}: show it large" data-portfolio-large="${e(x.rep)}">
       ${x.kept_frame ? `<figure class="ps-portfolio-usual"><img alt="your usual pick" loading="lazy" src="${e(thumb(x.kept_frame, 160))}" title="${e(stem(x.kept_frame))} (kept)"><figcaption>your usual pick</figcaption></figure>` : ""}
-      <div><p class="ps-portfolio-exception-head">${e(head)}</p>${rest.map((l) => `<p>${e(l)}</p>`).join("")}</div></li>`;
+      <div><p class="ps-portfolio-exception-head">${e(head)}</p>${rest.map((l) => `<p>${e(l)}</p>`).join("")}${
+        x.review ? `<details class="ps-portfolio-reasons" data-portfolio-reasons="${e(x.rep)}" data-review="${e(x.review)}"
+          data-use="${e(x.use)}" data-index="${i}"><summary>Why the critics liked it</summary>
+          <div id="ps-portfolio-reasons-${i}"></div></details>` : ""}</div></li>`;
   }).join("");
   return `<h3>Up to 20 frames worth another look <span class="ps-dialog-help">(not exported)</span></h3>
     ${review.exceptions_note ? `<p class="ps-dialog-help">${e(review.exceptions_note)}</p>` : ""}
@@ -185,6 +205,9 @@ export function initPortfolio({ store, legacy, doc = document, win = window, deb
   const earlier = $("ps-portfolio-earlier");
   const report = $("ps-portfolio-report");
   const reportBody = $("ps-portfolio-report-body");
+  const large = $("ps-portfolio-large");
+  const largeImg = $("ps-portfolio-large-img");
+  large.hidden = true;
   let folder = "";
   let setup = null;          // {path, settings, uses, estimate, shoots: Set|null, usual: id|null, chosen: Set, job}
   let request = 0;
@@ -412,7 +435,36 @@ export function initPortfolio({ store, legacy, doc = document, win = window, deb
   });
   $("ps-portfolio-close").addEventListener("click", closeDialog);
   $("ps-portfolio-report-close").addEventListener("click", closeReport);
-  report.addEventListener("cancel", (ev) => { if (ev.preventDefault) ev.preventDefault(); closeReport(); });
+  report.addEventListener("cancel", (ev) => {
+    if (ev.preventDefault) ev.preventDefault();
+    if (!large.hidden) large.hidden = true;     // (Escape closes the large picture first)
+    else closeReport();
+  });
+  large.addEventListener("click", () => { large.hidden = true; });
+  reportBody.addEventListener("click", async (ev) => {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    const big = t.closest("[data-portfolio-large]");
+    if (big) {
+      largeImg.src = thumb(big.dataset.portfolioLarge, 1600);
+      large.hidden = false;
+      return;
+    }
+    const why = t.closest("[data-portfolio-reasons]");
+    if (why && !why.dataset.loaded) {           // (read once, when first opened)
+      why.dataset.loaded = "1";
+      const box = $("ps-portfolio-reasons-" + why.dataset.index);
+      box.innerHTML = '<p class="ps-dialog-help">Reading the critics\u2019 review\u2026</p>';
+      let found = null;
+      try {
+        const got = await (await fetch("/api/ai/critics?path=" + encodeURIComponent(why.dataset.portfolioReasons))).json();
+        found = (got.reviews || []).find((r) => r.id === why.dataset.review) || null;
+      } catch (err) {
+        found = null;
+      }
+      box.innerHTML = reasonsHtml(found, why.dataset.use);
+    }
+  });
   doc.addEventListener("ps:folder", async (ev) => {
     folder = (ev && ev.detail && ev.detail.path) || "";
     openButton.hidden = true;

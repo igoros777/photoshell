@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shareText, rowFlag, exceptionLines, exerciseHtml, reportHtml, initPortfolio }
+import { shareText, rowFlag, exceptionLines, exerciseHtml, reportHtml, initPortfolio, reasonsHtml }
   from "../../ui/flask/static/js/modules/portfolio.js";
 import { fakePage, settle } from "./fakepage.mjs";
 
@@ -10,7 +10,7 @@ const X = { rep: "/lib/2026-11-20 Longwood Gardens/originals/Z9/jpg/DSC_2553.JPG
                      { provider: "google", label: "Gemini", score: 8 }],
             better: "The kept frame holds the light on the dome.", offers: "Clean negative space for copy.",
             contrast_label: "Claude Opus 5.6",
-            kept_frame: "/lib/2026-11-20 Longwood Gardens/originals/Z9/jpg/DSC_2549.JPG" };
+            kept_frame: "/lib/2026-11-20 Longwood Gardens/originals/Z9/jpg/DSC_2549.JPG", review: "rv1" };
 
 const REVIEW = {
   id: "r1", created_at: "2026-12-27T10:00:00+00:00", names: ["2026-10-09 A", "2026-11-20 Longwood Gardens", "2026-11-07 Party"],
@@ -372,4 +372,58 @@ test("a large library: the dialog follows the counting job, then shows the estim
   assert.ok(calls.some((c) => c[1] === "/api/status/j3"));
   assert.ok(shown.includes("Counting the bursts: shoot 1 of 2\u2026"), shown.join(" | "));
   assert.match(page.els["ps-portfolio-cost"].textContent, /300 bursts to measure/);
+});
+
+
+// ---- the 2.9.0 review's minor: the report's frames ----
+
+const CRITICS_REVIEW = { id: "rv1", critics: [
+  { provider: "anthropic", status: "ok", answers: [{ purpose: "stock", score: 8, evidence: "<b>clean</b> space", gain: "room for copy", cost: "a little flat" }] },
+  { provider: "openai", status: "ok", answers: [{ purpose: "stock", score: null, abstain_reason: "can't judge the focus" }] },
+  { provider: "google", status: "missing", error: "timed out", answers: [] }] };
+
+test("reasonsHtml: each critic's score and reasons for the use, escaped", () => {
+  const html = reasonsHtml(CRITICS_REVIEW, "stock");
+  assert.match(html, /Claude 8/);
+  assert.match(html, /&lt;b&gt;clean&lt;\/b&gt; space/);
+  assert.match(html, /GPT abstained: can(&#39;|')t judge the focus/);
+  assert.match(html, /Gemini: no answer \(timed out\)/);
+  assert.match(reasonsHtml(null, "stock"), /no longer kept/);
+});
+
+async function reportOpen(routes = {}) {
+  const got = open({ "/api/ai/critics?": { reviews: [{ id: "rv0", critics: [] }, CRITICS_REVIEW] }, ...routes });
+  got.page.doc.dispatchEvent({ type: "ps:folder", detail: { path: "/lib" } });
+  await settle(10);
+  got.page.els["ps-portfolio-open"].click();
+  await settle(20);
+  got.page.els["ps-portfolio-earlier"].dispatch("click", { target: { closest: (sel) => (sel === "[data-portfolio-review]"
+    ? { dataset: { portfolioReview: "r1" } } : null) } });
+  await settle(10);
+  return got;
+}
+
+const on = (dataset, wanted) => ({ target: { closest: (sel) => (sel === wanted ? { dataset } : null) } });
+
+test("a frame worth another look shown large; Escape closes it, not the report", async () => {
+  const { page } = await reportOpen();
+  assert.match(page.els["ps-portfolio-report-body"].innerHTML, /data-portfolio-large="/);
+  page.els["ps-portfolio-report-body"].dispatch("click", on({ portfolioLarge: X.rep }, "[data-portfolio-large]"));
+  assert.equal(page.els["ps-portfolio-large"].hidden, false);
+  assert.match(page.els["ps-portfolio-large-img"].src, /\/api\/thumbnail\?path=.*DSC_2553\.JPG&size=1600/);
+  page.els["ps-portfolio-report"].dispatch("cancel", { preventDefault() {} });
+  assert.equal(page.els["ps-portfolio-large"].hidden, true);
+  assert.equal(page.els["ps-portfolio-report"].open, true);
+  page.els["ps-portfolio-large"].click();                            // (a click on it closes it too)
+  assert.equal(page.els["ps-portfolio-report"].open, true);
+});
+
+test("Why the critics liked it: the kept review's reasons, under the card", async () => {
+  const { page, calls } = await reportOpen();
+  assert.match(page.els["ps-portfolio-report-body"].innerHTML, /<summary>Why the critics liked it<\/summary>/);
+  page.els["ps-portfolio-report-body"].dispatch("click",
+    on({ portfolioReasons: X.rep, review: "rv1", use: "stock", index: "0" }, "[data-portfolio-reasons]"));
+  await settle(10);
+  assert.ok(calls.some((c) => c[1] === "/api/ai/critics?path=" + encodeURIComponent(X.rep)));
+  assert.match(page.els["ps-portfolio-reasons-0"].innerHTML, /Claude 8/);
 });
