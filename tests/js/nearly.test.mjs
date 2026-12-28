@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { questionText, tallyLine, shootTallyLine, revealLines, keyVote, initNearly } from "../../ui/flask/static/js/modules/nearly.js";
+import { questionText, tallyLine, shootTallyLine, revealLines, keyVote, initNearly, criticsHtml } from "../../ui/flask/static/js/modules/nearly.js";
 import { fakePage, settle } from "./fakepage.mjs";
 
 const REVEAL = {
@@ -191,4 +191,73 @@ test("a picture shown large, both in turn; Next is off while a round loads", asy
   release();
   await settle(10);
   assert.equal(calls.filter((c) => c[1] === "/api/nearly/round" && c[2].round === 2).length, 1);
+});
+
+
+// ---- the 2.8.0 review's minors ----
+
+async function playing(routes = {}) {
+  const got = open(routes);
+  got.page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
+  await settle(10);
+  got.page.els["ps-nearly-consent"].checked = true;
+  got.page.els["ps-nearly-consent"].dispatch("change");
+  got.page.els["ps-nearly-start"].click();
+  await settle(20);
+  return got;
+}
+
+test("at the cap, the reveal shows the reviews there are", () => {
+  const html = criticsHtml({ ...REVEAL, critics: { ...REVEAL.critics, state: "stopped_at_cap", challenger: null } });
+  assert.match(html, /<td>7<\/td>/);                                   // (the pick's scores)
+  assert.match(html, /stopped at the cap/);
+  assert.match(criticsHtml({ ...REVEAL, critics: { state: "stopped_at_cap", pick: null, challenger: null } }),
+               /stopped at the cap: no critics for this round/);
+});
+
+test("a brief whose name has a colon; the Use list never blank", async () => {
+  const { page, calls } = open({
+    "/api/user_settings": (b) => ({ critics_consent: !!b, critics_uses: ["wildlife"],
+                                    critics_briefs: [{ name: "Lake Zurich: cover" }] }) });
+  page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
+  await settle(10);
+  assert.equal(page.els["ps-nearly-use"].value, "fine_art");           // (wildlife isn't offered: the first is)
+  page.els["ps-nearly-use"].value = "brief:Lake Zurich: cover";
+  page.els["ps-nearly-use"].dispatch("change");
+  await settle(10);
+  const est = calls.filter((c) => c[1] === "/api/nearly/estimate").pop()[2];
+  assert.equal(est.use, "brief");
+  assert.equal(est.brief, "Lake Zurich: cover");
+});
+
+test("over the cap: choose 10 rounds or raise the cap", async () => {
+  const { page } = open({ "/api/nearly/estimate": { ...ESTIMATE, cost: 6 } });
+  page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
+  await settle(10);
+  assert.match(page.els["ps-nearly-status"].textContent,
+               /over the \$5\.00 cap: choose 10 rounds or raise the cap in Settings \u203a AI \u203a Critics/);
+});
+
+test("Escape in the why box leaves the box, not the session", async () => {
+  const { page } = await playing();
+  const why = page.els["ps-nearly-why"];
+  let blurred = false;
+  why.blur = () => { blurred = true; };
+  page.key("Escape", { target: why });
+  await settle(5);
+  assert.equal(page.els["ps-nearly-overlay"].open, true);
+  assert.ok(blurred);
+});
+
+test("a picture gone mid-round says so; voting off, Next on", async () => {
+  const { page } = await playing();
+  page.els["ps-nearly-a"].dispatch("error");
+  await settle(5);
+  assert.equal(page.els["ps-nearly-note"].textContent, "This picture is no longer there");
+  for (const id of ["ps-nearly-vote-a", "ps-nearly-vote-same", "ps-nearly-vote-b"]) assert.equal(page.els[id].disabled, true);
+  assert.equal(page.els["ps-nearly-next"].disabled, false);
+  assert.equal(page.els["ps-nearly-next"].hidden, false);
+  page.els["ps-nearly-next"].click();
+  await settle(10);
+  for (const id of ["ps-nearly-vote-a", "ps-nearly-vote-same", "ps-nearly-vote-b"]) assert.equal(page.els[id].disabled, false);
 });

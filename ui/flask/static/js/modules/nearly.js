@@ -73,10 +73,11 @@ function scoreOf(review, provider) {
   return found && found.score != null ? String(found.score) : "\u2014";
 }
 
-function criticsHtml(r) {
+export function criticsHtml(r) {
   const c = r.critics || {};
   if (c.state === "running") return '<p class="ps-nearly-wait">the critics are still answering\u2026</p>';
-  if (c.state === "stopped_at_cap") return "<p>stopped at the cap: no critics for this round</p>";
+  const capped = c.state === "stopped_at_cap";
+  if (capped && !c.pick && !c.challenger) return "<p>stopped at the cap: no critics for this round</p>";
   if (!c.pick && !c.challenger) return "<p>No critic answered for this round.</p>";
   const pickA = r.pick_side === "a";
   const a = pickA ? c.pick : c.challenger, b = pickA ? c.challenger : c.pick;
@@ -93,7 +94,8 @@ function criticsHtml(r) {
     return items ? `<details><summary>${e(name)}: their reasons</summary><ul>${items}</ul></details>` : "";
   };
   return `<table class="ps-nearly-scores"><thead><tr><th scope="col">Critics</th><th scope="col">A (${e(nameA)})</th>
-    <th scope="col">B (${e(nameB)})</th></tr></thead><tbody>${rows}</tbody></table>${reasons(a, "A")}${reasons(b, "B")}`;
+    <th scope="col">B (${e(nameB)})</th></tr></thead><tbody>${rows}</tbody></table>${reasons(a, "A")}${reasons(b, "B")}${
+    capped ? `<p>stopped at the cap: ${!c.pick ? "your pick" : "the other frame"} wasn't reviewed</p>` : ""}`;
 }
 
 function revealHtml(r) {
@@ -148,7 +150,9 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
 
   // ---- the setup dialog ----
   function body() {
-    const [kind, name] = String(useSelect.value || "fine_art").split(":");
+    const value = String(useSelect.value || "fine_art");
+    const colon = value.indexOf(":");                 // (a brief's name may itself hold a colon)
+    const kind = colon < 0 ? value : value.slice(0, colon), name = colon < 0 ? undefined : value.slice(colon + 1);
     const s = cullSettings(win.localStorage);
     return { path: setup.detail.path, selection: setup.detail.selection || null, use: kind,
              brief: kind === "brief" ? name : null, rounds: $("ps-nearly-rounds-all").checked ? "all" : 10,
@@ -182,7 +186,7 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
       .join(" \u00b7 ");
     const keyed = (est.providers || []).some((p) => p.key);
     status.textContent = !keyed ? "Add a key in Settings \u203a AI to ask the critics"
-      : (est.cost > est.cap + 1e-9 ? `${money(est.cost)} is over the $${Number(est.cap).toFixed(2)} cap: fewer rounds` : "");
+      : (est.cost > est.cap + 1e-9 ? `${money(est.cost)} is over the $${Number(est.cap).toFixed(2)} cap: choose 10 rounds or raise the cap in Settings \u203a AI \u203a Critics` : "");
     start.disabled = !canStart();
   }
   async function open(detail) {
@@ -208,7 +212,8 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
     const options = (uses.uses || []).filter((u) => u.enabled).map((u) => [u.id, u.name])
       .concat((s.critics_briefs || []).map((b) => [`brief:${b.name}`, `Brief: ${b.name}`]));
     useSelect.innerHTML = options.map(([v, n]) => `<option value="${e(v)}">${e(n)}</option>`).join("");
-    useSelect.value = (s.critics_uses || ["fine_art"])[0] || "fine_art";
+    const wanted = (s.critics_uses || ["fine_art"])[0] || "fine_art";
+    useSelect.value = options.some(([v]) => v === wanted) ? wanted : ((options[0] || ["fine_art"])[0]);
     consentRow.hidden = !!s.critics_consent;
     consent.checked = false;
     await estimate();
@@ -398,6 +403,16 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
   $("ps-nearly-vote-same").addEventListener("click", () => vote("same"));
   $("ps-nearly-vote-b").addEventListener("click", () => vote("b"));
   nextButton.addEventListener("click", () => { if (play && !play.loading) showRound(play.round + 1); });
+  const gone = () => {                            // (a picture deleted mid-round: no vote on what can't be seen)
+    if (!play || play.done) return;
+    play.voting = false;
+    for (const id of ["ps-nearly-vote-a", "ps-nearly-vote-same", "ps-nearly-vote-b"]) $(id).disabled = true;
+    note.textContent = "This picture is no longer there";
+    nextButton.hidden = false;
+    nextButton.disabled = false;
+  };
+  imgA.addEventListener("error", gone);
+  imgB.addEventListener("error", gone);
   imgA.addEventListener("click", () => large(pair.dataset.large === "a" ? "" : "a"));
   imgB.addEventListener("click", () => large(pair.dataset.large === "b" ? "" : "b"));
   overlay.addEventListener("cancel", (ev) => { if (ev.preventDefault) ev.preventDefault(); });
@@ -423,6 +438,10 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
   });
   doc.addEventListener("keydown", (ev) => {
     if (!play || !overlay.open) return;
+    if (ev.target && ev.target.id === "ps-nearly-why" && ev.key === "Escape") {
+      if (ev.target.blur) ev.target.blur();       // (leaves the box; the session goes on)
+      return;
+    }
     if (ev.key === "Escape") {
       if (play.done) closeOverlay();
       else finish();
