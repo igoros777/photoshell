@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { estimateLine, capLine, useRows, worksBest, cropBox, panelHtml, criticsButtonState, PORTFOLIO_TEXT,
+import { estimateLine, capLine, useRows, worksBest, cropBox, panelHtml, criticsButtonState, PORTFOLIO_TEXT, shotCount,
          initCritics } from "../../ui/flask/static/js/modules/critics.js";
 import { fakePage, settle } from "./fakepage.mjs";
 
@@ -81,7 +81,8 @@ test("panelHtml: the review side by side, flags, argue only on flagged uses, eve
   assert.match(html, /Strongest dissent \u2014 GPT \(4\)/);
   assert.match(html, /GPT: no answer \(timed out\)/);
   assert.match(html, /Gemini: left out \(no key\)/);
-  assert.equal((html.match(/data-critics-argue=/g) || []).length, 2);       // (both uses are flagged)
+  // (both uses are flagged, but in this fixture no critic answered stock: nothing to argue out there)
+  assert.equal((html.match(/data-critics-argue=/g) || []).length, 1);
   assert.match(html, /Argue it out \u00b7 \u2248 \$0\.17/);
   assert.match(html, /data-critics-crop="fine_art"/);
   assert.ok(!html.includes("<b>house</b>") && html.includes("&lt;b&gt;house&lt;/b&gt;"));
@@ -92,7 +93,7 @@ test("panelHtml: the review side by side, flags, argue only on flagged uses, eve
   assert.match(panelHtml({ ...GOT, reviews: [] }, 0), /No review by the critics yet/);
   const argued = panelHtml({ ...GOT, reviews: [{ ...REVIEW, round2: [{ purpose: "fine_art", critics: [
     { provider: "anthropic", status: "ok", answers: [{ opposing_case: "The storm", would_change_if: "x", revised_score: null }] }] }] }] }, 0);
-  assert.equal((argued.match(/data-critics-argue=/g) || []).length, 1);    // (argued out: no second button)
+  assert.equal((argued.match(/data-critics-argue=/g) || []).length, 0);    // (argued out: no second button; stock unanswered)
   assert.match(argued, /Round 2<\/strong> \u2014 the opposing case: The storm/);
 });
 
@@ -252,4 +253,88 @@ test("a run announces every file of its shots, again when it ends; a shot no cri
   const status = page.els["ps-critics-status"].textContent;
   assert.match(status, /^1 shot reviewed/);
   assert.match(status, /b\.jpg: no critic answered \(Claude: 401/);
+});
+
+
+// ---- the 2.7.0 review's minors ----
+
+test("worksBest: every critic abstained says so", () => {
+  const abstained = { opinions: "three opinions", works_best: [],
+                      uses: [use("fine_art", [["anthropic", null], ["openai", null], ["google", null]])] };
+  assert.equal(worksBest(abstained), "Every critic abstained");
+  assert.equal(worksBest({ opinions: "no opinions", works_best: [], uses: [] }), "No critic answered");
+});
+
+test("the fallback reads (no finished edit), once", () => {
+  const html = panelHtml({ ...GOT, reviews: [{ ...REVIEW, rendition: { kind: "camera_preview", source: "DSC_0001.JPG",
+                                                                       fallback: "no finished edit" } }] }, 0);
+  assert.match(html, /\(no finished edit\)/);
+  assert.ok(!/no finished edit found/.test(html));
+});
+
+const TWO_ANSWERED = { ...REVIEW, critics: [REVIEW.critics[0], { ...REVIEW.critics[0], provider: "openai",
+                                                                  model: "cloud:openai/gpt-5.5" }] };
+
+test("Argue it out stays offered while a critic missed round 2", () => {
+  const missed = panelHtml({ ...GOT, reviews: [{ ...TWO_ANSWERED, round2: [{ purpose: "fine_art", critics: [
+    { provider: "anthropic", status: "ok", answers: [{ opposing_case: "a", would_change_if: "x", revised_score: null }] },
+    { provider: "openai", status: "missing", error: "overloaded", answers: [] }] }] }] }, 0);
+  assert.match(missed, /data-critics-argue="fine_art"/);
+  const all = panelHtml({ ...GOT, reviews: [{ ...TWO_ANSWERED, round2: [{ purpose: "fine_art", critics: [
+    { provider: "anthropic", status: "ok", answers: [{ opposing_case: "a", would_change_if: "x", revised_score: null }] },
+    { provider: "openai", status: "ok", answers: [{ opposing_case: "b", would_change_if: "x", revised_score: null }] }] }] }] }, 0);
+  assert.ok(!/data-critics-argue="fine_art"/.test(all));
+});
+
+test("arguing on an earlier review keeps that review shown", async () => {
+  const older = { ...REVIEW, id: "r0", created_at: "2026-12-20T09:15:00+00:00" };
+  const two = { ...GOT, reviews: [REVIEW, older] };
+  const { page, calls, show } = panelPage({ "/api/ai/critics?": two, "/api/ai/critics/argue": { job_id: "j9" },
+                                            "/api/status/j9": { status: "done", result: {} } });
+  show("/p/s/DSC_0001.JPG");
+  await settle();
+  const body = page.els["ps-viewer-critics-body"];
+  clickOn(body, { criticsReview: "1" });
+  await settle();
+  const shown = body.innerHTML;
+  clickOn(body, { criticsArgue: "fine_art" });
+  await settle(10);
+  assert.equal(calls.find((c) => c[1] === "/api/ai/critics/argue")[2].review_id, "r0");
+  assert.equal(body.innerHTML, shown);                                // (r0 still shown, not the latest)
+});
+
+test("shotCount: a RAW beside its JPG is one shot", () => {
+  assert.equal(shotCount(["a/raw/DSC_1.NEF", "a/jpg/DSC_1.JPG", "a/jpg/DSC_2.JPG"]), 2);
+  const pairs = [];
+  for (let i = 1; i <= 20; i++) pairs.push(`a/raw/DSC_${i}.NEF`, `a/jpg/DSC_${i}.JPG`);
+  assert.equal(shotCount(pairs), 20);
+  assert.equal(criticsButtonState(shotCount(pairs)).disabled, false);
+});
+
+test("the dialog says when capture details couldn't be read", async () => {
+  const { page } = openDialog({ "/api/ai/critics/estimate": { ...ESTIMATE, unread: 2 } });
+  await settle();
+  assert.match(page.els["ps-critics-status"].textContent,
+               /2 photos' capture details couldn't be read: their history is kept by file name/);
+});
+
+test("closing the dialog during a run leaves it going, and the panel hears when it ends", async () => {
+  let polls = 0;
+  const done = { status: "done", progress: {}, result: { spent: 0.1, stopped_at_cap: false, kept: true,
+    requests: { made: 3, needed: 3, cached: 0 }, shots: [{ show: "/p/s/a.jpg", files: ["/p/s/a.jpg"], review: { id: "r1" } }] } };
+  const { page, calls } = openDialog({
+    "/api/user_settings": (body) => (body ? { ...SETTINGS, ...body } : { ...SETTINGS, critics_consent: true }),
+    "/api/ai/critics": () => ({ job_id: "j4" }),
+    "/api/status/j4": () => (++polls < 2 ? { status: "running", progress: { anthropic: [0, 1] }, result: { shots: [null] } } : done),
+  });
+  const announced = [];
+  page.doc.addEventListener("ps:critics-updated", (ev) => announced.push(ev.detail.paths));
+  await settle();
+  page.els["ps-critics-go"].click();
+  await settle(4);
+  page.els["ps-critics-close"].click();
+  await new Promise((r) => setTimeout(r, 1100));
+  await settle();
+  assert.ok(!calls.some((c) => c[1].startsWith("/api/cancel/")));    // (still running: nothing stopped it)
+  assert.ok(announced.some((paths) => paths.includes("/p/s/a.jpg")));
 });

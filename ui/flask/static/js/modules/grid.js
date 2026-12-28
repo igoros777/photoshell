@@ -11,7 +11,7 @@
 
 import { createSelection } from "./selection.js";
 import { rankButtonState } from "./ranking.js";
-import { criticsButtonState } from "./critics.js";
+import { criticsButtonState, shotCount } from "./critics.js";
 import { escapeHtml, formatCount, middleEllipsis } from "./util.js";
 
 export const PER_PAGE = 200;
@@ -460,7 +460,10 @@ export function initGrid({ store, legacy, doc = document }) {
     const rank = bar.querySelector('[data-action="rank"]');
     if (rank) Object.assign(rank, rankButtonState(n));
     const critics = bar.querySelector('[data-action="critics"]');
-    if (critics) Object.assign(critics, criticsButtonState(n));
+    if (critics) {                        // (shots: a RAW beside its JPG is one; files not loaded yet count one each)
+      const known = list().filter((it) => selection.has(it.id));
+      Object.assign(critics, criticsButtonState(shotCount(known.map((it) => it.path)) + (n - known.length)));
+    }
     const nearlyButton = bar.querySelector('[data-action="nearly"]');
     if (nearlyButton) nearlyButton.disabled = n < 1;
     doc.dispatchEvent(new CustomEvent("ps:selection", { detail: { count: n } }));

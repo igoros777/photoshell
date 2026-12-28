@@ -62,6 +62,18 @@ export function capLine({ made, needed, cap }) {
   return `stopped at the ${dollars(cap)} cap: ${formatCount(made)} of ${formatCount(needed)} requests made`;
 }
 
+// How many shots ``paths`` are: a RAW beside its JPG (raw/ and jpg/ under one camera folder) is one shot
+export function shotCount(paths) {
+  const keys = new Set();
+  for (const path of paths || []) {
+    const parts = String(path).split(/[\\/]/);
+    const name = parts.pop() || "";
+    if (/^(raw|jpg|jpeg|dng)$/i.test(parts[parts.length - 1] || "")) parts.pop();
+    keys.add(`${parts.join("/")}/${name.replace(/\.[^.]+$/, "").toLowerCase()}`);
+  }
+  return keys.size;
+}
+
 export function criticsButtonState(count) {
   if (count > MAX_SHOTS) return { disabled: true, title: `Pick ${MAX_SHOTS} or fewer` };
   if (count < 1) return { disabled: true, title: "Select 1 to 20 photos to ask the critics" };
@@ -93,7 +105,10 @@ export function useRows(comparison, names = {}) {
 // "Works best for: Fine art (8 · 7 · 4)"; with one or two replies, it says so
 export function worksBest(comparison, names = {}) {
   const best = (comparison && comparison.works_best) || [];
-  if (!best.length) return "No critic answered";
+  if (!best.length) {
+    const scored = ((comparison && comparison.uses) || []).flatMap((u) => u.scores || []);
+    return scored.length ? "Every critic abstained" : "No critic answered";
+  }
   const parts = best.map((purpose) => {
     const u = comparison.uses.find((x) => x.purpose === purpose) || { scores: [] };
     const values = u.scores.map((s) => s.score).filter((v) => v != null).sort((a, b) => b - a);
@@ -165,7 +180,7 @@ function useHtml(row, review, models, cropHere) {
       ? ` <button type="button" class="ps-link-button" data-critics-crop="${e(row.purpose)}">show crop</button>`
       : ` <span class="ps-critics-eye">(a crop of the ${e(kindText((review.rendition || {}).kind))})</span>`}</div>` : ""}
     ${answered.map(([c, a]) => criticHtml(c, a, round2.find((r) => r.provider === c.provider), models)).join("")}
-    ${row.flagged && !round2.length ? `<button type="button" class="btn btn-sm btn-outline-secondary ps-critics-argue" data-critics-argue="${
+    ${row.flagged && round2.filter((r) => r.status === "ok").length < answered.length ? `<button type="button" class="btn btn-sm btn-outline-secondary ps-critics-argue" data-critics-argue="${
       e(row.purpose)}">Argue it out \u00b7 ${e(money(review.argue_estimate))}</button>` : ""}
   </section>`;
 }
@@ -182,7 +197,7 @@ export function panelHtml(data, index = 0, { shown = null, crop = false } = {}) 
   const names = r.brief && r.brief.custom ? { brief: r.brief.custom.name } : {};
   const c = r.comparison || { uses: [], missing: [], works_best: [] };
   const rendition = r.rendition || {};
-  const fallback = rendition.fallback ? ` (${rendition.fallback}: no finished edit found)` : "";
+  const fallback = rendition.fallback ? ` (${rendition.fallback})` : "";
   const missing = (r.critics || []).filter((m) => m.status !== "ok").map((m) => `<div class="ps-critics-missing">${
     e(label(m.provider))}: no answer (${e(m.error || "missing")})</div>`).join("");
   const left = (r.left_out || []).map((l) => `<div class="ps-critics-missing">${e(label(l.provider))}: left out (${
@@ -323,7 +338,8 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
     if (!keyed.length) why = "Add a key in Settings \u203a AI to ask the critics";
     else if (cost > est.cap + 1e-9) why = `${money(cost)} is over the ${dollars(est.cap)} cap (Settings \u203a AI \u203a Critics)`;
     else if (!usesChosen().length && !briefChosen()) why = "Choose at least one use";
-    status.textContent = [why, ...skipped].filter(Boolean).join(" \u00b7 ");
+    const unread = est.unread ? `${formatCount(est.unread)} ${est.unread === 1 ? "photo's" : "photos'"} capture details couldn't be read: their history is kept by file name` : "";
+    status.textContent = [why, ...skipped, unread].filter(Boolean).join(" \u00b7 ");
     go.disabled = !canAsk();
   }
 
@@ -378,6 +394,8 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
   async function ask() {
     if (!canAsk()) return;
     const mine = ++request;
+    const mineState = state;
+    const here = () => mine === request && state === mineState;     // (the dialog still shows this run)
     const run = body();
     const remember = { critics_uses: run.uses };
     if (!state.settings.critics_consent) remember.critics_consent = true;
@@ -398,23 +416,24 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
         const fresh = shots.filter((x) => !announced.has(x.show));
         fresh.forEach((x) => announced.add(x.show));
         if (fresh.length) doc.dispatchEvent(new CustomEvent("ps:critics-updated", { detail: { paths: filesOf(fresh) } }));
-        if (j.status === "running") status.textContent = `Asking the critics\u2026 ${progressText(j.progress)}`;
-      }, () => mine === request);
+        if (j.status === "running" && here()) status.textContent = `Asking the critics\u2026 ${progressText(j.progress)}`;
+      }, () => true);                     // (closing the dialog leaves the run going: it's paid for)
     } catch (err) {
-      if (mine !== request) return;
+      if (!here()) return;
       state.job = null;
       status.textContent = err.message;
       go.disabled = !canAsk();
       return;
     }
     if (!job) return;
-    state.job = null;
-    cancel.textContent = "Close";
-    go.hidden = true;
+    mineState.job = null;
     const result = job.result || {};
     const shots = (result.shots || []).filter(Boolean);
     // again at the end: round 2 ("also argue out") came after the shots were announced
     if (shots.length) doc.dispatchEvent(new CustomEvent("ps:critics-updated", { detail: { paths: filesOf(shots) } }));
+    if (!here()) return;
+    cancel.textContent = "Close";
+    go.hidden = true;
     const reviewed = shots.filter((x) => x.review && !x.failed).length;
     const parts = [`${plural(reviewed, "shot")} reviewed`, `spent ${money(result.spent)}`];
     if (job.status === "cancelled") parts.unshift("Stopped");
@@ -468,7 +487,7 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
     function render() {
       bodyEl.innerHTML = panelHtml(me.data, me.index, { shown: me.path, crop: !!onCrop });
     }
-    me.load = async (path) => {
+    me.load = async (path, keepId = null) => {
       me.path = path;
       me.index = 0;
       me.crop = null;
@@ -485,6 +504,7 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
       }
       if (mine !== me.request) return;
       me.data = data && data.reviews ? data : { reviews: [] };
+      if (keepId) me.index = Math.max(0, me.data.reviews.findIndex((r) => r.id === keepId));
       render();
     };
     bodyEl.addEventListener("click", async (ev) => {
@@ -543,7 +563,7 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
         } catch (err) {
           legacy.showToast(err.message, "danger");
         }
-        if (mine === me.request) me.load(me.path);
+        if (mine === me.request) me.load(me.path, review.id);      // (the review argued on stays shown)
       }
     });
     doc.addEventListener("ps:critics-updated", (ev) => {
