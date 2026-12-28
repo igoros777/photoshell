@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.1 — 2026-12-27
+
+### Smaller fixes from the last three releases' reviews
+- **Ask the critics:** Argue it out stays offered for a critic that missed round 2 (only it is asked again), and arguing on an earlier review keeps it shown; closing the dialog leaves a run going and the panels still update; the grid counts shots (a RAW beside its JPG is one); "Every critic abstained" and "(no finished edit)" say what happened; photos whose capture details couldn't be read are named in the dialog; round 2 for the social feed sees the feed-size copy too; a change to the request settings asks afresh (answers you have stay valid); an answer that was billed but unreadable counts against the cap; a finished-edit estimate no longer re-reads the shoot each time.
+- **One frame I nearly missed:** at the cap the reveal shows the reviews there are; a brief with ":" in its name works; over the cap says to choose 10 rounds or raise the cap; Escape in the why box leaves the box; a picture gone mid-round says so; a burst of look-alikes widens to ten minutes; a library inside a folder called panoramas isn't excluded; an unscored pick says so; Pano2 and Panorama1 count as merges; the social estimate includes the feed copy; bad requests are refused cleanly.
+- **Portfolio review:** click a frame worth another look to see it large, and open **Why the critics liked it**; near-duplicates of any kept frame are left out; stock and print folders match as words; pixel measures are kept when the cap stops the look; example pairs come from each shoot in turn; a review holds only the shoots you ticked.
+
 ## 2.9.0 — 2026-12-27
 
 ### Portfolio review

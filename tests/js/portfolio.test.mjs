@@ -410,7 +410,7 @@ test("a frame worth another look shown large; Escape closes it, not the report",
   assert.match(page.els["ps-portfolio-report-body"].innerHTML, /data-portfolio-large="/);
   page.els["ps-portfolio-report-body"].dispatch("click", on({ portfolioLarge: X.rep }, "[data-portfolio-large]"));
   assert.equal(page.els["ps-portfolio-large"].hidden, false);
-  assert.match(page.els["ps-portfolio-large-img"].src, /\/api\/thumbnail\?path=.*DSC_2553\.JPG&size=1600/);
+  assert.match(page.els["ps-portfolio-large-img"].src, /\/api\/thumbnail\?path=.*DSC_2553\.JPG&size=2000/);
   page.els["ps-portfolio-report"].dispatch("cancel", { preventDefault() {} });
   assert.equal(page.els["ps-portfolio-large"].hidden, true);
   assert.equal(page.els["ps-portfolio-report"].open, true);
