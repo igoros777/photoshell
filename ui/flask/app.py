@@ -2321,8 +2321,16 @@ def api_portfolio_reviews():
 
 
 def _nearly_shoot(value):
+    import nearly_run
     import raw_policy as _rp
-    return _rp.lib().shoot_of(_normalize_browser_path(value or ""))
+    if not isinstance(value, str) or not value:
+        raise nearly_run.RoundError("Open a shoot first", 400)
+    return _rp.lib().shoot_of(_normalize_browser_path(value))
+
+
+def _nearly_body():
+    body = request.get_json(silent=True)
+    return body if isinstance(body, dict) else {}
 
 
 def _nearly_error(exc):
@@ -2353,7 +2361,7 @@ def _nearly_critics_job(plan, on_done):
 def api_nearly_round():
     """Show round n: {path, session, round} → {round, total, use, critics_job, skipped} (nothing naming a file)."""
     import nearly_run
-    body = request.get_json(silent=True) or {}
+    body = _nearly_body()
     try:
         return jsonify(nearly_run.show_round(_nearly_shoot(body.get("path")), body.get("session"), body.get("round"),
                                              _nearly_critics_job))
@@ -2383,7 +2391,7 @@ def api_nearly_picture():
 def api_nearly_vote():
     """{path, session, round, vote: a|b|same, why} → the reveal (409 before the round is shown or after a vote)."""
     import nearly_run
-    body = request.get_json(silent=True) or {}
+    body = _nearly_body()
     try:
         return jsonify(nearly_run.vote(_nearly_shoot(body.get("path")), body.get("session"), body.get("round"),
                                        body.get("vote"), body.get("why")))
@@ -2409,7 +2417,7 @@ def api_nearly_reveal():
 def api_nearly_outcome():
     """{path, session, round, kind, on, note?} → the round's outcomes."""
     import nearly_run
-    body = request.get_json(silent=True) or {}
+    body = _nearly_body()
     if not isinstance(body.get("on"), bool):
         return jsonify({"error": "on is true or false"}), 400
     try:

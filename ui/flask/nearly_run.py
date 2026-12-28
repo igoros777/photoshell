@@ -120,6 +120,8 @@ def plan_session(body, normalize=os.path.abspath):
     if isinstance(bits, bool) or not isinstance(bits, int) or not 0 <= bits <= 64:
         raise critics_run.PlanError("The similarity is 0 to 64 bits")
     selection = body.get("selection")
+    if selection is not None and not isinstance(selection, list):
+        raise critics_run.PlanError("The selection is a list of photos")
     if selection is not None:
         selection = [normalize(p) for p in selection if isinstance(p, str)]
     library = body.get("library") if isinstance(body.get("library"), str) and body.get("library") else None
@@ -177,9 +179,10 @@ def estimate_session(plan):
         try:
             shot, = critics_shots.shots_for([pick["show"]])
             r = critics_shots.rendition(shot, "camera_preview", False)
-            prompt = critics.round1_prompt([texts], r["width"], r["height"], False)
+            social = plan["use"]["id"] == "social"          # (the feed-size copy goes too)
+            prompt = critics.round1_prompt([texts], r["width"], r["height"], social)
             for c in asked:
-                each = critics_run.request_estimate(c["model"], prompt, 1, False, plan["shoot"])
+                each = critics_run.request_estimate(c["model"], prompt, 1, social, plan["shoot"])
                 cost += each                                                    # (the challenger)
                 if not critics_store.cached(shot["shoot"], r["hash"], bh, c["model"], critics_run.version_of(c["model"])):
                     cost += each                                                # (the pick, unless answered)
@@ -248,7 +251,10 @@ def start_session(plan, hooks, score=None):
                 shots_of[folder] = []
         shots = shots_of[folder]
         shot = next((s for s in shots if s["show"] == pick["show"]), None)
-        short = nearly.shortlist(shot, shots, picks_set, plan["gap"], plan["bits"]) if shot else []
+        if not shot or not shot.get("hash") or shot.get("time") is None or shot.get("error"):
+            skipped.append({"show": _rel(shoot, pick["show"]), "reason": "its frames couldn't be scored"})
+            continue
+        short = nearly.shortlist(shot, shots, picks_set, plan["gap"], plan["bits"])
         if not short:
             skipped.append({"show": _rel(shoot, pick["show"]), "reason": "no different frame nearby"})
             continue
@@ -305,10 +311,14 @@ def _side():
 
 def _the_round(shoot, session_id, n):
     import nearly_store
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise RoundError("A round is a number", 400)
+    if not isinstance(session_id, str):
+        raise RoundError("No such session in this shoot", 400)
     session = nearly_store.session(shoot, session_id)
     if session is None:
         raise RoundError("No such session in this shoot", 404)
-    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= len(session["rounds"]):
+    if not 1 <= n <= len(session["rounds"]):
         raise RoundError("No round %s in this session" % n, 404)
     return session, session["rounds"][n - 1]
 

@@ -23,7 +23,7 @@ MERGE_TOKENS = {"pano", "panorama", "hdr"}
 def merge_marked(path):
     """Whether an export's name says it was made from several frames (a panorama or an HDR merge)."""
     stem = os.path.splitext(os.path.basename(path))[0].casefold()
-    return any(token in MERGE_TOKENS for token in re.split(r"[_\-. ]+", stem))
+    return any(token.rstrip("0123456789") in MERGE_TOKENS for token in re.split(r"[_\-. ]+", stem))
 
 
 def _norm(path):
@@ -114,7 +114,12 @@ def _floor(values):
 
 
 def _outside(path):
-    return any(part.casefold() in NEVER_FROM for part in path.split(os.sep))
+    """Whether a frame is under _rejects/ or panoramas/ — below the shoot's originals/ (a library that happens to sit in
+    a folder called panoramas isn't); a path without originals/ is looked at whole."""
+    parts = [p.casefold() for p in re.split(r"[\\/]+", path) if p]
+    if "originals" in parts:
+        parts = parts[len(parts) - parts[::-1].index("originals"):]
+    return any(part in NEVER_FROM for part in parts)
 
 
 def shortlist(pick, shots, picks, gap=5, bits=10, window=WINDOW, most=SHORTLIST_MAX, widen_below=WIDEN_BELOW):
@@ -137,19 +142,19 @@ def shortlist(pick, shots, picks, gap=5, bits=10, window=WINDOW, most=SHORTLIST_
         kept = [s for s in group if s["sharpness"] >= floor]
         return sorted(kept, key=lambda s: (abs(s["time"] - pick["time"]), s["show"]))
 
+    def different(candidates, out):
+        for s in candidates:
+            if all(cull.hamming(s["hash"], o["hash"]) > bits for o in out):
+                out.append(s)
+        return out
+
     burst = next((b for b in bursts(shots, gap) if any(s["show"] == pick["show"] for s in b)), [pick])
-    ordered = nearest([s for s in burst if eligible(s)])
-    if len(ordered) < widen_below:
+    out = different(nearest([s for s in burst if eligible(s)]), [])
+    if len(out) < widen_below:          # (decided after the look-alikes are left out: a burst of them widens)
         in_burst = {s["show"] for s in burst}
-        ordered += nearest([s for s in shots if eligible(s) and s["show"] not in in_burst
-                            and abs(s["time"] - pick["time"]) <= window])
-    out = []
-    for s in ordered:
-        if all(cull.hamming(s["hash"], o["hash"]) > bits for o in out):
-            out.append(s)
-            if len(out) == most:
-                break
-    return out
+        out = different(nearest([s for s in shots if eligible(s) and s["show"] not in in_burst
+                                 and abs(s["time"] - pick["time"]) <= window]), out)
+    return out[:most]
 
 
 # ---------------------------------------------------------------------------
