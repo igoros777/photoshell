@@ -87,7 +87,8 @@ def bursts_of(shoot, gap=5, bits=10, include_rejects=False, library=None, groups
                                                                   s.get("sharpness") or 0))
             out.append({"shoot": shoot, "folder": folder, "frames": [s["show"] for s in scene],
                         "rep": rep["show"], "kept": bool(kept), "rejects": rejects,
-                        "sharpness": rep.get("sharpness"), "time": rep.get("time"), "hash": rep.get("hash")})
+                        "sharpness": rep.get("sharpness"), "time": rep.get("time"), "hash": rep.get("hash"),
+                        "hashes": [s["hash"] for s in scene if s.get("hash")]})
     return out
 
 
@@ -203,6 +204,15 @@ def _value(traits, rep, trait):
     return None if source is None else source.get(trait)
 
 
+def _round_robin(groups):
+    """[[a1, a2], [b1]] → [[a1], [b1], [a2]]: one from each group in turn."""
+    out, i = [], 0
+    while any(i < len(g) for g in groups):
+        out += [[g[i]] for g in groups if i < len(g)]
+        i += 1
+    return out
+
+
 def pattern(bursts, traits, portfolio=None):
     """Per trait value: its share among the bursts shot and among the kept ones (each with its count and
     denominator: the bursts measured for that trait), compared within shoots — the kept count expected if keeping
@@ -247,7 +257,11 @@ def pattern(bursts, traits, portfolio=None):
                 continue
             pairs = []
             if flag == "kept":
+                by_shoot = {}
                 for k in kept_with:
+                    by_shoot.setdefault(k["shoot"], []).append(k)
+                turns = [k for row in _round_robin(list(by_shoot.values())) for k in row]
+                for k in turns:
                     others = [b for b in measured if b["shoot"] == k["shoot"] and not b["kept"]
                               and _value(traits, b["rep"], trait) != value and b.get("time") is not None]
                     if others and k.get("time") is not None:
@@ -311,7 +325,7 @@ def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST
     sharpest — at most ``per_shoot`` per shoot and no two within ``bits``.
     Each a copy of its burst with "why" ("departure", "other_use", "sharp") and "lacks"."""
     import cull
-    kept_hashes = [b["hash"] for b in bursts if b["kept"] and b.get("hash")]
+    kept_hashes = [h for b in bursts if b["kept"] for h in (b.get("hashes") or [b.get("hash")]) if h]
     floors = {}
     for b in bursts:
         if b.get("sharpness") is not None:
@@ -425,6 +439,13 @@ _PHOTO_EXT = (".jpg", ".jpeg", ".tif", ".tiff", ".png", ".heic", ".webp")
 _DESTINATIONS = (("social", "processed/social"), ("stock", "a stock folder"), ("large_print", "a print folder"))
 
 
+def _word(pattern, text):
+    """``pattern`` as a word of ``text`` (only letters around it count: "adobe_stock", "prints" yes; "blueprints",
+    "sprint" no)."""
+    import re
+    return re.search(r"(?<![a-z])%s(?![a-z])" % pattern, text) is not None
+
+
 def _copies(processed):
     """{destination: the photo names (lowercase stems) under it} in one walk of a shoot's processed folder."""
     out = {u: set() for u, _ in _DESTINATIONS}
@@ -434,9 +455,9 @@ def _copies(processed):
         stems = {os.path.splitext(f)[0].lower() for f in files if f.lower().endswith(_PHOTO_EXT)}
         if rel == "social" or rel.startswith("social/"):
             out["social"] |= stems
-        if "stock" in rel:
+        if _word("stock", rel):
             out["stock"] |= stems
-        if "print" in rel:
+        if _word("prints?", rel):
             out["large_print"] |= stems
     return out
 

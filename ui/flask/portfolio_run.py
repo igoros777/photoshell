@@ -55,6 +55,16 @@ class TraitsCache:
         found = self.by_hash.get(h)
         return found if self._usable(found, local) else None
 
+    def local_of(self, path, h):
+        """The pixel measures kept for this file or picture, even without the look (the cap stopped it)."""
+        try:
+            st = os.stat(path)
+            found = self.by_file.get((os.path.relpath(path, self.folder), (st.st_size, st.st_mtime_ns)))
+        except OSError:
+            found = None
+        found = found if found and found.get("local") else self.by_hash.get(h)
+        return (found or {}).get("local")
+
     def add(self, path, h, record):
         try:
             st = os.stat(path)
@@ -105,7 +115,9 @@ def measure(path, folder, settings, budget, local=True, cache=None):
     if found:
         return dict(found, cost=0.0, cached=True)
     small = _small(rendition["jpeg"], portfolio.SEEN_EDGE)
-    record = {"local": portfolio.local_traits(small) if local else None, "seen": None, "error": None, "model": None,
+    known = cache.local_of(path, h) if local else None                 # (measured before the cap stopped the look)
+    record = {"local": (known or portfolio.local_traits(small)) if local else None, "seen": None, "error": None,
+              "model": None,
               "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     cost = 0.0
     model = nearly_run.chooser_model(settings)
@@ -131,8 +143,7 @@ def measure(path, folder, settings, budget, local=True, cache=None):
                 record["error"] = "invalid answer: %s" % exc
             finally:
                 budget.end(each, cost)
-    if record["error"] not in ("cancelled", "stopped at the cap"):
-        cache.add(path, h, record)
+    cache.add(path, h, record)            # (without the look, kept for its pixel measures: the look is asked next time)
     if own:
         cache.flush()
     return dict(record, hash=h, cost=cost, cached=False)

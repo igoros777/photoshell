@@ -2238,7 +2238,7 @@ def _portfolio_launch(plan, steps, work):
         return None, (jsonify({"error": "A portfolio review is already running for this folder",
                                "job_id": running["id"]}), 409)
     try:          # (a shared hold: a run that renames or moves the shoots' photos waits, as for the Cull)
-        job_id = job_manager.create("portfolio", steps, folder=plan["path"], lock="shared")
+        job_id = job_manager.create("portfolio", steps, folder=os.path.commonpath(plan["shoots"]), lock="shared")
     except FolderBusy as busy:
         return None, _busy_response(busy)
     import critics_run
