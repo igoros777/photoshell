@@ -125,6 +125,7 @@ def measure(path, folder, settings, budget, local=True, cache=None):
                 cost = critics_run.actual_cost(model, out["usage"])
                 record["seen"] = portfolio.validate_seen(out["json"])
             except lib.CloudError as exc:
+                cost = critics_run._billed(model, exc)[1]  # (an answer that wasn't JSON is billed all the same)
                 record["error"] = lib.scrub(str(exc), key)
             except critics.InvalidAnswer as exc:
                 record["error"] = "invalid answer: %s" % exc
@@ -184,7 +185,8 @@ def contrast(kept_path, other_path, use_texts, settings, budget, rng=None, folde
         cost = critics_run.actual_cost(model, out["usage"])
         a_better, b_offers = portfolio.validate_contrast(out["json"])
     except lib.CloudError as exc:
-        return {"fallback": lib.scrub(str(exc), key), "model": model}
+        cost = critics_run._billed(model, exc)[1]          # (an answer that wasn't JSON is billed all the same)
+        return {"fallback": lib.scrub(str(exc), key), "model": model, "cost": cost}
     except critics.InvalidAnswer as exc:
         return {"fallback": "invalid answer: %s" % exc, "model": model, "cost": cost}
     finally:

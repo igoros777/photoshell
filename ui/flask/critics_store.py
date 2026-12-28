@@ -15,6 +15,7 @@ touches a photo.
 """
 
 import os
+import threading
 import uuid
 from datetime import datetime, timezone
 
@@ -43,6 +44,34 @@ def _empty():
 def _read(shoot, strict=False):
     """(data, damaged): the shoot's reviews (see shoot_store.read)."""
     return shoot_store.read(store_path(shoot), _empty, "reviews", strict)
+
+
+_READS = {}                 # path -> (stamp, data): a shoot's file parsed once per change, not per shot and critic
+_READS_MAX = 64
+_reads_lock = threading.Lock()
+
+
+def _read_cached(shoot):
+    """The shoot's reviews for a lookup (never changed by the caller): parsed again only once the file changes."""
+    path = store_path(shoot)
+    try:
+        st = os.stat(path)
+        stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except OSError:
+        stamp = None
+    if stamp is not None:
+        with _reads_lock:
+            hit = _READS.get(path)
+        if hit and hit[0] == stamp:
+            return hit[1]
+    data, _ = _read(shoot)
+    if stamp is not None:
+        with _reads_lock:
+            _READS.pop(path, None)
+            _READS[path] = (stamp, data)
+            while len(_READS) > _READS_MAX:
+                _READS.pop(next(iter(_READS)))
+    return data
 
 
 def _change(shoot, fn):
@@ -104,14 +133,14 @@ def reviews_for(shoot, key, rel_path):
 
 def cached(shoot, rendition_hash, brief_hash, model, prompt_version):
     """A kept answer to the same question (any shot in the shoot: the same picture, uses, model and prompt
-    version), or None. Only answers ("ok"), never a missing one."""
-    data, _ = _read(shoot)
+    version: the critic's own, else the review's), or None. Only answers ("ok"), never a missing one."""
+    data = _read_cached(shoot)
     for r in reversed(data["reviews"]):
-        if ((r.get("rendition") or {}).get("hash") != rendition_hash or r.get("brief_hash") != brief_hash
-                or r.get("prompt_version") != prompt_version):
+        if (r.get("rendition") or {}).get("hash") != rendition_hash or r.get("brief_hash") != brief_hash:
             continue
         for critic in r.get("critics") or []:
-            if critic.get("model") == model and critic.get("status") == "ok":
+            if (critic.get("model") == model and critic.get("status") == "ok"
+                    and (critic.get("prompt_version") or r.get("prompt_version")) == prompt_version):
                 return dict(critic, from_review=r.get("id"))
     return None
 
@@ -119,7 +148,7 @@ def cached(shoot, rendition_hash, brief_hash, model, prompt_version):
 def costs(shoot, model, uses):
     """What ``model``'s answers for ``uses`` uses cost in this shoot (round 1, asked, not reused): the
     estimate's evidence once there are a few."""
-    data, _ = _read(shoot)
+    data = _read_cached(shoot)
     return [c["cost"] for r in data["reviews"] for c in r.get("critics") or []
             if c.get("model") == model and c.get("status") == "ok" and not c.get("cached")
             and len(c.get("answers") or []) == uses and isinstance(c.get("cost"), (int, float))]
@@ -127,13 +156,13 @@ def costs(shoot, model, uses):
 
 def cached_round2(shoot, review_id, purpose, model, peer_hash):
     """A kept round-2 answer of ``model`` for this review's use, given the same peers, or None."""
-    found = review(shoot, review_id)
+    found = next((r for r in _read_cached(shoot)["reviews"] if r.get("id") == review_id), None)
     for entry in (found or {}).get("round2") or []:
         if entry.get("purpose") != purpose:
             continue
         for critic in entry.get("critics") or []:
             if critic.get("model") == model and critic.get("status") == "ok" and critic.get("peer_hash") == peer_hash:
-                return critic
+                return dict(critic)
     return None
 
 

@@ -20,6 +20,7 @@ import io
 import os
 import re
 import threading
+import time
 
 import ai_keys
 import copies
@@ -219,7 +220,8 @@ def shots_for(paths):
         else:
             key = shot_key(shot["show"], key)
         out.append({"show": shot["show"], "files": shot["files"], "shoot": _shoot(shot["show"]), "key": key,
-                    "size": _size(records.get(shot["show"]))})
+                    "size": _size(records.get(shot["show"])),
+                    "unread": not any(records.get(f) for f in shot["files"])})
     return out
 
 
@@ -253,10 +255,13 @@ def _tree_of(cache, folder):
     return cache[key]
 
 
-def _tree(folder):
-    """The photo files under ``folder`` (no hidden folders, _rejects/ or Blur output), sorted."""
+def _tree(folder, walked=None):
+    """The photo files under ``folder`` (no hidden folders, _rejects/ or Blur output), sorted. ``walked``: a list
+    that collects every folder looked into."""
     out = []
     for parent, dirs, files in os.walk(folder):
+        if walked is not None:
+            walked.append(parent)
         names = set(dirs)
         dirs[:] = sorted(d for d in dirs if not skip_folder(d, names, parent, include_originals=True))
         out += [os.path.join(parent, n) for n in sorted(files) if _is_photo(n)]
@@ -267,18 +272,51 @@ class _Index:
     """One shoot's processed/ or originals/ tree with each file's capture key and size."""
 
     def __init__(self, folder):
-        self.files = _tree(folder) if os.path.isdir(folder) else []
+        self.dirs = []
+        self.files = _tree(folder, self.dirs) if os.path.isdir(folder) else []
         records = _records(self.files)
         self.key = {f: capture_key(records.get(f)) for f in self.files}
         self.size = {f: _size(records.get(f)) for f in self.files}
 
 
+_INDEXES = {}               # folder -> (its folders' times, when, _Index): an estimate after an estimate re-walks nothing
+_INDEX_TTL = 600
+_INDEX_MAX = 64
+_index_locks = {}
+_indexes_lock = threading.Lock()
+
+
+def _stamp(dirs):
+    out = []
+    for d in dirs:
+        try:
+            out.append(os.stat(d).st_mtime_ns)
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
 def _index(cache, folder):
-    if cache is None:
-        return _Index(folder)
-    if folder not in cache:
-        cache[folder] = _Index(folder)
-    return cache[folder]
+    """The folder's index: remembered while none of its folders has changed (a file added, removed or renamed
+    changes its folder's time), at most _INDEX_TTL seconds; built once at a time per folder."""
+    if cache is not None and folder in cache:
+        return cache[folder]
+    with _indexes_lock:
+        lock = _index_locks.setdefault(folder, threading.Lock())
+    with lock:
+        hit = _INDEXES.get(folder)
+        if hit and time.time() - hit[1] < _INDEX_TTL and hit[0] == _stamp(hit[2].dirs):
+            index = hit[2]
+        else:
+            index = _Index(folder)
+            with _indexes_lock:
+                _INDEXES.pop(folder, None)
+                _INDEXES[folder] = (_stamp(index.dirs), time.time(), index)
+                while len(_INDEXES) > _INDEX_MAX:
+                    _INDEXES.pop(next(iter(_INDEXES)))
+    if cache is not None:
+        cache[folder] = index
+    return index
 
 
 def _best_export(found, index):
@@ -378,6 +416,15 @@ def _jpeg(img, quality):
     return out.getvalue()
 
 
+def feed_of(data):
+    """The picture at feed size (FEED_EDGE px), as the social use is also shown."""
+    from PIL import Image
+    img = Image.open(io.BytesIO(data))
+    img.thumbnail((FEED_EDGE, FEED_EDGE), Image.Resampling.LANCZOS)
+    img.info = {}
+    return _jpeg(img, ai_keys.cloud_lib().JPEG_QUALITY)
+
+
 def rendition(shot, kind, social, cache=None):
     """The picture judged: {"kind", "source", "hash", "width", "height", "jpeg", "feed"} (``feed`` the same
     frame at 400 px for the social use, else None; width/height the source's pixel size). NoRendition
@@ -398,13 +445,7 @@ def rendition(shot, kind, social, cache=None):
         data = _prepare(lib, source)
     except lib.ImageUnavailable as exc:
         raise NoRendition(str(exc)) from None
-    feed = None
-    if social:
-        from PIL import Image
-        img = Image.open(io.BytesIO(data))
-        img.thumbnail((FEED_EDGE, FEED_EDGE), Image.Resampling.LANCZOS)
-        img.info = {}
-        feed = _jpeg(img, lib.JPEG_QUALITY)
+    feed = feed_of(data) if social else None
     width, height = _size(_records([source]).get(os.path.normpath(source)))
     if not width:
         from PIL import Image

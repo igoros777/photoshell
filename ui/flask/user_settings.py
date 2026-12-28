@@ -86,7 +86,8 @@ def _critics_error(key, value):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.01 <= value <= 100:
             return "%s is an amount from 0.01 to 100 (USD)" % key
     elif key == "critics_uses":
-        if not isinstance(value, list) or len(set(value)) != len(value):
+        if (not isinstance(value, list) or not all(isinstance(u, str) for u in value)
+                or len(set(value)) != len(value)):
             return "critics_uses is a list of uses"
         for use in value:
             if use not in critics.USES or not critics.USES[use]["enabled"]:
@@ -104,7 +105,7 @@ def _critics_error(key, value):
             if name.strip().casefold() in names:
                 return "two briefs are called %s" % name.strip()
             names.add(name.strip().casefold())
-            if brief.get("aspect", "free") not in critics.ASPECTS:
+            if not isinstance(brief.get("aspect", "free"), str) or brief.get("aspect", "free") not in critics.ASPECTS:
                 return "a brief's aspect ratio is one of %s" % ", ".join(critics.ASPECTS)
             for field in ("audience", "placement", "must"):
                 text = brief.get(field, "")

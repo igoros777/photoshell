@@ -14,6 +14,18 @@ import json
 import math
 
 PROMPT_VERSION = "critics-1"
+# The request settings the answers kept under PROMPT_VERSION were given with: a change to them is a new version.
+REQUEST_BASELINE = {"purpose": "critics", "reasoning": "medium", "image_detail": "high", "max_tokens": 16000}
+THINKING_BASELINE = {"cloud:google/gemini-3.8-flash": "medium", "cloud:google/gemini-3.1-pro-preview": "medium"}
+
+
+def prompt_version(model, request, thinking):
+    """The version an answer is kept under: PROMPT_VERSION with today's request settings and the model's thinking
+    level, else PROMPT_VERSION plus a short hash of them (a changed setting asks afresh; kept answers stay valid)."""
+    if request == REQUEST_BASELINE and thinking == THINKING_BASELINE.get(model):
+        return PROMPT_VERSION
+    canonical = json.dumps({"request": request, "thinking": thinking}, sort_keys=True, separators=(",", ":"))
+    return "%s+%s" % (PROMPT_VERSION, hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8])
 
 # The brief's table ("Rate fitness for the intended use"), verbatim
 USES = {
@@ -165,7 +177,7 @@ def round1_prompt(texts, width, height, social):
         SHARED_PROMPT,
         VISTA_LINES,
         "",
-        "The picture is shown whole and upright. The original's size in pixels: %d \u00d7 %d (%s)."
+        "The picture is shown whole and upright. The picture's size in pixels: %d \u00d7 %d (%s)."
         % (width or 0, height or 0, aspect_text(width, height)),
     ]
     if social:

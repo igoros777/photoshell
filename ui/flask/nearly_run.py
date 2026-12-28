@@ -66,7 +66,8 @@ def choose(candidates, texts, settings, budget):
         cost = critics_run.actual_cost(model, out["usage"])
         index, reason = nearly.validate_choice(out["json"], len(sent))
     except lib.CloudError as exc:
-        return {"index": 0, "fallback": lib.scrub(str(exc), key), "model": model}
+        cost = critics_run._billed(model, exc)[1]          # (an answer that wasn't JSON is billed all the same)
+        return {"index": 0, "fallback": lib.scrub(str(exc), key), "model": model, "cost": cost}
     except critics.InvalidAnswer as exc:
         return {"index": 0, "fallback": "invalid answer: %s" % exc, "model": model, "cost": cost}
     finally:
@@ -180,7 +181,7 @@ def estimate_session(plan):
             for c in asked:
                 each = critics_run.request_estimate(c["model"], prompt, 1, False, plan["shoot"])
                 cost += each                                                    # (the challenger)
-                if not critics_store.cached(shot["shoot"], r["hash"], bh, c["model"], critics.PROMPT_VERSION):
+                if not critics_store.cached(shot["shoot"], r["hash"], bh, c["model"], critics_run.version_of(c["model"])):
                     cost += each                                                # (the pick, unless answered)
         except (critics_shots.NoRendition, ValueError, OSError):
             pass

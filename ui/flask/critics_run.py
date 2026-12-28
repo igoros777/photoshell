@@ -166,7 +166,7 @@ def estimate(plan):
         prompt = critics.round1_prompt(plan["texts"], rendition["width"], rendition["height"], plan["social"])
         for critic in asked:
             if critics_store.cached(shot["shoot"], rendition["hash"], plan["brief_hash"], critic["model"],
-                                    critics.PROMPT_VERSION):
+                                    version_of(critic["model"])):
                 cached += 1
                 continue
             new += 1
@@ -174,7 +174,8 @@ def estimate(plan):
             cost += each
             round2 += len(plan["ids"]) * round2_request_estimate(critic["model"])
     return {"shots": shots, "requests": {"new": new, "cached": cached}, "cost": cost,
-            "cap": plan["settings"]["critics_cap"], "providers": plan["critics"], "round2_max": round(round2, 4)}
+            "cap": plan["settings"]["critics_cap"], "providers": plan["critics"], "round2_max": round(round2, 4),
+            "unread": sum(1 for s in plan["shots"] if s.get("unread"))}
 
 
 # ---------------------------------------------------------------------------
@@ -237,10 +238,27 @@ def _rel(shoot, path):
     return os.path.relpath(path, shoot)
 
 
+def _request():
+    return dict(REQUEST_SETTINGS, max_tokens=ai_keys.cloud_lib().CRITICS_MAX_TOKENS)
+
+
+def version_of(model):
+    """The version a critic's answer is kept under (critics.prompt_version: the request settings and the model's
+    thinking level)."""
+    params = (ai_keys.cloud_lib().MODELS.get(model) or {}).get("params") or {}
+    return critics.prompt_version(model, _request(), params.get("critics_thinking_level"))
+
+
+def _billed(model, exc):
+    """(usage, cost) of a failed request that was billed anyway (an answer that wasn't the JSON asked for)."""
+    usage = getattr(exc, "usage", None)
+    return usage, (actual_cost(model, usage) if usage else 0.0)
+
+
 def _entry(critic, status, error=None, answers=None, usage=None, cost=0.0):
     return {"provider": critic["provider"], "model": critic["model"], "round": 1, "at": _now(), "status": status,
-            "error": error, "answers": answers or [], "usage": usage, "cost": cost,
-            "settings": dict(REQUEST_SETTINGS, max_tokens=ai_keys.cloud_lib().CRITICS_MAX_TOKENS)}
+            "error": error, "answers": answers or [], "usage": usage, "cost": cost, "settings": _request(),
+            "prompt_version": version_of(critic["model"])}
 
 
 class _Run:
@@ -292,7 +310,7 @@ class _Run:
             return None
         shot, rendition = self.plan["shots"][i], prep["rendition"]
         hit = critics_store.cached(shot["shoot"], rendition["hash"], self.plan["brief_hash"], critic["model"],
-                                   critics.PROMPT_VERSION)
+                                   version_of(critic["model"]))
         if hit:
             with self.lock:
                 self.reused += 1
@@ -317,7 +335,8 @@ class _Run:
             except critics.InvalidAnswer as exc:
                 entry = _entry(critic, "missing", "invalid answer: %s" % exc, usage=out["usage"], cost=cost)
         except lib.CloudError as exc:
-            entry = _entry(critic, "missing", lib.scrub(str(exc), key))
+            usage, cost = _billed(critic["model"], exc)
+            entry = _entry(critic, "missing", lib.scrub(str(exc), key), usage=usage, cost=cost)
         finally:
             self.budget.end(each, entry["cost"] if entry else 0.0)
         return entry
@@ -509,7 +528,7 @@ class ArgueError(Exception):
 def _round2_entry(critic, status, peer, error=None, answer=None, usage=None, cost=0.0):
     return {"provider": critic["provider"], "model": critic["model"], "round": 2, "at": _now(), "status": status,
             "error": error, "peer_hash": peer, "answers": [answer] if answer else [], "usage": usage, "cost": cost,
-            "settings": dict(REQUEST_SETTINGS, max_tokens=ai_keys.cloud_lib().CRITICS_MAX_TOKENS)}
+            "settings": _request()}
 
 
 def _picture_of(shoot, review):
@@ -565,7 +584,9 @@ def argue_use(shoot, review, purpose, budget, hooks, rng=None):
         prompt = critics.round2_prompt(texts, own, view)
         entry = None
         try:
-            out = lib.ask(critic["model"], key, [data], prompt, schema=critics.round2_schema(purpose),
+            images = [data] + ([("The same frame at feed size (400 px):", critics_shots.feed_of(data))]
+                               if purpose == "social" else [])
+            out = lib.ask(critic["model"], key, images, prompt, schema=critics.round2_schema(purpose),
                           max_tokens=lib.CRITICS_MAX_TOKENS, purpose="critics")
             cost = actual_cost(critic["model"], out["usage"])
             try:
@@ -575,7 +596,8 @@ def argue_use(shoot, review, purpose, budget, hooks, rng=None):
                 entry = _round2_entry(critic, "missing", peer, "invalid answer: %s" % exc, usage=out["usage"],
                                       cost=cost)
         except lib.CloudError as exc:
-            entry = _round2_entry(critic, "missing", peer, lib.scrub(str(exc), key))
+            usage, cost = _billed(critic["model"], exc)
+            entry = _round2_entry(critic, "missing", peer, lib.scrub(str(exc), key), usage=usage, cost=cost)
         finally:
             budget.end(each, entry["cost"] if entry else 0.0)
         with lock:

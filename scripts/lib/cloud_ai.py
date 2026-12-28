@@ -66,6 +66,7 @@ class CloudError(Exception):
 
     def __init__(self, message, status=None, retryable=False):
         super().__init__(message)
+        self.usage = None                   # (an answer that came back, was billed, but wasn't the JSON asked for)
         self.status = status
         self.retryable = retryable
 
@@ -284,7 +285,12 @@ def ask(model_id, key, images, text, *, schema=None, max_tokens=1024, purpose="a
         raise CloudError("No %s key: add one in Settings \u203a AI" % PROVIDER_LABELS[provider])
     params = (MODELS.get(model_id) or {}).get("params") or {}
     out, usage = _ASK[provider](model, key, images, text, schema, max_tokens, params, purpose)
-    return {"text": out, "json": _json_of(out) if schema else None, "usage": usage}
+    try:
+        parsed = _json_of(out) if schema else None
+    except CloudError as exc:
+        exc.usage = usage                   # (billed all the same: the caller counts it)
+        raise
+    return {"text": out, "json": parsed, "usage": usage}
 
 
 def list_models(provider, key):
