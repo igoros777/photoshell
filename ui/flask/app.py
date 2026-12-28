@@ -3655,7 +3655,8 @@ def api_thumbnail():
     except OSError:
         return jsonify({"error": "File not found"}), 404
     cache = thumbs.default_cache()
-    key = cache.key(filepath, st, "%du" % size)       # "u": upright (2.4); older, unturned entries aren't used
+    # "u": upright (2.4); "u2": above 1600 px also turned by the JPEG's Orientation (2.9.1): older entries aren't used
+    key = cache.key(filepath, st, ("%du2" if size > 1600 else "%du") % size)
     if key in request.if_none_match:
         resp = app.response_class(status=304)
         resp.set_etag(key)
@@ -3679,6 +3680,11 @@ def api_thumbnail():
         if ext in (".jpg", ".jpeg") and st.st_size < 5 * 1024 * 1024:
             return _send(filepath, "image/jpeg")
         data = _pillow_thumbnail(filepath, size)
+        if size > 1600 and _long_edge(data) < 1600:
+            # (a RAW Pillow can't read, or reads only as its small thumbnail: the camera's own preview is larger)
+            preview = _thumbnail_bytes(filepath, 1600)
+            if preview is not None and _long_edge(preview) > _long_edge(data):
+                data = _upright_preview(filepath, preview)
     if data is not None:
         try:
             cache.put(key, data)
@@ -3756,11 +3762,25 @@ def _upright_preview(filepath, data):
         return data
 
 
+def _long_edge(data):
+    """The longer side of JPEG bytes in pixels (0 for None or what doesn't decode)."""
+    if not data:
+        return 0
+    try:
+        from PIL import Image
+        return max(Image.open(io.BytesIO(data)).size)
+    except Exception:
+        return 0
+
+
 def _pillow_thumbnail(filepath, size):
     """Resize with Pillow (any format Pillow reads); JPEG bytes or None."""
     try:
         from PIL import Image
         with Image.open(filepath) as img:
+            if img.format == "JPEG":        # (a JPEG's orientation is a tag Pillow doesn't apply by itself)
+                from PIL import ImageOps
+                img = ImageOps.exif_transpose(img)
             img.thumbnail((size, size))
             if img.mode not in ("RGB", "L"):
                 img = img.convert("RGB")

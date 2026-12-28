@@ -344,7 +344,7 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
   }
 
   async function estimate() {
-    if (!state) return;
+    if (!state || state.job) return;          // (a run in progress: its progress stays shown)
     const mine = ++request;
     go.disabled = true;
     status.textContent = "Working out the estimate\u2026";
@@ -388,30 +388,45 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
     fillBriefs(s);
     consentRow.hidden = !!s.critics_consent;
     consent.checked = false;
+    const runningJob = running.get(runKey(files()));
+    if (runningJob) {                         // (asked about already, still answering: follow that run)
+      state.job = runningJob;
+      go.disabled = true;
+      cancel.textContent = "Stop";
+      status.textContent = "Asking the critics\u2026 (already asked about these photos)";
+      return;
+    }
     await estimate();
   }
 
+  const running = new Map();         // the photos asked about (sorted) -> the run's job: a dialog reopened on them follows it
+  const runKey = (files) => JSON.stringify([...files].sort());
+
   async function ask() {
     if (!canAsk()) return;
-    const mine = ++request;
     const mineState = state;
-    const here = () => mine === request && state === mineState;     // (the dialog still shows this run)
     const run = body();
+    const key = runKey(run.files);
+    let jobId = null;
+    // the dialog shows this run while it's open on it: this state, or one reopened on the same photos
+    const here = () => !!dialog.open && !!state && (state === mineState || (jobId !== null && state.job === jobId));
     const remember = { critics_uses: run.uses };
-    if (!state.settings.critics_consent) remember.critics_consent = true;
-    state.job = "starting";
+    if (!mineState.settings.critics_consent) remember.critics_consent = true;
+    mineState.job = "starting";
     go.disabled = true;
     status.textContent = "Asking the critics\u2026";
     let job;
     try {
       const saved = await post("/api/user_settings", remember);
-      state.settings = { ...state.settings, ...saved, critics_consent: true };
-      consentRow.hidden = true;
+      mineState.settings = { ...mineState.settings, ...saved, critics_consent: true };
+      if (here()) consentRow.hidden = true;
       const started = await post("/api/ai/critics", run);
-      state.job = started.job_id;
-      cancel.textContent = "Stop";
+      jobId = started.job_id;
+      mineState.job = jobId;
+      running.set(key, jobId);
+      if (here()) cancel.textContent = "Stop";
       const announced = new Set();
-      job = await follow(started.job_id, (j) => {
+      job = await follow(jobId, (j) => {
         const shots = ((j.result || {}).shots || []).filter(Boolean);
         const fresh = shots.filter((x) => !announced.has(x.show));
         fresh.forEach((x) => announced.add(x.show));
@@ -419,25 +434,29 @@ export function initCritics({ store, legacy, viewer, settings = null, doc = docu
         if (j.status === "running" && here()) status.textContent = `Asking the critics\u2026 ${progressText(j.progress)}`;
       }, () => true);                     // (closing the dialog leaves the run going: it's paid for)
     } catch (err) {
+      mineState.job = null;
       if (!here()) return;
-      state.job = null;
       status.textContent = err.message;
       go.disabled = !canAsk();
       return;
+    } finally {
+      if (jobId !== null && running.get(key) === jobId) running.delete(key);
     }
     if (!job) return;
+    const shown = here();
     mineState.job = null;
+    if (state && state.job === jobId) state.job = null;
     const result = job.result || {};
     const shots = (result.shots || []).filter(Boolean);
     // again at the end: round 2 ("also argue out") came after the shots were announced
     if (shots.length) doc.dispatchEvent(new CustomEvent("ps:critics-updated", { detail: { paths: filesOf(shots) } }));
-    if (!here()) return;
+    if (!shown) return;
     cancel.textContent = "Close";
     go.hidden = true;
     const reviewed = shots.filter((x) => x.review && !x.failed).length;
     const parts = [`${plural(reviewed, "shot")} reviewed`, `spent ${money(result.spent)}`];
     if (job.status === "cancelled") parts.unshift("Stopped");
-    if (result.stopped_at_cap) parts.push(capLine({ ...(result.requests || {}), cap: state.estimate.cap }));
+    if (result.stopped_at_cap) parts.push(capLine({ ...(result.requests || {}), cap: (mineState.estimate || {}).cap }));
     if (result.kept === false) parts.push("some shown, not kept: the shoot's folder can't be written");
     const skipped = shots.filter((x) => x.skipped || x.failed)
       .map((x) => `${x.show.split("/").pop()}: ${x.skipped || x.failed}`);

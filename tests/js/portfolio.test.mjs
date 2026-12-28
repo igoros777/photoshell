@@ -427,3 +427,12 @@ test("Why the critics liked it: the kept review's reasons, under the card", asyn
   assert.ok(calls.some((c) => c[1] === "/api/ai/critics?path=" + encodeURIComponent(X.rep)));
   assert.match(page.els["ps-portfolio-reasons-0"].innerHTML, /Claude 8/);
 });
+
+
+test("the large picture shows once it has loaded (never the previous one)", async () => {
+  const { page } = await reportOpen();
+  page.els["ps-portfolio-report-body"].dispatch("click", on({ portfolioLarge: X.rep }, "[data-portfolio-large]"));
+  assert.equal(page.els["ps-portfolio-large-img"].hidden, true);
+  page.els["ps-portfolio-large-img"].dispatch("load");
+  assert.equal(page.els["ps-portfolio-large-img"].hidden, false);
+});

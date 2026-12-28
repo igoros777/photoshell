@@ -305,13 +305,13 @@ def _index(cache, folder):
         lock = _index_locks.setdefault(folder, threading.Lock())
     with lock:
         hit = _INDEXES.get(folder)
-        if hit and time.time() - hit[1] < _INDEX_TTL and hit[0] == _stamp(hit[2].dirs):
+        if hit and time.time() - hit[1] < _INDEX_TTL and hit[0] == _stamp([folder] + hit[2].dirs):
             index = hit[2]
-        else:
+        else:                           # (the folder itself is in the stamp: one created since is noticed)
             index = _Index(folder)
             with _indexes_lock:
                 _INDEXES.pop(folder, None)
-                _INDEXES[folder] = (_stamp(index.dirs), time.time(), index)
+                _INDEXES[folder] = (_stamp([folder] + index.dirs), time.time(), index)
                 while len(_INDEXES) > _INDEX_MAX:
                     _INDEXES.pop(next(iter(_INDEXES)))
     if cache is not None:

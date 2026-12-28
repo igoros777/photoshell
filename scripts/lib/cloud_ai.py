@@ -49,6 +49,7 @@ BACKOFF = (2, 4, 8)
 # The critics (purpose "critics"): the same for the three providers, so a difference between them comes
 # from the model: high image detail and each provider's middle reasoning setting
 CRITICS_REASONING = "medium"
+CRITICS_IMAGE_DETAIL = "high"            # (OpenAI's image detail; Google's media resolution)
 CRITICS_MAX_TOKENS = 16000
 
 
@@ -177,6 +178,12 @@ def _b64(data):
     return base64.b64encode(data).decode("ascii")
 
 
+def _billed(exc, usage):
+    """``exc`` carrying what the request was billed (an answer that came back but isn't one)."""
+    exc.usage = usage
+    return exc
+
+
 def _anthropic(model, key, images, text, schema, max_tokens, params, purpose):
     content = []
     for label, data in _parts(images):
@@ -191,13 +198,14 @@ def _anthropic(model, key, images, text, schema, max_tokens, params, purpose):
         body.setdefault("output_config", {})["effort"] = CRITICS_REASONING
     answer = _call(_base("anthropic") + "/v1/messages",
                    {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}, key, body)
-    if answer.get("stop_reason") == "refusal":
-        raise CloudError("The model declined to describe this photo")
-    out = "".join(c.get("text", "") for c in answer.get("content") or [] if c.get("type") == "text")
     usage = answer.get("usage") or {}
     tokens_in = (usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0) + \
         (usage.get("cache_creation_input_tokens") or 0)
-    return out, {"input": tokens_in, "output": usage.get("output_tokens") or 0}
+    billed = {"input": tokens_in, "output": usage.get("output_tokens") or 0}
+    if answer.get("stop_reason") == "refusal":
+        raise _billed(CloudError("The model declined to describe this photo"), billed)
+    out = "".join(c.get("text", "") for c in answer.get("content") or [] if c.get("type") == "text")
+    return out, billed
 
 
 def _openai(model, key, images, text, schema, max_tokens, params, purpose):
@@ -207,7 +215,7 @@ def _openai(model, key, images, text, schema, max_tokens, params, purpose):
             content.append({"type": "text", "text": label})
         image = {"url": "data:image/jpeg;base64," + _b64(data)}
         if purpose == "critics":
-            image["detail"] = "high"
+            image["detail"] = CRITICS_IMAGE_DETAIL
         content.append({"type": "image_url", "image_url": image})
     content.append({"type": "text", "text": text})
     body = {"model": model, "max_completion_tokens": max_tokens, "messages": [{"role": "user", "content": content}]}
@@ -221,11 +229,11 @@ def _openai(model, key, images, text, schema, max_tokens, params, purpose):
     answer = _call(_base("openai") + "/v1/chat/completions", {"Authorization": "Bearer " + key}, key, body)
     choice = (answer.get("choices") or [{}])[0]
     message = choice.get("message") or {}
-    if message.get("refusal"):
-        raise CloudError("The model declined: %s" % str(message["refusal"])[:200])
     usage = answer.get("usage") or {}
-    return message.get("content") or "", {"input": usage.get("prompt_tokens") or 0,
-                                          "output": usage.get("completion_tokens") or 0}
+    billed = {"input": usage.get("prompt_tokens") or 0, "output": usage.get("completion_tokens") or 0}
+    if message.get("refusal"):
+        raise _billed(CloudError("The model declined: %s" % str(message["refusal"])[:200]), billed)
+    return message.get("content") or "", billed
 
 
 def _google(model, key, images, text, schema, max_tokens, params, purpose):
@@ -238,7 +246,7 @@ def _google(model, key, images, text, schema, max_tokens, params, purpose):
     config = {"maxOutputTokens": max_tokens,
               "mediaResolution": params.get("media_resolution", "MEDIA_RESOLUTION_MEDIUM")}
     if purpose == "critics":
-        config["mediaResolution"] = "MEDIA_RESOLUTION_HIGH"
+        config["mediaResolution"] = "MEDIA_RESOLUTION_" + CRITICS_IMAGE_DETAIL.upper()
         if params.get("critics_thinking_level"):         # (else the model's own default)
             config["thinkingConfig"] = {"thinkingLevel": params["critics_thinking_level"]}
     elif purpose != "rank" and params.get("thinking_level"):
@@ -252,11 +260,12 @@ def _google(model, key, images, text, schema, max_tokens, params, purpose):
     candidate = (answer.get("candidates") or [{}])[0]
     out = "".join(p.get("text", "") for p in (candidate.get("content") or {}).get("parts") or []
                   if not p.get("thought"))
-    if not out and candidate.get("finishReason") not in (None, "STOP"):
-        raise CloudError("The model stopped without an answer (%s)" % candidate.get("finishReason"))
     usage = answer.get("usageMetadata") or {}
-    return out, {"input": usage.get("promptTokenCount") or 0,
-                 "output": (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)}
+    billed = {"input": usage.get("promptTokenCount") or 0,
+              "output": (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)}
+    if not out and candidate.get("finishReason") not in (None, "STOP"):
+        raise _billed(CloudError("The model stopped without an answer (%s)" % candidate.get("finishReason")), billed)
+    return out, billed
 
 
 _ASK = {"anthropic": _anthropic, "openai": _openai, "google": _google}

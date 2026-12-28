@@ -95,7 +95,8 @@ export function criticsHtml(r) {
   };
   return `<table class="ps-nearly-scores"><thead><tr><th scope="col">Critics</th><th scope="col">A (${e(nameA)})</th>
     <th scope="col">B (${e(nameB)})</th></tr></thead><tbody>${rows}</tbody></table>${reasons(a, "A")}${reasons(b, "B")}${
-    capped ? `<p>stopped at the cap: ${!c.pick ? "your pick" : "the other frame"} wasn't reviewed</p>` : ""}`;
+    capped ? `<p>stopped at the cap: ${!c.pick ? "your pick wasn't reviewed" : !c.challenger
+      ? "the other frame wasn't reviewed" : "some critics weren't asked"}</p>` : ""}`;
 }
 
 function revealHtml(r) {
@@ -186,7 +187,8 @@ export function initNearly({ store, legacy, doc = document, win = window }) {
       .join(" \u00b7 ");
     const keyed = (est.providers || []).some((p) => p.key);
     status.textContent = !keyed ? "Add a key in Settings \u203a AI to ask the critics"
-      : (est.cost > est.cap + 1e-9 ? `${money(est.cost)} is over the $${Number(est.cap).toFixed(2)} cap: choose 10 rounds or raise the cap in Settings \u203a AI \u203a Critics` : "");
+      : (est.cost > est.cap + 1e-9 ? `${money(est.cost)} is over the $${Number(est.cap).toFixed(2)} cap: ${$("ps-nearly-rounds-all").checked
+        ? "choose 10 rounds or raise the cap" : "raise the cap"} in Settings \u203a AI \u203a Critics` : "");
     start.disabled = !canStart();
   }
   async function open(detail) {

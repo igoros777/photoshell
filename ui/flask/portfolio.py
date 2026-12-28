@@ -325,7 +325,8 @@ def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST
     sharpest — at most ``per_shoot`` per shoot and no two within ``bits``.
     Each a copy of its burst with "why" ("departure", "other_use", "sharp") and "lacks"."""
     import cull
-    kept_hashes = [h for b in bursts if b["kept"] for h in (b.get("hashes") or [b.get("hash")]) if h]
+    kept_ints = [int(h, 16) for b in bursts if b["kept"] for h in (b.get("hashes") or [b.get("hash")]) if h]
+    # (parsed once: every candidate is checked against every frame of every kept burst)
     floors = {}
     for b in bursts:
         if b.get("sharpness") is not None:
@@ -335,7 +336,7 @@ def shortlist(bursts, traits, flagged_values, usual_use, bits=10, most=SHORTLIST
     for b in bursts:
         if b["kept"] or b.get("sharpness") is None or b["sharpness"] < floors[b["shoot"]]:
             continue
-        if b.get("hash") and any(cull.hamming(b["hash"], k) <= bits for k in kept_hashes):
+        if b.get("hash") and any((int(b["hash"], 16) ^ k).bit_count() <= bits for k in kept_ints):
             continue
         candidates.append(dict(b, lacks=_lacks(traits, b["rep"], flagged_values)))
     third = -(-most // 3)
@@ -455,7 +456,7 @@ def _copies(processed):
         stems = {os.path.splitext(f)[0].lower() for f in files if f.lower().endswith(_PHOTO_EXT)}
         if rel == "social" or rel.startswith("social/"):
             out["social"] |= stems
-        if _word("stock", rel):
+        if _word("(?:shutter|i|adobe[ _-]?)?stock(?:photo)?", rel):      # (the agencies' names too)
             out["stock"] |= stems
         if _word("prints?", rel):
             out["large_print"] |= stems

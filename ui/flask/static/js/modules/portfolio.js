@@ -441,11 +441,13 @@ export function initPortfolio({ store, legacy, doc = document, win = window, deb
     else closeReport();
   });
   large.addEventListener("click", () => { large.hidden = true; });
+  largeImg.addEventListener("load", () => { largeImg.hidden = false; });
   reportBody.addEventListener("click", async (ev) => {
     const t = ev.target;
     if (!t || !t.closest) return;
     const big = t.closest("[data-portfolio-large]");
     if (big) {
+      largeImg.hidden = true;                  // (shown once loaded: never the previous picture meanwhile)
       largeImg.src = thumb(big.dataset.portfolioLarge, 2000);    // (above 1600: the full file, not its small embedded preview)
       large.hidden = false;
       return;

@@ -85,7 +85,7 @@ def test_the_prompt_says_the_pictures_size():
 
 
 def test_todays_settings_keep_the_prompt_version():
-    request = dict(critics_run.REQUEST_SETTINGS, max_tokens=16000)
+    request = critics_run._request()
     assert critics.prompt_version("cloud:google/gemini-3.1-pro-preview", request, "medium") == "critics-1"
     assert critics.prompt_version("cloud:anthropic/claude-opus-5-6", request, None) == "critics-1"
     assert critics.prompt_version("cloud:google/gemini-3.1-pro-preview", request, "high").startswith("critics-1+")
@@ -100,7 +100,7 @@ def test_a_settings_change_asks_afresh(keyed, tmp_path, cloud_stub, monkeypatch)
     n = len(cloud_stub.posts())
     _ask(keyed, [photo])
     assert len(cloud_stub.posts()) == n                                 # (today's settings: reused)
-    monkeypatch.setitem(critics_run.REQUEST_SETTINGS, "reasoning", "high")
+    monkeypatch.setattr(critics_run.ai_keys.cloud_lib(), "CRITICS_REASONING", "high")
     _ask(keyed, [photo])
     assert len(cloud_stub.posts()) == n + 3                             # (changed: asked afresh)
 

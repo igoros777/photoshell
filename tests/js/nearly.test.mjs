@@ -234,6 +234,9 @@ test("over the cap: choose 10 rounds or raise the cap", async () => {
   const { page } = open({ "/api/nearly/estimate": { ...ESTIMATE, cost: 6 } });
   page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
   await settle(10);
+  page.els["ps-nearly-rounds-all"].checked = true;                    // (every pick: 10 rounds would cost less)
+  page.els["ps-nearly-rounds-all"].dispatch("change");
+  await settle(10);
   assert.match(page.els["ps-nearly-status"].textContent,
                /over the \$5\.00 cap: choose 10 rounds or raise the cap in Settings \u203a AI \u203a Critics/);
 });
@@ -260,4 +263,23 @@ test("a picture gone mid-round says so; voting off, Next on", async () => {
   page.els["ps-nearly-next"].click();
   await settle(10);
   for (const id of ["ps-nearly-vote-a", "ps-nearly-vote-same", "ps-nearly-vote-b"]) assert.equal(page.els[id].disabled, false);
+});
+
+
+test("at the cap with both frames partly reviewed: some critics weren't asked", () => {
+  const html = criticsHtml({ ...REVEAL, critics: { ...REVEAL.critics, state: "stopped_at_cap" } });
+  assert.match(html, /stopped at the cap: some critics weren't asked/);
+  assert.ok(!/wasn't reviewed/.test(html));
+});
+
+test("over the cap with 10 rounds chosen: raise the cap", async () => {
+  const { page } = open({ "/api/nearly/estimate": { ...ESTIMATE, cost: 6 } });
+  page.doc.dispatchEvent(new CustomEvent("ps:nearly", { detail: { path: "/p/s" } }));
+  await settle(10);
+  page.els["ps-nearly-rounds-10"].checked = true;
+  page.els["ps-nearly-rounds-10"].dispatch("change");
+  await settle(10);
+  const text = page.els["ps-nearly-status"].textContent;
+  assert.match(text, /over the \$5\.00 cap: raise the cap in Settings \u203a AI \u203a Critics/);
+  assert.ok(!/choose 10 rounds/.test(text));
 });

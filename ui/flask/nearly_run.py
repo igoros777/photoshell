@@ -98,6 +98,8 @@ def plan_session(body, normalize=os.path.abspath):
     shoot = raw_policy.lib().shoot_of(path)
     s = critics_run.settings()
     use = body.get("use") or "fine_art"
+    if not isinstance(use, str):
+        raise critics_run.PlanError("The use is one of the critics' uses, or brief")
     brief = None
     if use == "brief":
         brief = next((b for b in s["critics_briefs"] if b["name"] == body.get("brief")), None)
@@ -309,12 +311,16 @@ def _side():
     return random.SystemRandom().choice(["pick", "challenger"])
 
 
-def _the_round(shoot, session_id, n):
-    import nearly_store
+def _check_round(session_id, n):
     if not isinstance(n, int) or isinstance(n, bool):
         raise RoundError("A round is a number", 400)
     if not isinstance(session_id, str):
         raise RoundError("No such session in this shoot", 400)
+
+
+def _the_round(shoot, session_id, n):
+    import nearly_store
+    _check_round(session_id, n)
     session = nearly_store.session(shoot, session_id)
     if session is None:
         raise RoundError("No such session in this shoot", 404)
@@ -346,6 +352,7 @@ def show_round(shoot, session_id, n, start_critics):
     (``start_critics(plan, on_done) -> job id``). Showing it again — even at the same moment — returns the same. A
     file gone since the session started skips the round. {"round", "total", "use", "critics_job", "skipped"}:
     nothing that names a file."""
+    _check_round(session_id, n)
     with _round_lock(shoot, session_id, n):
         return _show_round(shoot, session_id, n, start_critics)
 

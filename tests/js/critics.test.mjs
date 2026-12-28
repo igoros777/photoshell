@@ -338,3 +338,68 @@ test("closing the dialog during a run leaves it going, and the panel hears when 
   assert.ok(!calls.some((c) => c[1].startsWith("/api/cancel/")));    // (still running: nothing stopped it)
   assert.ok(announced.some((paths) => paths.includes("/p/s/a.jpg")));
 });
+
+
+test("reopened on the same photos during a run: the dialog follows it, Ask stays off", async () => {
+  let polls = 0;
+  const done = { status: "done", progress: {}, result: { spent: 0.1, stopped_at_cap: false, kept: true,
+    requests: { made: 3, needed: 3, cached: 0 }, shots: [{ show: "/p/s/a.jpg", files: ["/p/s/a.jpg"], review: { id: "r1" } }] } };
+  const { page, calls } = openDialog({
+    "/api/user_settings": (body) => (body ? { ...SETTINGS, ...body } : { ...SETTINGS, critics_consent: true }),
+    "/api/ai/critics": () => ({ job_id: "j5" }),
+    "/api/status/j5": () => (++polls < 3 ? { status: "running", progress: { anthropic: [0, 1] }, result: { shots: [null] } } : done),
+  });
+  await settle();
+  page.els["ps-critics-go"].click();
+  await settle(4);
+  page.els["ps-critics-close"].click();
+  page.doc.dispatchEvent(new CustomEvent("ps:critics", { detail: { paths: ["/p/s/a.jpg"] } }));
+  await settle(10);
+  assert.equal(page.els["ps-critics-go"].disabled, true);
+  assert.equal(page.els["ps-critics-cancel"].textContent, "Stop");
+  await new Promise((r) => setTimeout(r, 2300));
+  await settle();
+  assert.equal(calls.filter((c) => c[0] === "POST" && c[1] === "/api/ai/critics").length, 1);   // (never twice)
+  assert.match(page.els["ps-critics-status"].textContent, /1 shot reviewed/);
+});
+
+test("reopened on another photo while a run starts: the new dialog inherits nothing", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { page } = openDialog({
+    "/api/user_settings": (body) => (body ? { ...SETTINGS, ...body } : { ...SETTINGS, critics_consent: true }),
+    "/api/ai/critics": async () => { await gate; return { job_id: "j6" }; },
+    "/api/status/j6": { status: "done", progress: {}, result: { shots: [], spent: 0, kept: true, requests: {} } },
+  });
+  await settle();
+  page.els["ps-critics-go"].click();
+  await settle(4);
+  page.els["ps-critics-close"].click();
+  page.doc.dispatchEvent(new CustomEvent("ps:critics", { detail: { paths: ["/p/s/b.jpg"] } }));
+  await settle(10);
+  release();
+  await settle(10);
+  assert.notEqual(page.els["ps-critics-cancel"].textContent, "Stop");
+  assert.equal(page.els["ps-critics-go"].disabled, false);
+});
+
+test("ticking a use during a run keeps its result line", async () => {
+  let polls = 0;
+  const done = { status: "done", progress: {}, result: { spent: 0.1, stopped_at_cap: false, kept: true,
+    requests: { made: 3, needed: 3, cached: 0 }, shots: [{ show: "/p/s/a.jpg", files: ["/p/s/a.jpg"], review: { id: "r1" } }] } };
+  const { page, calls } = openDialog({
+    "/api/user_settings": (body) => (body ? { ...SETTINGS, ...body } : { ...SETTINGS, critics_consent: true }),
+    "/api/ai/critics": () => ({ job_id: "j7" }),
+    "/api/status/j7": () => (++polls < 2 ? { status: "running", progress: { anthropic: [0, 1] }, result: { shots: [null] } } : done),
+  });
+  await settle();
+  page.els["ps-critics-go"].click();
+  await settle(4);
+  const before = calls.filter((c) => c[1] === "/api/ai/critics/estimate").length;
+  page.els["ps-critics-use-stock"].checked = true;
+  page.els["ps-critics-use-stock"].dispatch("change");
+  await new Promise((r) => setTimeout(r, 1100));
+  await settle();
+  assert.equal(calls.filter((c) => c[1] === "/api/ai/critics/estimate").length, before);   // (no estimate mid-run)
+  assert.match(page.els["ps-critics-status"].textContent, /1 shot reviewed/);
+});

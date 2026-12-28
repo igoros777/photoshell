@@ -40,7 +40,6 @@ FEED_TOKENS = 300
 OUTPUT_BASE = 1500
 OUTPUT_PER_USE = 450
 EVIDENCE_AFTER = 3
-REQUEST_SETTINGS = {"purpose": "critics", "reasoning": "medium", "image_detail": "high"}
 
 
 class PlanError(ValueError):
@@ -239,7 +238,10 @@ def _rel(shoot, path):
 
 
 def _request():
-    return dict(REQUEST_SETTINGS, max_tokens=ai_keys.cloud_lib().CRITICS_MAX_TOKENS)
+    """The request settings the three critics are asked with, as the client sends them."""
+    lib = ai_keys.cloud_lib()
+    return {"purpose": "critics", "reasoning": lib.CRITICS_REASONING, "image_detail": lib.CRITICS_IMAGE_DETAIL,
+            "max_tokens": lib.CRITICS_MAX_TOKENS}
 
 
 def version_of(model):
